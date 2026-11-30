@@ -18,6 +18,7 @@ import { NewsletterLineupHarvesterService } from './newsletter-lineup-harvester.
 import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.service';
 import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
+import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
 import { AgentSession } from '../apis/agents/entities/agent-session.entity';
 import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.service';
 
@@ -46,6 +47,7 @@ import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.se
     NewsletterFeedbackLoopService,
     WeeklyContentBriefService,
     SocialConceptGeneratorService,
+    VenueScoutCoBillCacheService,
     TypeOrmSessionService,
   ],
   exports: [
@@ -61,6 +63,7 @@ import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.se
     NewsletterFeedbackLoopService,
     WeeklyContentBriefService,
     SocialConceptGeneratorService,
+    VenueScoutCoBillCacheService,
     TypeOrmSessionService,
   ],
 })

@@ -155,6 +155,20 @@ sponsored-feature pitches remain separate work requiring explicit send authority
 
 ## Observed Learning Record
 
+### Entry 2: November 30, 2026 — Modular Block Architecture, Clean Showtimes, and Google Docs Sync
+
+- **Status:** Applied guidance; live Beehiiv v2 API draft staging and Google Docs synchronization verified for monthly Top Picks.
+- **Observed:** November 30, 2026, during December 2026 Top Picks draft creation and editorial review.
+- **Evidence:**
+  - **The Single HTML Trap:** Patching `body_content` locks the entire post into a single impenetrable Custom HTML snippet in the Beehiiv web editor, preventing visual editors from adding images, polls, or referral blocks.
+  - **The Plain-Text Paragraph Bug:** Sending raw HTML (`<a href="...">`, `<br>`, `<b>`) inside `blocks: [{ type: "paragraph", text: "..." }]` causes Beehiiv's block parser to strip out tags and text, leaving blank `<p></p>` paragraphs.
+  - **Modular Block Architecture:** Breaking the newsletter into 8–9 distinct section blocks (`Quick Hits`, `Update`, `Featured Show`, `Featured Tradition`, `Featured Spotlight`, `Top Picks`, `Poll`, `Referral`, `Partner/Sign-off`) with **Top Picks unified into ONE cohesive HTML block** resolves both issues: visual fidelity (#80e0a0 green styling, Trebuchet/Arial typography) is 100% preserved while leaving native `+` block insertion open for images and polls.
+  - **Clean Showtime Standards:** Door and showtimes must never be buried in parentheses inside _The Vibe_ copy (e.g. `(Doors 7:00 PM / Show 8:00 PM)`). Times belong in clear text directly on the venue/date line (`The Ritz – Raleigh, NC • Doors 6:00 PM / Show 7:00 PM`), leaving _The Vibe_ pure, evocative editorial prose.
+  - **Google Docs Bridge (`gdocs` CLI):** Google Docs synchronization is executed via `gdocs mutate import-md <file> --title <title> [--update <id>]`. Co-editor permissions are granted via `gdocs mutate share <docId> --email <email> --role writer`.
+  - **Editorial Directory:** Evan Bonertz (`ezvibesinc@gmail.com`) is Publisher/Founder; Camille Tate (`cltate1995@gmail.com`) is Nido Admin, Community Manager, and Co-Author. Both must be reflected in bylines, Google Docs permissions, and editorial communications.
+
+### Entry 1: October 11, 2026 — Bonus Venue Guide Staging
+
 - **Status:** Applied guidance; live MCP draft editing verified for the named
   operations, subscriber-gate enforcement unverified.
 - **Observed:** October 11, 2026, connected Beehiiv MCP in an editor-led session.

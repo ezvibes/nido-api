@@ -44,6 +44,9 @@ editor owns selection, claims, voice, scheduling, publication, and sending.
    experience, unsupported popularity claims, and forced scene slang.
 6. Stage Beehiiv drafts only after explicit confirmation. Firenze cannot
    publish, schedule, or send a newsletter.
+7. Format doors and showtimes in clear text on the venue line (e.g. `Venue – City • Doors 6:00 PM / Show 7:00 PM`). Never bury times in parentheses inside _The Vibe_ description.
+8. Stage Beehiiv drafts using modular section blocks. Group all monthly Top Picks into ONE cohesive, beautifully styled HTML block to avoid editor fragmentation. Never pass raw HTML into `paragraph.text` blocks (Beehiiv strips tags and text).
+9. Synchronize drafts with Google Docs for collaborative review using `gdocs mutate import-md [--update <id>]`. Pre-seed Camille Tate (`cltate1995@gmail.com`) as editor and co-author alongside Evan Bonertz.
 
 Current partner priorities are editorial inputs that can change. Confirm them in
 the current task or application data before encoding a permanent rule. Historical

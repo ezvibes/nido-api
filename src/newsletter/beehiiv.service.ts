@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 export interface BeehiivDraftParams {
   title: string;
   htmlContent: string;
+  blocks?: Array<Record<string, any>>;
   postTemplateId?: string;
   publicationId?: string;
 }
@@ -105,12 +106,15 @@ export class BeehiivService {
       title: params.title,
       status: 'draft',
       body_content: params.htmlContent,
-      blocks: [
-        {
-          type: 'html',
-          html: params.htmlContent,
-        },
-      ],
+      blocks:
+        params.blocks && params.blocks.length > 0
+          ? params.blocks
+          : [
+              {
+                type: 'html',
+                html: params.htmlContent,
+              },
+            ],
     };
 
     if (postTemplateId) {

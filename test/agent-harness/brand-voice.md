@@ -30,20 +30,28 @@ Rate each axis 1-5: 1 conflicts with the baseline, 3 is usable with editing, and
 event fact or unsupported health claim blocks editorial approval regardless of
 the average score.
 
-| Axis | A strong draft | Warning signs |
-| --- | --- | --- |
-| NC scene authenticity | Specific, source-supported artists, venues, cities, and musical context | Generic nationwide copy or fabricated local familiarity |
-| Community invitation | Welcoming language that helps people connect and participate | Exclusivity, pressure, or treating every show as a sales pitch |
-| Musical usefulness | Brief, distinct descriptions that help readers choose a show | Repetitive hype, forced scene slang, invented biography or billing |
-| Factual discipline | Dates, location, lineup, ticket links, and access details trace to supplied sources | Invented prices, free entry, set times, sold-out status, or testimonials |
-| Mental-health sensitivity | Community and belonging expressed naturally when relevant | Promising treatment, guaranteed health outcomes, or making every concert a wellness claim |
-| Mobile readability | Scannable schedule, concise highlights, one useful invitation | Long filler introductions or burying practical details |
+| Axis                      | A strong draft                                                                      | Warning signs                                                                             |
+| ------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| NC scene authenticity     | Specific, source-supported artists, venues, cities, and musical context             | Generic nationwide copy or fabricated local familiarity                                   |
+| Community invitation      | Welcoming language that helps people connect and participate                        | Exclusivity, pressure, or treating every show as a sales pitch                            |
+| Musical usefulness        | Brief, distinct descriptions that help readers choose a show                        | Repetitive hype, forced scene slang, invented biography or billing                        |
+| Factual discipline        | Dates, location, lineup, ticket links, and access details trace to supplied sources | Invented prices, free entry, set times, sold-out status, or testimonials                  |
+| Mental-health sensitivity | Community and belonging expressed naturally when relevant                           | Promising treatment, guaranteed health outcomes, or making every concert a wellness claim |
+| Mobile readability        | Scannable schedule, concise highlights, one useful invitation                       | Long filler introductions or burying practical details                                    |
 
 Embrace warmth, local specificity, gratitude, curiosity, and natural invitations.
 Avoid corporate superlatives, fake firsthand attendance, exaggerated certainty,
 forced slang, and claims of therapeutic benefit without an appropriate basis.
 Community purpose should guide the writing, not become a mandatory slogan in
 every event entry.
+
+## Pre-Flight Structural & Editorial Guards
+
+Before staging a Beehiiv draft or syncing to Google Docs, every edition must pass:
+
+1. **Sanitizer Guard:** Never pass raw HTML tags (`<a ...>`, `<br>`, `<b>`) into `type: "paragraph"` blocks. Stage modular `heading`, `button`, `poll`, and `html` blocks, with all Top Picks grouped into one cohesive `html` block.
+2. **Showtime Syntax Guard:** Format door and showtimes in clear text on the venue line (`Venue – City • Doors X:XX PM / Show X:XX PM`). Never enclose door or showtimes in parentheses at the end of _The Vibe_ copy.
+3. **Editorial Co-Author Check:** Account for both **Evan Bonertz** and **Camille Tate** in draft metadata/bylines and preserve writer permissions for `cltate1995@gmail.com`.
 
 ## Example Review Record
 

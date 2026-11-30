@@ -15,6 +15,7 @@ import { NewsletterAgentToolRegistry } from './agent/newsletter-agent-tool-regis
 import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.service';
 import { AgentSupervisorService } from '../apis/agents/agent-supervisor.service';
 import { formatNewsletterMarkdownToHtml } from './newsletter-html-formatter.util';
+import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
 import {
   JAMBASE_NC_ICAL_URL,
   GOOGLE_CALENDAR_EZ_VIBES_ICAL_URL,
@@ -82,6 +83,8 @@ export class NewsletterService {
     private readonly sessionService: TypeOrmSessionService,
     @Optional()
     private readonly supervisorService?: AgentSupervisorService,
+    @Optional()
+    private readonly venueScoutCacheService?: VenueScoutCoBillCacheService,
   ) {}
 
   /**
@@ -112,6 +115,11 @@ export class NewsletterService {
       );
     }
 
+    const cacheService =
+      this.venueScoutCacheService ?? new VenueScoutCoBillCacheService();
+    const venueScoutContext =
+      cacheService.formatPromptHydrationContext(combinedConcerts);
+
     const systemInstruction = await this.buildPrompt({
       dateRange: preview.dateRangeLabel,
       editionType: params.editionType || 'weekly',
@@ -120,6 +128,7 @@ export class NewsletterService {
       featuredFestival: params.featuredFestival,
       rawCalendarData:
         'Use the fetchApprovedConcertsTool to retrieve verified catalog events, and verify URLs as necessary.',
+      venueScoutContext,
     });
 
     const agent = new Agent({
@@ -405,6 +414,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     featuredShow?: string;
     featuredFestival?: string;
     rawCalendarData: string;
+    venueScoutContext?: string;
   }): Promise<string> {
     const promptPath = path.join(
       process.cwd(),
@@ -464,6 +474,11 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         .replace(
           /\[Injected programmatically or pasted here\]/g,
           params.rawCalendarData,
+        )
+        .replace(
+          /{{VENUE_SCOUT_CO_BILL_CACHE}}/g,
+          params.venueScoutContext ||
+            'No cached venue scout or co-bill metadata provided.',
         ) +
       `\n\n### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
 - **Voice & Identity:** You are the authentic editorial voice of Evan and Camille, founders of EZ Vibes. Warm, soulful, local NC scene insider, community-first.
@@ -479,11 +494,15 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
   - 4. Featured Show Breakdown (high-contrast ticket button)
   - 5. Featured Festival Spotlight (ticket/info button)
   - 6. Recently Announced (tour dates or runs recently dropped in NC)
-  - 7. Top Picks Schedule (chronological layout: [**Band Name, Support Act 1, Support Act 2**](Ticket URL) [(FREE!) if applicable] \\n **Venue Name** – City, State \\n *The Vibe:* One punchy sentence. Always use COMMAS between headliners and support acts, never "w/" or "with".)
+  - 7. Top Picks Schedule (chronological layout: [**Band Name, Support Act 1, Support Act 2**](Ticket URL) [(FREE!) if applicable] \\n **Venue Name** – City, State • Doors X:XX PM / Show X:XX PM \\n *The Vibe:* One punchy sentence. Always use COMMAS between headliners and support acts, never "w/" or "with". Never put door/show times in parentheses at the end of *The Vibe*.)
   - 8. Weekly Community Poll: Ask readers which show/festival they are hitting this week.
   - 9. Partner with EZ Vibes: Highlight the 40%+ open rate.
   - 10. Join the Street Team: 5 referrals = sticker, 10 = hat, 20 = pair of free tickets to The Pour House or Bowstring (with {{ referral_program }}).
-  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".`
+  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".${
+    params.venueScoutContext
+      ? `\n\n### VENUE SCOUT & CO-BILL CACHE\n${params.venueScoutContext}`
+      : ''
+  }`
     );
   }
 

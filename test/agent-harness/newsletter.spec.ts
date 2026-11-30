@@ -25,6 +25,13 @@ import {
   createMockBeehiivTransport,
   MOCK_BEEHIIV_ENDPOINT,
 } from './mocks/mock-beehiiv';
+import {
+  compileNewsletterDraft,
+  lintBeehiivBlocks,
+  lintEditorialCoAuthors,
+  lintShowtimeSyntax,
+  runNewsletterPreflightLint,
+} from '../../src/newsletter/newsletter-draft-compiler.util';
 
 const mockRunAsync = jest.fn();
 jest.mock('@google/adk', () => {
@@ -360,5 +367,143 @@ describe('Offline newsletter fixture replay', () => {
     expect(payload.status).toBe('draft');
     expect(transport.drafts).toEqual([]);
     expect(mockRunAsync).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Newsletter Pre-Flight Linting & Modular Compiler Guards', () => {
+  test('Sanitizer Guard rejects raw HTML tags inside type: "paragraph" blocks', () => {
+    const invalidBlocks = [
+      {
+        type: 'paragraph',
+        text: 'Check out <a href="https://example.com">tickets</a><br><b>Tonight!</b>',
+      },
+    ];
+    const errors = lintBeehiivBlocks(invalidBlocks);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/Sanitizer Guard/i);
+
+    const validBlocks = [
+      { type: 'heading', level: 2, text: 'Top Picks' },
+      {
+        type: 'html',
+        html: '<p>Check out <a href="https://example.com">tickets</a></p>',
+      },
+      { type: 'button', text: 'Get Tickets', url: 'https://example.com' },
+    ];
+    expect(lintBeehiivBlocks(validBlocks)).toEqual([]);
+  });
+
+  test('Showtime Syntax Guard rejects parenthetical door/show times in The Vibe copy', () => {
+    const invalidDraft = [
+      '# EZ Vibes Top Picks',
+      '**Yarn, Dune Dogs**',
+      'Lincoln Theatre – Raleigh, NC',
+      '*The Vibe:* Soulful Americana and roots rock. (Doors 6:30 PM / Show 7:30 PM)',
+      'Evan Bonertz & Camille Tate',
+    ].join('\n');
+
+    const errors = lintShowtimeSyntax(invalidDraft);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/Showtime Syntax Guard/i);
+
+    const validDraft = [
+      '# EZ Vibes Top Picks',
+      '**Yarn, Dune Dogs**',
+      'Lincoln Theatre – Raleigh, NC • Doors 6:30 PM / Show 7:30 PM',
+      '*The Vibe:* Soulful Americana and roots rock.',
+      'Evan Bonertz & Camille Tate',
+    ].join('\n');
+    expect(lintShowtimeSyntax(validDraft)).toEqual([]);
+  });
+
+  test('Editorial Co-Author Check requires both Evan Bonertz and Camille Tate', () => {
+    const missingCamille = [
+      '# EZ Vibes Top Picks',
+      'Written by Evan Bonertz',
+    ].join('\n');
+    const missingCamilleErrors = lintEditorialCoAuthors(missingCamille);
+    expect(missingCamilleErrors).toHaveLength(1);
+    expect(missingCamilleErrors[0]).toMatch(/Camille Tate/);
+
+    const missingEvan = [
+      '# EZ Vibes Top Picks',
+      'Written by Camille Tate',
+    ].join('\n');
+    const missingEvanErrors = lintEditorialCoAuthors(missingEvan);
+    expect(missingEvanErrors).toHaveLength(1);
+    expect(missingEvanErrors[0]).toMatch(/Evan Bonertz/);
+
+    const bothPresent = [
+      '# EZ Vibes Top Picks',
+      '**Evan Bonertz & Camille Tate | EZ Vibes**',
+    ].join('\n');
+    expect(lintEditorialCoAuthors(bothPresent)).toEqual([]);
+  });
+
+  test('Modular compiler normalizes showtimes, groups Top Picks into one HTML block, and passes pre-flight lint', () => {
+    const sampleDraft = [
+      '# EZ Vibes Weekly Top Picks',
+      '**Evan Bonertz & Camille Tate**',
+      '',
+      '---',
+      '',
+      '### Featured Show',
+      '**Big Something**',
+      'Lincoln Theatre – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**[Get Tickets](https://lincolntheatre.com)**',
+      '',
+      '---',
+      '',
+      '### Top Picks: December 2026',
+      '',
+      '### Friday, December 4',
+      '[Yarn, Dune Dogs](https://lincolntheatre.com/yarn)',
+      'Lincoln Theatre – Raleigh, NC',
+      '*The Vibe:* Heartfelt Americana and tight harmonies. (Doors 6:30 PM / Show 7:30 PM)',
+      '',
+      '### Saturday, December 5',
+      '[The Connells](https://catscradle.com/connells)',
+      "Cat's Cradle – Carrboro, NC • Doors 7:00 PM / Show 8:00 PM",
+      '*The Vibe:* Classic NC jangle-pop.',
+      '',
+      '---',
+      '',
+      '### Weekly Community Poll',
+      'Which show are you hitting this week?',
+      '- Yarn, Dune Dogs at Lincoln Theatre',
+      "- The Connells at Cat's Cradle",
+    ].join('\n');
+
+    const compiled = compileNewsletterDraft(sampleDraft);
+    expect(compiled.lint.valid).toBe(true);
+    expect(compiled.lint.errors).toEqual([]);
+    expect(compiled.metadata.coAuthorsPresent).toBe(true);
+    expect(compiled.metadata.hasTopPicksBlock).toBe(true);
+    expect(compiled.normalizedMarkdown).toContain(
+      'Lincoln Theatre – Raleigh, NC • Doors 6:30 PM / Show 7:30 PM',
+    );
+    expect(compiled.normalizedMarkdown).not.toContain(
+      '(Doors 6:30 PM / Show 7:30 PM)',
+    );
+    expect(compiled.blocks.some((b) => b.type === 'heading')).toBe(true);
+    expect(compiled.blocks.some((b) => b.type === 'button')).toBe(true);
+    expect(compiled.blocks.some((b) => b.type === 'poll')).toBe(true);
+
+    const topPicksHtmlBlocks = compiled.blocks.filter(
+      (b) =>
+        b.type === 'html' &&
+        'html' in b &&
+        typeof b.html === 'string' &&
+        b.html.includes('Yarn, Dune Dogs') &&
+        b.html.includes('The Connells'),
+    );
+    expect(topPicksHtmlBlocks).toHaveLength(1);
+
+    const preflight = runNewsletterPreflightLint({
+      markdown: compiled.normalizedMarkdown,
+      blocks: compiled.blocks,
+      authors: compiled.metadata.authors,
+    });
+    expect(preflight.valid).toBe(true);
   });
 });

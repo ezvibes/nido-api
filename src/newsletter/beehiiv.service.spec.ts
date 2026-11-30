@@ -116,6 +116,36 @@ describe('BeehiivService', () => {
       expect(result.status).toBe('draft');
     });
 
+    it('should send custom modular blocks when params.blocks is provided', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_beehiiv_mod123',
+            title: 'Modular Draft',
+            status: 'draft',
+            web_url: 'https://beehiiv.com/posts/post_beehiiv_mod123',
+          },
+        }),
+      });
+
+      const customBlocks = [
+        { type: 'heading', level: 2, text: 'Quick Hits' },
+        { type: 'html', html: '<p>Top Picks content</p>' },
+      ];
+
+      const result = await service.createDraftFromHtml({
+        title: 'Modular Draft',
+        htmlContent: '<p>Top Picks content</p>',
+        blocks: customBlocks,
+      });
+
+      const fetchCallArgs = mockFetch.mock.calls[0][1];
+      const parsedBody = JSON.parse(fetchCallArgs.body);
+      expect(parsedBody.blocks).toEqual(customBlocks);
+      expect(result.id).toBe('post_beehiiv_mod123');
+    });
+
     it('should handle Beehiiv API errors gracefully', async () => {
       mockFetch.mockResolvedValue({
         ok: false,
