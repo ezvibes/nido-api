@@ -339,6 +339,21 @@ describe('SocialConceptGeneratorService', () => {
       expect.objectContaining({
         runId: 'run-social-1',
         outputType: 'social_concept',
+        payload: expect.objectContaining({
+          timelinessRationale: expect.any(String),
+          editableCaptionDraft: expect.any(String),
+          slideOrReelStructure: expect.any(Array),
+          primaryCta: expect.any(String),
+          accompanyingStory: expect.any(String),
+          newsletterConnection: expect.any(String),
+          verifiedCollaboratorTags: expect.any(Array),
+        }),
+      }),
+    );
+    expect(mockPersistence.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-social-1',
+        eventType: 'run_started',
       }),
     );
     expect(mockPersistence.appendEvent).toHaveBeenCalledWith(
@@ -380,6 +395,38 @@ describe('SocialConceptGeneratorService', () => {
     const batch = await resilientService.generateWeeklyConcepts({ count: 2 });
     expect(batch.totalConcepts).toBe(2);
     expect(failingPersistence.createRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks created run as failed when a later AgentOpsPersistenceService call throws', async () => {
+    const brief = makeSampleBrief();
+    mockGenerateBrief.mockResolvedValue(brief);
+
+    const partialFailingPersistence = {
+      createRun: jest.fn().mockResolvedValue({ id: 'run-fail-1' }),
+      transitionRunStatus: jest.fn().mockResolvedValue({}),
+      appendEvent: jest.fn().mockResolvedValue({}),
+      createApprovalRequest: jest
+        .fn()
+        .mockRejectedValue(new Error('Approval write failed')),
+    };
+    const resilientService = new SocialConceptGeneratorService(
+      mockBriefService,
+      partialFailingPersistence as any,
+    );
+
+    const batch = await resilientService.generateWeeklyConcepts({ count: 1 });
+    expect(batch.totalConcepts).toBe(1);
+    expect(partialFailingPersistence.transitionRunStatus).toHaveBeenCalledWith(
+      'run-fail-1',
+      'failed',
+      { terminalErrorCategory: 'persistence_error' },
+    );
+    expect(partialFailingPersistence.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-fail-1',
+        eventType: 'run_failed',
+      }),
+    );
   });
 });
 

@@ -648,6 +648,15 @@ describe('AdminAgentSupervisorPage.vue', () => {
         title: 'Weekly NC Show Guide: 2026-11-29',
         summary: '3 verified NC shows across Carrboro',
         payload: {
+          editableCaptionDraft: 'Catch Indigo Echoes live in Carrboro!',
+          slideOrReelStructure: [
+            'Slide 1: Upcoming NC Shows',
+            'Slide 2: Indigo Echoes at Cats Cradle',
+          ],
+          primaryCta: 'Grab tickets via link in bio.',
+          accompanyingStory: 'Story countdown sticker',
+          newsletterConnection: 'Mirrors Weekly Top Picks.',
+          timelinessRationale: 'Timed for this weekend.',
           sourceFacts: [
             {
               title: 'Indigo Echoes',
@@ -684,11 +693,24 @@ describe('AdminAgentSupervisorPage.vue', () => {
     });
     await flushPromises();
 
+    expect(mockFetchOpsApprovals).toHaveBeenCalledWith('mock-firebase-token', {
+      status: 'pending',
+      limit: 50,
+    });
+
     const opsSection = wrapper.get('[data-testid="nido-003-ops-section"]');
     expect(opsSection.text()).toContain('NIDO-003 Jobs & Pending Approvals');
     expect(opsSection.text()).toContain('nido-003.social-concepts');
     expect(opsSection.text()).toContain('Weekly NC Show Guide: 2026-11-29');
     expect(opsSection.text()).toContain('missing_poster_media');
+
+    const preview = opsSection.get('[data-testid="ops-content-preview"]');
+    expect(preview.text()).toContain('Catch Indigo Echoes live in Carrboro!');
+    expect(preview.text()).toContain('Slide 2: Indigo Echoes at Cats Cradle');
+    expect(preview.text()).toContain('Grab tickets via link in bio.');
+    expect(preview.text()).toContain('Story countdown sticker');
+    expect(preview.text()).toContain('Mirrors Weekly Top Picks.');
+    expect(preview.text()).toContain('Timed for this weekend.');
 
     const noteInput = wrapper.get('[data-testid="ops-note-ops-app-1"]');
     await noteInput.setValue('Ready for Muse staging');
@@ -704,5 +726,65 @@ describe('AdminAgentSupervisorPage.vue', () => {
       },
     );
     expect(wrapper.text()).toContain('marked approved');
+  });
+
+  it('supports Load more pending approvals pagination and non-destructive ops error retry', async () => {
+    const fiftyPending = Array.from({ length: 50 }, (_, idx) => ({
+      id: `ops-app-${idx + 1}`,
+      runId: 'ops-run-1',
+      status: 'pending' as const,
+      outputType: 'social_concept',
+      title: `Concept ${idx + 1}`,
+      summary: 'Summary',
+      payload: {},
+      decidedByUserId: null,
+      decisionNote: null,
+      decidedAt: null,
+      createdAt: '2026-11-29T18:00:00.000Z',
+      updatedAt: '2026-11-29T18:00:00.000Z',
+    }));
+
+    mockFetchOpsRuns.mockResolvedValueOnce([]);
+    mockFetchOpsApprovals.mockResolvedValueOnce(fiftyPending);
+
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    const loadMoreBtn = wrapper.get('[data-testid="ops-load-more-approvals"]');
+    mockFetchOpsApprovals.mockRejectedValueOnce(new Error('Ops timeout'));
+    await loadMoreBtn.trigger('click');
+    await flushPromises();
+
+    const errorBanner = wrapper.get('[data-testid="ops-error-banner"]');
+    expect(errorBanner.text()).toContain('Ops timeout');
+    expect(wrapper.find('[data-testid="ops-retry-btn"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('Concept 1');
+
+    mockFetchOpsApprovals.mockResolvedValueOnce([
+      {
+        ...fiftyPending[0],
+        id: 'ops-app-51',
+        title: 'Concept 51',
+      },
+    ]);
+    await wrapper
+      .get('[data-testid="ops-load-more-approvals"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockFetchOpsApprovals).toHaveBeenLastCalledWith(
+      'mock-firebase-token',
+      { status: 'pending', limit: 50, offset: 50 },
+    );
+    expect(wrapper.text()).toContain('Concept 51');
+    expect(
+      wrapper.find('[data-testid="ops-load-more-approvals"]').exists(),
+    ).toBe(false);
   });
 });

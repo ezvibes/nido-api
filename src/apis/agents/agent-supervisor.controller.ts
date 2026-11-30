@@ -203,9 +203,11 @@ export class AgentSupervisorController {
   })
   @ApiQuery({ name: 'status', required: false, type: String })
   @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'offset', required: false, type: Number })
   async listOpsApprovals(
     @Query('status') statusRaw?: string,
     @Query('limit') limitRaw?: string,
+    @Query('offset') offsetRaw?: string,
   ) {
     if (!this.agentOpsPersistence) {
       return [];
@@ -229,7 +231,20 @@ export class AgentSupervisorController {
       limit = parsed;
     }
 
-    return this.agentOpsPersistence.listApprovalRequests({ status, limit });
+    let offset: number | undefined;
+    if (offsetRaw !== undefined && offsetRaw.trim() !== '') {
+      const parsed = Number(offsetRaw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new BadRequestException('offset must be a non-negative integer.');
+      }
+      offset = parsed;
+    }
+
+    return this.agentOpsPersistence.listApprovalRequests({
+      status,
+      limit,
+      offset,
+    });
   }
 
   @Post('ops/approvals/:id/resolve')

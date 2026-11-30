@@ -117,7 +117,9 @@ export class SocialConceptGeneratorService {
       return;
     }
 
+    let runId: string | null = null;
     try {
+      const windowLabel = `${batch.windowStart.slice(0, 10)} to ${batch.windowEnd.slice(0, 10)}`;
       const run = await this.agentOpsPersistence.createRun({
         agentKey: 'firenze',
         workflowId: 'nido-003.social-concepts',
@@ -131,12 +133,18 @@ export class SocialConceptGeneratorService {
           formats: options.formats ?? null,
         },
       });
+      runId = run.id;
 
       await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
       await this.agentOpsPersistence.appendEvent({
         runId: run.id,
+        eventType: 'run_started',
+        message: `Started social concept generation run for ${windowLabel}.`,
+      });
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
         eventType: 'step_progress',
-        message: `Generated ${batch.totalConcepts} social concept(s) for ${batch.windowStart.slice(0, 10)} to ${batch.windowEnd.slice(0, 10)}.`,
+        message: `Generated ${batch.totalConcepts} social concept(s) for ${windowLabel}.`,
         payload: {
           totalConcepts: batch.totalConcepts,
           editorialFocus: batch.editorialFocus ?? null,
@@ -155,7 +163,13 @@ export class SocialConceptGeneratorService {
             conceptId: concept.conceptId,
             pillar: concept.pillar,
             format: concept.format,
+            timelinessRationale: concept.timelinessRationale,
+            editableCaptionDraft: concept.editableCaptionDraft,
+            slideOrReelStructure: concept.slideOrReelStructure,
             primaryCta: concept.primaryCta,
+            accompanyingStory: concept.accompanyingStory,
+            newsletterConnection: concept.newsletterConnection,
+            verifiedCollaboratorTags: concept.verifiedCollaboratorTags,
             sourceFacts: concept.sourceFacts,
             missingDetails: concept.missingDetails,
             mediaRefs: concept.mediaRefs,
@@ -186,6 +200,20 @@ export class SocialConceptGeneratorService {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (runId) {
+        try {
+          await this.agentOpsPersistence.transitionRunStatus(runId, 'failed', {
+            terminalErrorCategory: 'persistence_error',
+          });
+          await this.agentOpsPersistence.appendEvent({
+            runId,
+            eventType: 'run_failed',
+            message: `Social concept persistence failed: ${message}`,
+          });
+        } catch {
+          // Best-effort cleanup only; original warning logged below.
+        }
+      }
       this.logger.warn(
         `Failed to persist durable AgentOps run for social concepts: ${message}`,
       );

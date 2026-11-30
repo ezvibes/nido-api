@@ -111,6 +111,7 @@ export class WeeklyContentBriefService {
       return;
     }
 
+    let runId: string | null = null;
     try {
       const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
       const run = await this.agentOpsPersistence.createRun({
@@ -123,8 +124,14 @@ export class WeeklyContentBriefService {
           campaignTheme: brief.campaignTheme,
         },
       });
+      runId = run.id;
 
       await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'run_started',
+        message: `Started weekly content brief run for ${windowLabel}.`,
+      });
       await this.agentOpsPersistence.appendEvent({
         runId: run.id,
         eventType: 'step_progress',
@@ -173,6 +180,20 @@ export class WeeklyContentBriefService {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (runId) {
+        try {
+          await this.agentOpsPersistence.transitionRunStatus(runId, 'failed', {
+            terminalErrorCategory: 'persistence_error',
+          });
+          await this.agentOpsPersistence.appendEvent({
+            runId,
+            eventType: 'run_failed',
+            message: `Weekly content brief persistence failed: ${message}`,
+          });
+        } catch {
+          // Best-effort cleanup only; original warning logged below.
+        }
+      }
       this.logger.warn(
         `Failed to persist durable AgentOps run for weekly brief: ${message}`,
       );

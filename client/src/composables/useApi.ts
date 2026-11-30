@@ -1614,7 +1614,7 @@ export async function fetchAgentOpsRuns(
 
 export async function fetchAgentOpsApprovals(
   token: string,
-  params?: { status?: string; limit?: number },
+  params?: { status?: string; limit?: number; offset?: number },
 ): Promise<AgentOpsApprovalRequest[]> {
   const response = await apiClient.get<AgentOpsApprovalRequest[]>(
     '/api/agents/ops/approvals',

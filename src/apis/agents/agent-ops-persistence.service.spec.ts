@@ -618,5 +618,50 @@ describe('AgentOpsPersistenceService', () => {
       );
       expect(revisionOutcome.run.status).toBe('running');
     });
+
+    it('transitions multi-concept run to running (not succeeded) when one approval is approved and another is revision_requested', async () => {
+      const mixedRun = await service.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+      });
+      await service.transitionRunStatus(mixedRun.id, 'running');
+      const approvalApproved = await service.createApprovalRequest({
+        runId: mixedRun.id,
+        outputType: 'social_concept',
+        title: 'Concept A',
+      });
+      const approvalRevision = await service.createApprovalRequest({
+        runId: mixedRun.id,
+        outputType: 'social_concept',
+        title: 'Concept B',
+      });
+      await service.transitionRunStatus(mixedRun.id, 'waiting_for_approval');
+
+      await service.resolveApprovalAndAdvanceRun(approvalApproved.id, {
+        status: 'approved',
+        decidedByUserId: 11,
+      });
+      const mixedOutcome = await service.resolveApprovalAndAdvanceRun(
+        approvalRevision.id,
+        {
+          status: 'revision_requested',
+          decidedByUserId: 11,
+          decisionNote: 'Needs tighter hook',
+        },
+      );
+
+      expect(mixedOutcome.run.status).toBe('running');
+      const latestEvent =
+        mixedOutcome.run.events?.[mixedOutcome.run.events.length - 1];
+      expect(latestEvent?.eventType).toBe('step_progress');
+      expect(latestEvent?.payload).toEqual({
+        approvedCount: 1,
+        revisionRequestedCount: 1,
+        rejectedCount: 0,
+        cancelledCount: 0,
+        triggeringApprovalId: approvalRevision.id,
+      });
+    });
   });
 });

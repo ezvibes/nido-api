@@ -48,8 +48,11 @@ const resolvingItemId = ref<string | null>(null);
 const rejectFeedbackMap = ref<Record<string, string>>({});
 
 // Durable Agent Ops Runs & Pending Approvals state (NIDO-003 / #151)
+const OPS_APPROVALS_PAGE_SIZE = 50;
 const opsRuns = ref<AgentOpsRun[]>([]);
 const opsApprovals = ref<AgentOpsApprovalRequest[]>([]);
+const opsApprovalsHasMore = ref(false);
+const loadingMoreOpsApprovals = ref(false);
 const resolvingOpsApprovalId = ref<string | null>(null);
 const opsApprovalNotes = ref<Record<string, string>>({});
 const opsErrorMessage = ref('');
@@ -152,7 +155,10 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
           fixture: fixtureMode.value ? true : undefined,
         }),
         fetchAgentOpsRuns(token, { limit: 20 }),
-        fetchAgentOpsApprovals(token, { limit: 50 }),
+        fetchAgentOpsApprovals(token, {
+          status: 'pending',
+          limit: OPS_APPROVALS_PAGE_SIZE,
+        }),
       ]);
 
     if (statusResult.status === 'rejected') {
@@ -168,7 +174,6 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
         ? opsRunsResult.value
         : [];
     } else {
-      opsRuns.value = [];
       const err: any = opsRunsResult.reason;
       opsErrors.push(
         err?.response?.data?.message ||
@@ -178,11 +183,12 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
     }
 
     if (opsApprovalsResult.status === 'fulfilled') {
-      opsApprovals.value = Array.isArray(opsApprovalsResult.value)
+      const items = Array.isArray(opsApprovalsResult.value)
         ? opsApprovalsResult.value
         : [];
+      opsApprovals.value = items;
+      opsApprovalsHasMore.value = items.length === OPS_APPROVALS_PAGE_SIZE;
     } else {
-      opsApprovals.value = [];
       const err: any = opsApprovalsResult.reason;
       opsErrors.push(
         err?.response?.data?.message ||
@@ -429,6 +435,87 @@ function opsApprovalVerifiedDetails(
     }
   }
   return details;
+}
+
+interface OpsApprovalContentPreview {
+  editableCaptionDraft: string | null;
+  slideOrReelStructure: string[];
+  primaryCta: string | null;
+  accompanyingStory: string | null;
+  newsletterConnection: string | null;
+  timelinessRationale: string | null;
+}
+
+function opsApprovalContentPreview(
+  approval: AgentOpsApprovalRequest,
+): OpsApprovalContentPreview | null {
+  const payload = approval.payload ?? {};
+  const str = (key: string): string | null => {
+    const val = payload[key];
+    return typeof val === 'string' && val.trim().length > 0 ? val : null;
+  };
+  const slideOrReelStructure = Array.isArray(payload.slideOrReelStructure)
+    ? payload.slideOrReelStructure.filter(
+        (item): item is string =>
+          typeof item === 'string' && item.trim().length > 0,
+      )
+    : [];
+
+  const preview: OpsApprovalContentPreview = {
+    editableCaptionDraft: str('editableCaptionDraft'),
+    slideOrReelStructure,
+    primaryCta: str('primaryCta'),
+    accompanyingStory: str('accompanyingStory'),
+    newsletterConnection: str('newsletterConnection'),
+    timelinessRationale: str('timelinessRationale'),
+  };
+
+  const hasContent =
+    preview.editableCaptionDraft !== null ||
+    preview.slideOrReelStructure.length > 0 ||
+    preview.primaryCta !== null ||
+    preview.accompanyingStory !== null ||
+    preview.newsletterConnection !== null ||
+    preview.timelinessRationale !== null;
+
+  return hasContent ? preview : null;
+}
+
+async function loadMoreOpsApprovals() {
+  if (loadingMoreOpsApprovals.value || !isAdmin.value) {
+    return;
+  }
+  loadingMoreOpsApprovals.value = true;
+  opsErrorMessage.value = '';
+
+  try {
+    const token = await getIdToken();
+    if (!token) {
+      opsErrorMessage.value =
+        'Authentication token unavailable. Please sign in.';
+      return;
+    }
+
+    const more = await fetchAgentOpsApprovals(token, {
+      status: 'pending',
+      limit: OPS_APPROVALS_PAGE_SIZE,
+      offset: opsApprovals.value.length,
+    });
+    const existingIds = new Set(opsApprovals.value.map((item) => item.id));
+    const uniqueMore = Array.isArray(more)
+      ? more.filter((item) => !existingIds.has(item.id))
+      : [];
+    opsApprovals.value = [...opsApprovals.value, ...uniqueMore];
+    opsApprovalsHasMore.value =
+      Array.isArray(more) && more.length === OPS_APPROVALS_PAGE_SIZE;
+  } catch (err: any) {
+    opsErrorMessage.value =
+      err?.response?.data?.message ||
+      err?.message ||
+      'Unable to load additional pending approvals.';
+  } finally {
+    loadingMoreOpsApprovals.value = false;
+  }
 }
 
 async function handleResolveOpsApproval(
@@ -1010,9 +1097,22 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <p v-if="opsErrorMessage" class="alert alert--error" role="alert">
-            {{ opsErrorMessage }}
-          </p>
+          <div
+            v-if="opsErrorMessage"
+            class="alert alert--error ops-error-banner"
+            role="alert"
+            data-testid="ops-error-banner"
+          >
+            <span>{{ opsErrorMessage }}</span>
+            <button
+              type="button"
+              class="btn btn--secondary btn--sm"
+              data-testid="ops-retry-btn"
+              @click="loadSupervisorSnapshot()"
+            >
+              Retry
+            </button>
+          </div>
 
           <div class="nido-ops-grid">
             <div class="nido-ops-panel">
@@ -1060,6 +1160,82 @@ onBeforeUnmount(() => {
                     <strong>Missing / Warnings:</strong>
                     {{ opsApprovalWarnings(approval).join(', ') }}
                   </p>
+                  <details
+                    v-if="opsApprovalContentPreview(approval)"
+                    class="ops-card__preview"
+                    data-testid="ops-content-preview"
+                  >
+                    <summary>Inspect generated content</summary>
+                    <div class="ops-card__preview-body">
+                      <p
+                        v-if="
+                          opsApprovalContentPreview(approval)
+                            ?.timelinessRationale
+                        "
+                      >
+                        <strong>Timeliness:</strong>
+                        {{
+                          opsApprovalContentPreview(approval)
+                            ?.timelinessRationale
+                        }}
+                      </p>
+                      <div
+                        v-if="
+                          opsApprovalContentPreview(approval)
+                            ?.slideOrReelStructure.length
+                        "
+                      >
+                        <strong>Structure:</strong>
+                        <ol class="ops-card__structure-list">
+                          <li
+                            v-for="beat in opsApprovalContentPreview(approval)
+                              ?.slideOrReelStructure"
+                            :key="beat"
+                          >
+                            {{ beat }}
+                          </li>
+                        </ol>
+                      </div>
+                      <div
+                        v-if="
+                          opsApprovalContentPreview(approval)
+                            ?.editableCaptionDraft
+                        "
+                      >
+                        <strong>Caption Draft:</strong>
+                        <pre class="ops-card__caption">{{
+                          opsApprovalContentPreview(approval)
+                            ?.editableCaptionDraft
+                        }}</pre>
+                      </div>
+                      <p v-if="opsApprovalContentPreview(approval)?.primaryCta">
+                        <strong>Primary CTA:</strong>
+                        {{ opsApprovalContentPreview(approval)?.primaryCta }}
+                      </p>
+                      <p
+                        v-if="
+                          opsApprovalContentPreview(approval)?.accompanyingStory
+                        "
+                      >
+                        <strong>Accompanying Story:</strong>
+                        {{
+                          opsApprovalContentPreview(approval)?.accompanyingStory
+                        }}
+                      </p>
+                      <p
+                        v-if="
+                          opsApprovalContentPreview(approval)
+                            ?.newsletterConnection
+                        "
+                      >
+                        <strong>Newsletter Connection:</strong>
+                        {{
+                          opsApprovalContentPreview(approval)
+                            ?.newsletterConnection
+                        }}
+                      </p>
+                    </div>
+                  </details>
                   <div class="ops-card__actions">
                     <input
                       v-model="opsApprovalNotes[approval.id]"
@@ -1110,6 +1286,20 @@ onBeforeUnmount(() => {
                   </div>
                 </article>
               </div>
+              <button
+                v-if="opsApprovalsHasMore"
+                type="button"
+                class="btn btn--secondary btn--sm"
+                :disabled="loadingMoreOpsApprovals"
+                data-testid="ops-load-more-approvals"
+                @click="loadMoreOpsApprovals"
+              >
+                {{
+                  loadingMoreOpsApprovals
+                    ? 'Loading...'
+                    : 'Load more pending approvals'
+                }}
+              </button>
             </div>
 
             <div class="nido-ops-panel">
@@ -2945,5 +3135,50 @@ onBeforeUnmount(() => {
   background: #e0f2fe;
   padding: 0.15rem 0.45rem;
   border-radius: 999px;
+}
+
+.ops-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.ops-card__preview {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  background: #f8fafc;
+  font-size: 0.85rem;
+}
+
+.ops-card__preview summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.ops-card__preview-body {
+  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ops-card__structure-list {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.ops-card__caption {
+  margin: 0.25rem 0 0;
+  padding: 0.5rem;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.85rem;
 }
 </style>

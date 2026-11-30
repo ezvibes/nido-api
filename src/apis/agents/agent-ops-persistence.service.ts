@@ -545,24 +545,41 @@ export class AgentOpsPersistenceService {
     const hasPending = approvals.some((item) => item.status === 'pending');
 
     if (!hasPending && run.status === 'waiting_for_approval') {
-      const hasApproved = approvals.some((item) => item.status === 'approved');
-      const hasRevisionRequested = approvals.some(
+      const approvedCount = approvals.filter(
+        (item) => item.status === 'approved',
+      ).length;
+      const revisionRequestedCount = approvals.filter(
         (item) => item.status === 'revision_requested',
-      );
+      ).length;
+      const rejectedCount = approvals.filter(
+        (item) => item.status === 'rejected',
+      ).length;
+      const cancelledCount = approvals.filter(
+        (item) => item.status === 'cancelled',
+      ).length;
+      const resolutionCounts = {
+        approvedCount,
+        revisionRequestedCount,
+        rejectedCount,
+        cancelledCount,
+        triggeringApprovalId: approval.id,
+      };
 
-      if (hasApproved) {
-        await this.transitionRunStatus(run.id, 'succeeded');
-        await this.appendEvent({
-          runId: run.id,
-          eventType: 'run_succeeded',
-          message: 'All approval requests resolved with approval.',
-        });
-      } else if (hasRevisionRequested) {
+      if (revisionRequestedCount > 0) {
         await this.transitionRunStatus(run.id, 'running');
         await this.appendEvent({
           runId: run.id,
           eventType: 'step_progress',
           message: 'Revision requested on staged approval output.',
+          payload: resolutionCounts,
+        });
+      } else if (approvedCount > 0) {
+        await this.transitionRunStatus(run.id, 'succeeded');
+        await this.appendEvent({
+          runId: run.id,
+          eventType: 'run_succeeded',
+          message: 'All approval requests resolved with approval.',
+          payload: resolutionCounts,
         });
       } else {
         await this.transitionRunStatus(run.id, 'cancelled');
@@ -570,6 +587,7 @@ export class AgentOpsPersistenceService {
           runId: run.id,
           eventType: 'run_cancelled',
           message: 'All staged approval requests were rejected or cancelled.',
+          payload: resolutionCounts,
         });
       }
     }
