@@ -76,8 +76,9 @@ export const WeeklySocialConceptsBatchSchema = z.object({
   windowEnd: z.string().min(1),
   daysAhead: z.number().int().min(1),
   campaignTheme: z.string().nullable(),
-  totalConcepts: z.number().int().min(0),
-  concepts: z.array(SocialConceptSchema),
+  editorialFocus: z.string().nullable().optional(),
+  totalConcepts: z.number().int().min(1).max(7),
+  concepts: z.array(SocialConceptSchema).min(1).max(7),
 });
 
 export type WeeklySocialConceptsBatch = z.infer<

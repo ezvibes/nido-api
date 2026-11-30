@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
@@ -16,6 +16,7 @@ import {
 } from '../contracts/content-brief.contract';
 import { NewsletterCatalogService } from './newsletter-catalog.service';
 import { MAX_NEWSLETTER_CATALOG_RANGE_DAYS } from './newsletter.constants';
+import { AgentOpsPersistenceService } from '../apis/agents/agent-ops-persistence.service';
 
 export interface GenerateWeeklyBriefOptions {
   daysAhead?: number;
@@ -32,11 +33,15 @@ const DEFAULT_TIMEZONE = 'America/New_York';
 
 @Injectable()
 export class WeeklyContentBriefService {
+  private readonly logger = new Logger(WeeklyContentBriefService.name);
+
   constructor(
     private readonly newsletterCatalogService: NewsletterCatalogService,
     @Optional()
     @InjectRepository(ConcertUpload)
     private readonly concertUploadRepository?: Repository<ConcertUpload>,
+    @Optional()
+    private readonly agentOpsPersistence?: AgentOpsPersistenceService,
   ) {}
 
   async generateBrief(
@@ -86,7 +91,7 @@ export class WeeklyContentBriefService {
       ),
     );
 
-    return WeeklyContentBriefSchema.parse({
+    const brief = WeeklyContentBriefSchema.parse({
       generatedAt: now.toISOString(),
       windowStart: now.toISOString(),
       windowEnd: end.toISOString(),
@@ -96,6 +101,103 @@ export class WeeklyContentBriefService {
       totalCandidates: candidates.length,
       candidates,
     });
+
+    await this.recordBriefRun(brief);
+    return brief;
+  }
+
+  private async recordBriefRun(brief: WeeklyContentBrief): Promise<void> {
+    if (!this.agentOpsPersistence) {
+      return;
+    }
+
+    let runId: string | null = null;
+    try {
+      const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
+      const run = await this.agentOpsPersistence.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.weekly-brief',
+        missionKey: 'NIDO-003',
+        inputSummary: {
+          daysAhead: brief.daysAhead,
+          limit: brief.limit,
+          campaignTheme: brief.campaignTheme,
+        },
+      });
+      runId = run.id;
+
+      await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'run_started',
+        message: `Started weekly content brief run for ${windowLabel}.`,
+      });
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'step_progress',
+        message: `Assembled weekly content brief with ${brief.totalCandidates} candidate(s) for ${windowLabel}.`,
+        payload: {
+          totalCandidates: brief.totalCandidates,
+          windowStart: brief.windowStart,
+          windowEnd: brief.windowEnd,
+        },
+      });
+
+      const approval = await this.agentOpsPersistence.createApprovalRequest({
+        runId: run.id,
+        outputType: 'weekly_content_brief',
+        title: `Weekly Content Brief (${windowLabel})`,
+        summary: `${brief.totalCandidates} approved concert candidate(s) staged for ${brief.daysAhead}-day window.`,
+        payload: {
+          generatedAt: brief.generatedAt,
+          daysAhead: brief.daysAhead,
+          limit: brief.limit,
+          campaignTheme: brief.campaignTheme,
+          totalCandidates: brief.totalCandidates,
+          candidateTitles: brief.candidates.map((c) => c.title),
+        },
+      });
+
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'approval_requested',
+        message: `Staged weekly content brief approval request for human review.`,
+        payload: {
+          approvalRequestId: approval.id,
+          outputType: 'weekly_content_brief',
+        },
+      });
+
+      await this.agentOpsPersistence.transitionRunStatus(
+        run.id,
+        'waiting_for_approval',
+        {
+          outputSummary: {
+            totalCandidates: brief.totalCandidates,
+            approvalRequestId: approval.id,
+          },
+        },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (runId) {
+        try {
+          await this.agentOpsPersistence.transitionRunStatus(runId, 'failed', {
+            terminalErrorCategory: 'persistence_error',
+          });
+          await this.agentOpsPersistence.appendEvent({
+            runId,
+            eventType: 'run_failed',
+            message: `Weekly content brief persistence failed: ${message}`,
+          });
+        } catch {
+          // Best-effort cleanup only; original warning logged below.
+        }
+      }
+      this.logger.warn(
+        `Failed to persist durable AgentOps run for weekly brief: ${message}`,
+      );
+    }
   }
 
   formatAsMarkdown(brief: WeeklyContentBrief): string {

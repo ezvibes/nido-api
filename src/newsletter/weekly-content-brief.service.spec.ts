@@ -251,6 +251,24 @@ describe('WeeklyContentBriefService', () => {
       '_No active, admin-approved upcoming concerts found in this window._',
     );
   });
+
+  it('still returns a valid brief when AgentOpsPersistenceService throws', async () => {
+    const failingPersistence = {
+      createRun: jest.fn().mockRejectedValue(new Error('DB connection lost')),
+    };
+    const mockCatalog = {
+      findApprovedConcertEntities: jest.fn().mockResolvedValue([]),
+    };
+    const resilientService = new WeeklyContentBriefService(
+      mockCatalog as any,
+      undefined,
+      failingPersistence as any,
+    );
+
+    const brief = await resilientService.generateBrief({ daysAhead: 7 });
+    expect(brief.totalCandidates).toBe(0);
+    expect(failingPersistence.createRun).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('NewsletterController GET /newsletter/weekly-brief', () => {
