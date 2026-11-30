@@ -358,7 +358,7 @@ describe('NewsletterService', () => {
         'END:VEVENT',
         'BEGIN:VEVENT',
         'SUMMARY:Old 2025 Show',
-        'LOCATION:Cat\'s Cradle',
+        "LOCATION:Cat's Cradle",
         'DTSTART;VALUE=DATE:20250822',
         'END:VEVENT',
         'BEGIN:VEVENT',
@@ -394,10 +394,7 @@ describe('NewsletterService', () => {
 
   describe('ADK instruction merge-tag safety', () => {
     it('passes a function InstructionProvider so ADK disables state injection on {{ referral_program }} merge tags', async () => {
-      const { Agent, Runner } = jest.requireMock('@google/adk') as {
-        Agent: typeof import('@google/adk').Agent;
-        Runner: jest.Mock;
-      };
+      const { Agent, Runner } = jest.requireMock('@google/adk');
 
       mockConcertRepository.find.mockResolvedValue([]);
       mockRunAsync.mockImplementation(async function* () {

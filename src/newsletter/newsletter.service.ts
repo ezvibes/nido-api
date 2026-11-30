@@ -434,36 +434,37 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       );
     }
 
-    return template
-      .replace(/{{DATE_RANGE}}/g, params.dateRange)
-      .replace(/\[Date Range\]/g, params.dateRange)
-      .replace(
-        /\[e\.g\., Tuesday, Aug 11 - Sunday, Aug 16, 2026\]/g,
-        params.dateRange,
-      )
-      .replace(/{{RECAP_NOTES}}/g, params.recapNotes || 'None provided.')
-      .replace(
-        /- \*\*Weekend Recap Notes:\*\* \[Provided by Evan\]/g,
-        `- **Weekend Recap Notes:** ${params.recapNotes || 'None'}`,
-      )
-      .replace(/{{FEATURED_SHOW}}/g, params.featuredShow || 'None specified.')
-      .replace(
-        /- \*\*Featured Show Notes:\*\* \[Provided by Evan\]/g,
-        `- **Featured Show Notes:** ${params.featuredShow || 'None'}`,
-      )
-      .replace(
-        /{{FEATURED_FESTIVAL}}/g,
-        params.featuredFestival || 'None specified.',
-      )
-      .replace(
-        /- \*\*Featured Festival Notes:\*\* \[Provided by Evan\]/g,
-        `- **Featured Festival Notes:** ${params.featuredFestival || 'None'}`,
-      )
-      .replace(/{{RAW_CALENDAR_DATA}}/g, params.rawCalendarData)
-      .replace(
-        /\[Injected programmatically or pasted here\]/g,
-        params.rawCalendarData,
-      ) +
+    return (
+      template
+        .replace(/{{DATE_RANGE}}/g, params.dateRange)
+        .replace(/\[Date Range\]/g, params.dateRange)
+        .replace(
+          /\[e\.g\., Tuesday, Aug 11 - Sunday, Aug 16, 2026\]/g,
+          params.dateRange,
+        )
+        .replace(/{{RECAP_NOTES}}/g, params.recapNotes || 'None provided.')
+        .replace(
+          /- \*\*Weekend Recap Notes:\*\* \[Provided by Evan\]/g,
+          `- **Weekend Recap Notes:** ${params.recapNotes || 'None'}`,
+        )
+        .replace(/{{FEATURED_SHOW}}/g, params.featuredShow || 'None specified.')
+        .replace(
+          /- \*\*Featured Show Notes:\*\* \[Provided by Evan\]/g,
+          `- **Featured Show Notes:** ${params.featuredShow || 'None'}`,
+        )
+        .replace(
+          /{{FEATURED_FESTIVAL}}/g,
+          params.featuredFestival || 'None specified.',
+        )
+        .replace(
+          /- \*\*Featured Festival Notes:\*\* \[Provided by Evan\]/g,
+          `- **Featured Festival Notes:** ${params.featuredFestival || 'None'}`,
+        )
+        .replace(/{{RAW_CALENDAR_DATA}}/g, params.rawCalendarData)
+        .replace(
+          /\[Injected programmatically or pasted here\]/g,
+          params.rawCalendarData,
+        ) +
       `\n\n### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
 - **Voice & Identity:** You are the authentic editorial voice of Evan and Camille, founders of EZ Vibes. Warm, soulful, local NC scene insider, community-first.
 - **Scene DNA:** Jam-adjacent, funk, soul, bluegrass, roots, psychedelic rock, Americana, reggae.
@@ -482,7 +483,8 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
   - 8. Weekly Community Poll: Ask readers which show/festival they are hitting this week.
   - 9. Partner with EZ Vibes: Highlight the 40%+ open rate.
   - 10. Join the Street Team: 5 referrals = sticker, 10 = hat, 20 = pair of free tickets to The Pour House or Bowstring (with {{ referral_program }}).
-  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".`;
+  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".`
+    );
   }
 
   public convertMarkdownToHtml(markdown: string): string {

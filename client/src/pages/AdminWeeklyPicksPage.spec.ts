@@ -120,7 +120,9 @@ describe('AdminWeeklyPicksPage', () => {
       }),
     );
     expect(wrapper.text()).toContain('Matches the latest source preview');
-    expect(wrapper.find('textarea.newsletter-output-editor').exists()).toBe(true);
+    expect(wrapper.find('textarea.newsletter-output-editor').exists()).toBe(
+      true,
+    );
   });
 
   it('shows a clear empty preview state without calling Gemini', async () => {
@@ -143,8 +145,12 @@ describe('AdminWeeklyPicksPage', () => {
     await flushPromises();
 
     expect(api.generateNewsletter).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain('No source concerts match these parameters');
-    expect(wrapper.text()).toContain('No approved Nido concerts match this range.');
+    expect(wrapper.text()).toContain(
+      'No source concerts match these parameters',
+    );
+    expect(wrapper.text()).toContain(
+      'No approved Nido concerts match this range.',
+    );
   });
 
   it('sends featured and top pick filters when selected', async () => {
@@ -232,7 +238,9 @@ describe('AdminWeeklyPicksPage', () => {
 
   it('displays generation errors clearly inside the preview panel when draft generation fails', async () => {
     api.generateNewsletter.mockRejectedValue(
-      new Error('Gemini generation failed: Context variable not found: `referral_program`.'),
+      new Error(
+        'Gemini generation failed: Context variable not found: `referral_program`.',
+      ),
     );
 
     const wrapper = mount(AdminWeeklyPicksPage);
@@ -241,8 +249,8 @@ describe('AdminWeeklyPicksPage', () => {
     await wrapper.get('form').trigger('submit');
     await flushPromises();
 
-    expect(
-      wrapper.get('.preview-panel .error-banner').text(),
-    ).toContain('Context variable not found');
+    expect(wrapper.get('.preview-panel .error-banner').text()).toContain(
+      'Context variable not found',
+    );
   });
 });
