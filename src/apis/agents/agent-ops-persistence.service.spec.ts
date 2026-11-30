@@ -558,6 +558,65 @@ describe('AgentOpsPersistenceService', () => {
       );
       expect(secondResult.approval.status).toBe('rejected');
       expect(secondResult.run.status).toBe('succeeded');
+
+      // Idempotent re-resolution does not append duplicate approval_resolved events
+      const eventsBeforeRetry = secondResult.run.events?.length ?? 0;
+      const idempotentResult = await service.resolveApprovalAndAdvanceRun(
+        approval1.id,
+        {
+          status: 'approved',
+          decidedByUserId: 7,
+        },
+      );
+      expect(idempotentResult.approval.status).toBe('approved');
+      expect(idempotentResult.run.events?.length ?? 0).toBe(eventsBeforeRetry);
+    });
+
+    it('transitions run to cancelled when all approvals are rejected and to running when revision_requested', async () => {
+      const rejectedRun = await service.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.weekly-brief',
+        missionKey: 'NIDO-003',
+      });
+      await service.transitionRunStatus(rejectedRun.id, 'running');
+      const rejectedApproval = await service.createApprovalRequest({
+        runId: rejectedRun.id,
+        outputType: 'weekly_content_brief',
+        title: 'Brief to Reject',
+      });
+      await service.transitionRunStatus(rejectedRun.id, 'waiting_for_approval');
+
+      const rejectedOutcome = await service.resolveApprovalAndAdvanceRun(
+        rejectedApproval.id,
+        {
+          status: 'rejected',
+          decidedByUserId: 9,
+        },
+      );
+      expect(rejectedOutcome.run.status).toBe('cancelled');
+
+      const revisionRun = await service.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+      });
+      await service.transitionRunStatus(revisionRun.id, 'running');
+      const revisionApproval = await service.createApprovalRequest({
+        runId: revisionRun.id,
+        outputType: 'social_concept',
+        title: 'Concept to Revise',
+      });
+      await service.transitionRunStatus(revisionRun.id, 'waiting_for_approval');
+
+      const revisionOutcome = await service.resolveApprovalAndAdvanceRun(
+        revisionApproval.id,
+        {
+          status: 'revision_requested',
+          decidedByUserId: 9,
+          decisionNote: 'Adjust tone',
+        },
+      );
+      expect(revisionOutcome.run.status).toBe('running');
     });
   });
 });

@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   WeeklyBriefCandidate,
   WeeklyBriefCollaborator,
@@ -40,6 +40,8 @@ const DEFAULT_PILLAR_SEQUENCE: readonly SocialConceptPillar[] = [
 
 @Injectable()
 export class SocialConceptGeneratorService {
+  private readonly logger = new Logger(SocialConceptGeneratorService.name);
+
   constructor(
     private readonly weeklyContentBriefService: WeeklyContentBriefService,
     @Optional()
@@ -115,72 +117,79 @@ export class SocialConceptGeneratorService {
       return;
     }
 
-    const run = await this.agentOpsPersistence.createRun({
-      agentKey: 'firenze',
-      workflowId: 'nido-003.social-concepts',
-      missionKey: 'NIDO-003',
-      inputSummary: {
-        daysAhead: batch.daysAhead,
-        campaignTheme: batch.campaignTheme,
-        editorialFocus: batch.editorialFocus ?? null,
-        requestedCount: options.count ?? batch.totalConcepts,
-        pillars: options.pillars ?? null,
-        formats: options.formats ?? null,
-      },
-    });
-
-    await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
-    await this.agentOpsPersistence.appendEvent({
-      runId: run.id,
-      eventType: 'step_progress',
-      message: `Generated ${batch.totalConcepts} social concept(s) for ${batch.windowStart.slice(0, 10)} to ${batch.windowEnd.slice(0, 10)}.`,
-      payload: {
-        totalConcepts: batch.totalConcepts,
-        editorialFocus: batch.editorialFocus ?? null,
-        conceptIds: batch.concepts.map((c) => c.conceptId),
-      },
-    });
-
-    const approvalRequestIds: string[] = [];
-    for (const concept of batch.concepts) {
-      const approval = await this.agentOpsPersistence.createApprovalRequest({
-        runId: run.id,
-        outputType: 'social_concept',
-        title: concept.title,
-        summary: concept.primaryHook,
-        payload: {
-          conceptId: concept.conceptId,
-          pillar: concept.pillar,
-          format: concept.format,
-          primaryCta: concept.primaryCta,
-          sourceFacts: concept.sourceFacts,
-          missingDetails: concept.missingDetails,
-          mediaRefs: concept.mediaRefs,
+    try {
+      const run = await this.agentOpsPersistence.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+        inputSummary: {
+          daysAhead: batch.daysAhead,
+          campaignTheme: batch.campaignTheme,
+          editorialFocus: batch.editorialFocus ?? null,
+          requestedCount: options.count ?? batch.totalConcepts,
+          pillars: options.pillars ?? null,
+          formats: options.formats ?? null,
         },
       });
-      approvalRequestIds.push(approval.id);
-    }
 
-    await this.agentOpsPersistence.appendEvent({
-      runId: run.id,
-      eventType: 'approval_requested',
-      message: `Staged ${approvalRequestIds.length} social concept approval request(s) for human review.`,
-      payload: {
-        approvalRequestIds,
-        outputType: 'social_concept',
-      },
-    });
-
-    await this.agentOpsPersistence.transitionRunStatus(
-      run.id,
-      'waiting_for_approval',
-      {
-        outputSummary: {
+      await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'step_progress',
+        message: `Generated ${batch.totalConcepts} social concept(s) for ${batch.windowStart.slice(0, 10)} to ${batch.windowEnd.slice(0, 10)}.`,
+        payload: {
           totalConcepts: batch.totalConcepts,
-          approvalRequestIds,
+          editorialFocus: batch.editorialFocus ?? null,
+          conceptIds: batch.concepts.map((c) => c.conceptId),
         },
-      },
-    );
+      });
+
+      const approvalRequestIds: string[] = [];
+      for (const concept of batch.concepts) {
+        const approval = await this.agentOpsPersistence.createApprovalRequest({
+          runId: run.id,
+          outputType: 'social_concept',
+          title: concept.title,
+          summary: concept.primaryHook,
+          payload: {
+            conceptId: concept.conceptId,
+            pillar: concept.pillar,
+            format: concept.format,
+            primaryCta: concept.primaryCta,
+            sourceFacts: concept.sourceFacts,
+            missingDetails: concept.missingDetails,
+            mediaRefs: concept.mediaRefs,
+          },
+        });
+        approvalRequestIds.push(approval.id);
+      }
+
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'approval_requested',
+        message: `Staged ${approvalRequestIds.length} social concept approval request(s) for human review.`,
+        payload: {
+          approvalRequestIds,
+          outputType: 'social_concept',
+        },
+      });
+
+      await this.agentOpsPersistence.transitionRunStatus(
+        run.id,
+        'waiting_for_approval',
+        {
+          outputSummary: {
+            totalConcepts: batch.totalConcepts,
+            approvalRequestIds,
+          },
+        },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Failed to persist durable AgentOps run for social concepts: ${message}`,
+      );
+    }
   }
 
   formatAsMarkdown(batch: WeeklySocialConceptsBatch): string {

@@ -364,6 +364,23 @@ describe('SocialConceptGeneratorService', () => {
       }),
     );
   });
+
+  it('still returns social concepts when AgentOpsPersistenceService throws', async () => {
+    const brief = makeSampleBrief();
+    mockGenerateBrief.mockResolvedValue(brief);
+
+    const failingPersistence = {
+      createRun: jest.fn().mockRejectedValue(new Error('SQL write error')),
+    };
+    const resilientService = new SocialConceptGeneratorService(
+      mockBriefService,
+      failingPersistence as any,
+    );
+
+    const batch = await resilientService.generateWeeklyConcepts({ count: 2 });
+    expect(batch.totalConcepts).toBe(2);
+    expect(failingPersistence.createRun).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('NewsletterController social concepts endpoints', () => {

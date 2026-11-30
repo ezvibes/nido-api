@@ -5,6 +5,7 @@ import {
   Get,
   Optional,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Sse,
@@ -239,7 +240,7 @@ export class AgentSupervisorController {
   })
   @ApiParam({ name: 'id', description: 'AgentApprovalRequest UUID' })
   async resolveOpsApproval(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
     @CurrentUser() user: DecodedIdToken,
   ) {

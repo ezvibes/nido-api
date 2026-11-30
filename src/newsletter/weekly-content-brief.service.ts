@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
@@ -33,6 +33,8 @@ const DEFAULT_TIMEZONE = 'America/New_York';
 
 @Injectable()
 export class WeeklyContentBriefService {
+  private readonly logger = new Logger(WeeklyContentBriefService.name);
+
   constructor(
     private readonly newsletterCatalogService: NewsletterCatalogService,
     @Optional()
@@ -109,65 +111,72 @@ export class WeeklyContentBriefService {
       return;
     }
 
-    const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
-    const run = await this.agentOpsPersistence.createRun({
-      agentKey: 'firenze',
-      workflowId: 'nido-003.weekly-brief',
-      missionKey: 'NIDO-003',
-      inputSummary: {
-        daysAhead: brief.daysAhead,
-        limit: brief.limit,
-        campaignTheme: brief.campaignTheme,
-      },
-    });
-
-    await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
-    await this.agentOpsPersistence.appendEvent({
-      runId: run.id,
-      eventType: 'step_progress',
-      message: `Assembled weekly content brief with ${brief.totalCandidates} candidate(s) for ${windowLabel}.`,
-      payload: {
-        totalCandidates: brief.totalCandidates,
-        windowStart: brief.windowStart,
-        windowEnd: brief.windowEnd,
-      },
-    });
-
-    const approval = await this.agentOpsPersistence.createApprovalRequest({
-      runId: run.id,
-      outputType: 'weekly_content_brief',
-      title: `Weekly Content Brief (${windowLabel})`,
-      summary: `${brief.totalCandidates} approved concert candidate(s) staged for ${brief.daysAhead}-day window.`,
-      payload: {
-        generatedAt: brief.generatedAt,
-        daysAhead: brief.daysAhead,
-        limit: brief.limit,
-        campaignTheme: brief.campaignTheme,
-        totalCandidates: brief.totalCandidates,
-        candidateTitles: brief.candidates.map((c) => c.title),
-      },
-    });
-
-    await this.agentOpsPersistence.appendEvent({
-      runId: run.id,
-      eventType: 'approval_requested',
-      message: `Staged weekly content brief approval request for human review.`,
-      payload: {
-        approvalRequestId: approval.id,
-        outputType: 'weekly_content_brief',
-      },
-    });
-
-    await this.agentOpsPersistence.transitionRunStatus(
-      run.id,
-      'waiting_for_approval',
-      {
-        outputSummary: {
-          totalCandidates: brief.totalCandidates,
-          approvalRequestId: approval.id,
+    try {
+      const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
+      const run = await this.agentOpsPersistence.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.weekly-brief',
+        missionKey: 'NIDO-003',
+        inputSummary: {
+          daysAhead: brief.daysAhead,
+          limit: brief.limit,
+          campaignTheme: brief.campaignTheme,
         },
-      },
-    );
+      });
+
+      await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'step_progress',
+        message: `Assembled weekly content brief with ${brief.totalCandidates} candidate(s) for ${windowLabel}.`,
+        payload: {
+          totalCandidates: brief.totalCandidates,
+          windowStart: brief.windowStart,
+          windowEnd: brief.windowEnd,
+        },
+      });
+
+      const approval = await this.agentOpsPersistence.createApprovalRequest({
+        runId: run.id,
+        outputType: 'weekly_content_brief',
+        title: `Weekly Content Brief (${windowLabel})`,
+        summary: `${brief.totalCandidates} approved concert candidate(s) staged for ${brief.daysAhead}-day window.`,
+        payload: {
+          generatedAt: brief.generatedAt,
+          daysAhead: brief.daysAhead,
+          limit: brief.limit,
+          campaignTheme: brief.campaignTheme,
+          totalCandidates: brief.totalCandidates,
+          candidateTitles: brief.candidates.map((c) => c.title),
+        },
+      });
+
+      await this.agentOpsPersistence.appendEvent({
+        runId: run.id,
+        eventType: 'approval_requested',
+        message: `Staged weekly content brief approval request for human review.`,
+        payload: {
+          approvalRequestId: approval.id,
+          outputType: 'weekly_content_brief',
+        },
+      });
+
+      await this.agentOpsPersistence.transitionRunStatus(
+        run.id,
+        'waiting_for_approval',
+        {
+          outputSummary: {
+            totalCandidates: brief.totalCandidates,
+            approvalRequestId: approval.id,
+          },
+        },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Failed to persist durable AgentOps run for weekly brief: ${message}`,
+      );
+    }
   }
 
   formatAsMarkdown(brief: WeeklyContentBrief): string {

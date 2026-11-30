@@ -514,7 +514,20 @@ export class AgentOpsPersistenceService {
     approvalId: string,
     input: ResolveAgentApprovalRequestInput,
   ): Promise<{ approval: AgentApprovalRequest; run: AgentRun }> {
+    const existingApproval = await this.approvalRepo.findOne({
+      where: { id: approvalId },
+    });
+    const wasAlreadyResolved =
+      existingApproval !== null && existingApproval.status !== 'pending';
+
     const approval = await this.resolveApprovalRequest(approvalId, input);
+
+    if (wasAlreadyResolved) {
+      const existingRun = await this.getRunWithEventsAndApprovals(
+        approval.runId,
+      );
+      return { approval, run: existingRun };
+    }
 
     await this.appendEvent({
       runId: approval.runId,

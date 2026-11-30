@@ -161,7 +161,7 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
 
     const data = statusResult.value;
     snapshot.value = data;
-    opsErrorMessage.value = '';
+    const opsErrors: string[] = [];
 
     if (opsRunsResult.status === 'fulfilled') {
       opsRuns.value = Array.isArray(opsRunsResult.value)
@@ -169,6 +169,12 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
         : [];
     } else {
       opsRuns.value = [];
+      const err: any = opsRunsResult.reason;
+      opsErrors.push(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to load durable agent runs.',
+      );
     }
 
     if (opsApprovalsResult.status === 'fulfilled') {
@@ -177,7 +183,15 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
         : [];
     } else {
       opsApprovals.value = [];
+      const err: any = opsApprovalsResult.reason;
+      opsErrors.push(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to load pending approvals.',
+      );
     }
+
+    opsErrorMessage.value = opsErrors.join(' ');
 
     // Keep selected run drawer synced if open
     if (selectedRun.value) {
@@ -438,6 +452,7 @@ async function handleResolveOpsApproval(
       status,
       decisionNote,
     });
+    delete opsApprovalNotes.value[approvalId];
     actionFeedbackBanner.value = `Approval "${result.approval.title}" marked ${result.approval.status}.`;
     await loadSupervisorSnapshot({ silent: true });
   } catch (err: any) {
@@ -1051,6 +1066,7 @@ onBeforeUnmount(() => {
                       type="text"
                       class="ops-note-input"
                       placeholder="Optional decision note..."
+                      :disabled="resolvingOpsApprovalId === approval.id"
                       :data-testid="`ops-note-${approval.id}`"
                     />
                     <div class="ops-card__buttons">
