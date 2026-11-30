@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   WeeklyBriefCandidate,
   WeeklyBriefCollaborator,
@@ -13,42 +13,86 @@ import {
   WeeklySocialConceptsBatch,
   WeeklySocialConceptsBatchSchema,
 } from '../contracts/social-concept.contract';
+import { AgentOpsPersistenceService } from '../apis/agents/agent-ops-persistence.service';
 import {
   GenerateWeeklyBriefOptions,
   WeeklyContentBriefService,
 } from './weekly-content-brief.service';
 
+export interface GenerateSocialConceptsOptions {
+  count?: number;
+  pillars?: SocialConceptPillar[];
+  formats?: SocialConceptFormat[];
+  editorialFocus?: string;
+}
+
+export type GenerateWeeklySocialConceptsOptions = GenerateWeeklyBriefOptions &
+  GenerateSocialConceptsOptions;
+
+const DEFAULT_CONCEPT_COUNT = 3;
+const MIN_CONCEPT_COUNT = 1;
+const MAX_CONCEPT_COUNT = 7;
+const DEFAULT_PILLAR_SEQUENCE: readonly SocialConceptPillar[] = [
+  'upcoming_show_guide',
+  'artist_festival_spotlight',
+  'community_culture_moment',
+];
+
 @Injectable()
 export class SocialConceptGeneratorService {
   constructor(
     private readonly weeklyContentBriefService: WeeklyContentBriefService,
+    @Optional()
+    private readonly agentOpsPersistence?: AgentOpsPersistenceService,
   ) {}
 
   async generateWeeklyConcepts(
-    options: GenerateWeeklyBriefOptions = {},
+    options: GenerateWeeklySocialConceptsOptions = {},
   ): Promise<WeeklySocialConceptsBatch> {
     const brief = await this.weeklyContentBriefService.generateBrief(options);
-    return this.generateFromBrief(brief);
+    const batch = this.generateFromBrief(brief, options);
+    await this.recordSocialConceptsRun(batch, options);
+    return batch;
   }
 
-  generateFromBrief(briefInput: WeeklyContentBrief): WeeklySocialConceptsBatch {
+  generateFromBrief(
+    briefInput: WeeklyContentBrief,
+    options: GenerateSocialConceptsOptions = {},
+  ): WeeklySocialConceptsBatch {
     const brief = WeeklyContentBriefSchema.parse(briefInput);
     const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
+    const count = this.clampCount(options.count);
+    const pillarSequence =
+      options.pillars && options.pillars.length > 0
+        ? options.pillars
+        : DEFAULT_PILLAR_SEQUENCE;
+    const formatCycle =
+      options.formats && options.formats.length > 0 ? options.formats : null;
+    const editorialFocus = options.editorialFocus?.trim() || null;
 
-    const showGuideConcept = this.buildUpcomingShowGuideConcept(
-      brief,
-      windowLabel,
-    );
-    const spotlightConcept = this.buildArtistSpotlightConcept(
-      brief,
-      windowLabel,
-    );
-    const communityConcept = this.buildCommunityCultureConcept(
-      brief,
-      windowLabel,
-    );
+    const pillarCounts = new Map<SocialConceptPillar, number>();
+    const concepts: SocialConcept[] = [];
 
-    const concepts = [showGuideConcept, spotlightConcept, communityConcept];
+    for (let i = 0; i < count; i += 1) {
+      const pillar = pillarSequence[i % pillarSequence.length];
+      const occurrenceIndex = pillarCounts.get(pillar) ?? 0;
+      pillarCounts.set(pillar, occurrenceIndex + 1);
+
+      const preferredFormat = formatCycle
+        ? formatCycle[i % formatCycle.length]
+        : undefined;
+
+      const concept = this.buildConceptForPillar({
+        pillar,
+        brief,
+        windowLabel,
+        occurrenceIndex,
+        preferredFormat,
+        editorialFocus,
+      });
+
+      concepts.push(concept);
+    }
 
     return WeeklySocialConceptsBatchSchema.parse({
       generatedAt: new Date().toISOString(),
@@ -57,9 +101,86 @@ export class SocialConceptGeneratorService {
       windowEnd: brief.windowEnd,
       daysAhead: brief.daysAhead,
       campaignTheme: brief.campaignTheme,
+      editorialFocus,
       totalConcepts: concepts.length,
       concepts,
     });
+  }
+
+  async recordSocialConceptsRun(
+    batch: WeeklySocialConceptsBatch,
+    options: GenerateSocialConceptsOptions = {},
+  ): Promise<void> {
+    if (!this.agentOpsPersistence) {
+      return;
+    }
+
+    const run = await this.agentOpsPersistence.createRun({
+      agentKey: 'firenze',
+      workflowId: 'nido-003.social-concepts',
+      missionKey: 'NIDO-003',
+      inputSummary: {
+        daysAhead: batch.daysAhead,
+        campaignTheme: batch.campaignTheme,
+        editorialFocus: batch.editorialFocus ?? null,
+        requestedCount: options.count ?? batch.totalConcepts,
+        pillars: options.pillars ?? null,
+        formats: options.formats ?? null,
+      },
+    });
+
+    await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
+    await this.agentOpsPersistence.appendEvent({
+      runId: run.id,
+      eventType: 'step_progress',
+      message: `Generated ${batch.totalConcepts} social concept(s) for ${batch.windowStart.slice(0, 10)} to ${batch.windowEnd.slice(0, 10)}.`,
+      payload: {
+        totalConcepts: batch.totalConcepts,
+        editorialFocus: batch.editorialFocus ?? null,
+        conceptIds: batch.concepts.map((c) => c.conceptId),
+      },
+    });
+
+    const approvalRequestIds: string[] = [];
+    for (const concept of batch.concepts) {
+      const approval = await this.agentOpsPersistence.createApprovalRequest({
+        runId: run.id,
+        outputType: 'social_concept',
+        title: concept.title,
+        summary: concept.primaryHook,
+        payload: {
+          conceptId: concept.conceptId,
+          pillar: concept.pillar,
+          format: concept.format,
+          primaryCta: concept.primaryCta,
+          sourceFacts: concept.sourceFacts,
+          missingDetails: concept.missingDetails,
+          mediaRefs: concept.mediaRefs,
+        },
+      });
+      approvalRequestIds.push(approval.id);
+    }
+
+    await this.agentOpsPersistence.appendEvent({
+      runId: run.id,
+      eventType: 'approval_requested',
+      message: `Staged ${approvalRequestIds.length} social concept approval request(s) for human review.`,
+      payload: {
+        approvalRequestIds,
+        outputType: 'social_concept',
+      },
+    });
+
+    await this.agentOpsPersistence.transitionRunStatus(
+      run.id,
+      'waiting_for_approval',
+      {
+        outputSummary: {
+          totalConcepts: batch.totalConcepts,
+          approvalRequestIds,
+        },
+      },
+    );
   }
 
   formatAsMarkdown(batch: WeeklySocialConceptsBatch): string {
@@ -74,6 +195,9 @@ export class SocialConceptGeneratorService {
 
     if (batch.campaignTheme) {
       lines.push(`- **Campaign Theme:** ${batch.campaignTheme}`);
+    }
+    if (batch.editorialFocus) {
+      lines.push(`- **Editorial Focus:** ${batch.editorialFocus}`);
     }
 
     lines.push('');
@@ -142,6 +266,72 @@ export class SocialConceptGeneratorService {
     });
 
     return lines.join('\n').trimEnd();
+  }
+
+  private clampCount(raw?: number): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return DEFAULT_CONCEPT_COUNT;
+    }
+    return Math.min(
+      MAX_CONCEPT_COUNT,
+      Math.max(MIN_CONCEPT_COUNT, Math.trunc(raw)),
+    );
+  }
+
+  private buildConceptForPillar(params: {
+    pillar: SocialConceptPillar;
+    brief: WeeklyContentBrief;
+    windowLabel: string;
+    occurrenceIndex: number;
+    preferredFormat?: SocialConceptFormat;
+    editorialFocus: string | null;
+  }): SocialConcept {
+    let base: SocialConcept;
+    switch (params.pillar) {
+      case 'upcoming_show_guide':
+        base = this.buildUpcomingShowGuideConcept(
+          params.brief,
+          params.windowLabel,
+        );
+        break;
+      case 'artist_festival_spotlight':
+        base = this.buildArtistSpotlightConcept(
+          params.brief,
+          params.windowLabel,
+          params.occurrenceIndex,
+        );
+        break;
+      case 'community_culture_moment':
+        base = this.buildCommunityCultureConcept(
+          params.brief,
+          params.windowLabel,
+        );
+        break;
+    }
+
+    const conceptId =
+      params.occurrenceIndex > 0
+        ? `${base.conceptId}-${params.occurrenceIndex + 1}`
+        : base.conceptId;
+    const format = params.preferredFormat ?? base.format;
+
+    if (!params.editorialFocus) {
+      return {
+        ...base,
+        conceptId,
+        format,
+      };
+    }
+
+    const focus = params.editorialFocus;
+    return {
+      ...base,
+      conceptId,
+      format,
+      primaryHook: `${base.primaryHook} (${focus})`,
+      timelinessRationale: `${base.timelinessRationale} Editorial focus: ${focus}.`,
+      editableCaptionDraft: `${base.editableCaptionDraft}\n\nFocus: ${focus}`,
+    };
   }
 
   private buildUpcomingShowGuideConcept(
@@ -228,10 +418,14 @@ export class SocialConceptGeneratorService {
   private buildArtistSpotlightConcept(
     brief: WeeklyContentBrief,
     windowLabel: string,
+    occurrenceIndex = 0,
   ): SocialConcept {
     const pillar: SocialConceptPillar = 'artist_festival_spotlight';
     const format: SocialConceptFormat = 'reel';
-    const spotlightCandidate = this.pickSpotlightCandidate(brief.candidates);
+    const spotlightCandidate = this.pickSpotlightCandidate(
+      brief.candidates,
+      occurrenceIndex,
+    );
     const selected = spotlightCandidate ? [spotlightCandidate] : [];
     const { sourceFacts, verifiedCollaboratorTags, mediaRefs, missingDetails } =
       this.collectGroundedAssets(selected);
@@ -393,9 +587,14 @@ export class SocialConceptGeneratorService {
 
   private pickSpotlightCandidate(
     candidates: WeeklyBriefCandidate[],
+    occurrenceIndex = 0,
   ): WeeklyBriefCandidate | undefined {
     if (candidates.length === 0) {
       return undefined;
+    }
+
+    if (occurrenceIndex > 0) {
+      return candidates[occurrenceIndex % candidates.length];
     }
 
     const withTopPick = candidates.find((c) =>

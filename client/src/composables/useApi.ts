@@ -1542,3 +1542,100 @@ export async function steerAgentSession(
   );
   return response.data;
 }
+
+export interface AgentOpsRunEvent {
+  id: string;
+  runId: string;
+  sequence: number;
+  eventType: string;
+  message: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AgentOpsApprovalRequest {
+  id: string;
+  runId: string;
+  status:
+    | 'pending'
+    | 'approved'
+    | 'revision_requested'
+    | 'rejected'
+    | 'cancelled';
+  outputType: string;
+  title: string;
+  summary: string | null;
+  payload: Record<string, unknown>;
+  decidedByUserId: number | null;
+  decisionNote: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  run?: AgentOpsRun;
+}
+
+export interface AgentOpsRun {
+  id: string;
+  agentKey: string;
+  workflowId: string | null;
+  missionKey: string | null;
+  status:
+    | 'queued'
+    | 'running'
+    | 'waiting_for_approval'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled';
+  inputSummary: Record<string, unknown>;
+  outputSummary: Record<string, unknown> | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  events?: AgentOpsRunEvent[];
+  approvalRequests?: AgentOpsApprovalRequest[];
+}
+
+export interface ResolveAgentOpsApprovalPayload {
+  status: 'approved' | 'revision_requested' | 'rejected';
+  decisionNote?: string;
+}
+
+export async function fetchAgentOpsRuns(
+  token: string,
+  params?: { limit?: number; status?: string; missionKey?: string },
+): Promise<AgentOpsRun[]> {
+  const response = await apiClient.get<AgentOpsRun[]>('/api/agents/ops/runs', {
+    headers: { Authorization: `Bearer ${token}` },
+    params,
+  });
+  return response.data;
+}
+
+export async function fetchAgentOpsApprovals(
+  token: string,
+  params?: { status?: string; limit?: number },
+): Promise<AgentOpsApprovalRequest[]> {
+  const response = await apiClient.get<AgentOpsApprovalRequest[]>(
+    '/api/agents/ops/approvals',
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      params,
+    },
+  );
+  return response.data;
+}
+
+export async function resolveAgentOpsApproval(
+  token: string,
+  approvalId: string,
+  payload: ResolveAgentOpsApprovalPayload,
+): Promise<{ approval: AgentOpsApprovalRequest; run: AgentOpsRun }> {
+  const response = await apiClient.post<{
+    approval: AgentOpsApprovalRequest;
+    run: AgentOpsRun;
+  }>(`/api/agents/ops/approvals/${approvalId}/resolve`, payload, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return response.data;
+}

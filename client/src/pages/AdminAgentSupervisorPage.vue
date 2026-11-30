@@ -2,12 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAuth } from '../composables/useAuth';
 import {
+  fetchAgentOpsApprovals,
+  fetchAgentOpsRuns,
   fetchAgentSupervisorStatus,
   resolveAgentActionItem,
+  resolveAgentOpsApproval,
   steerAgentSession,
   type AgentActionItem,
   type AgentDirectoryEntry,
   type AgentMissionSummary,
+  type AgentOpsApprovalRequest,
+  type AgentOpsRun,
   type AgentRunRecord,
   type AgentSupervisorStatusResponse,
   type ResolveAgentActionItemPayload,
@@ -41,6 +46,17 @@ const steeringSubmitting = ref(false);
 // Action Item resolution state
 const resolvingItemId = ref<string | null>(null);
 const rejectFeedbackMap = ref<Record<string, string>>({});
+
+// Durable Agent Ops Runs & Pending Approvals state (NIDO-003 / #151)
+const opsRuns = ref<AgentOpsRun[]>([]);
+const opsApprovals = ref<AgentOpsApprovalRequest[]>([]);
+const resolvingOpsApprovalId = ref<string | null>(null);
+const opsApprovalNotes = ref<Record<string, string>>({});
+const opsErrorMessage = ref('');
+
+const pendingOpsApprovals = computed<AgentOpsApprovalRequest[]>(() =>
+  opsApprovals.value.filter((item) => item.status === 'pending'),
+);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -130,10 +146,38 @@ async function loadSupervisorSnapshot(options?: { silent?: boolean }) {
       return;
     }
 
-    const data = await fetchAgentSupervisorStatus(token, {
-      fixture: fixtureMode.value ? true : undefined,
-    });
+    const [statusResult, opsRunsResult, opsApprovalsResult] =
+      await Promise.allSettled([
+        fetchAgentSupervisorStatus(token, {
+          fixture: fixtureMode.value ? true : undefined,
+        }),
+        fetchAgentOpsRuns(token, { limit: 20 }),
+        fetchAgentOpsApprovals(token, { limit: 50 }),
+      ]);
+
+    if (statusResult.status === 'rejected') {
+      throw statusResult.reason;
+    }
+
+    const data = statusResult.value;
     snapshot.value = data;
+    opsErrorMessage.value = '';
+
+    if (opsRunsResult.status === 'fulfilled') {
+      opsRuns.value = Array.isArray(opsRunsResult.value)
+        ? opsRunsResult.value
+        : [];
+    } else {
+      opsRuns.value = [];
+    }
+
+    if (opsApprovalsResult.status === 'fulfilled') {
+      opsApprovals.value = Array.isArray(opsApprovalsResult.value)
+        ? opsApprovalsResult.value
+        : [];
+    } else {
+      opsApprovals.value = [];
+    }
 
     // Keep selected run drawer synced if open
     if (selectedRun.value) {
@@ -326,6 +370,86 @@ function readinessBadgeClass(readiness: string): string {
   }
 }
 
+function latestOpsEventMessage(run: AgentOpsRun): string {
+  const events = run.events ?? [];
+  const latest = events[events.length - 1];
+  if (!latest) {
+    return 'Awaiting progress events';
+  }
+  return latest.message || latest.eventType;
+}
+
+function opsApprovalWarnings(approval: AgentOpsApprovalRequest): string[] {
+  const missing = approval.payload?.missingDetails;
+  return Array.isArray(missing)
+    ? missing.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
+function opsApprovalVerifiedDetails(
+  approval: AgentOpsApprovalRequest,
+): string[] {
+  const details: string[] = [];
+  const sourceFacts = approval.payload?.sourceFacts;
+  if (Array.isArray(sourceFacts)) {
+    for (const fact of sourceFacts) {
+      if (fact && typeof fact === 'object') {
+        const record = fact as Record<string, unknown>;
+        const title = typeof record.title === 'string' ? record.title : '';
+        const venue =
+          typeof record.venueName === 'string' ? record.venueName : '';
+        const date =
+          typeof record.localDate === 'string' ? record.localDate : '';
+        if (title) {
+          details.push([title, venue, date].filter(Boolean).join(' • '));
+        }
+      }
+    }
+  }
+  const candidateTitles = approval.payload?.candidateTitles;
+  if (Array.isArray(candidateTitles)) {
+    for (const title of candidateTitles) {
+      if (typeof title === 'string' && title.trim()) {
+        details.push(title);
+      }
+    }
+  }
+  return details;
+}
+
+async function handleResolveOpsApproval(
+  approvalId: string,
+  status: 'approved' | 'revision_requested' | 'rejected',
+) {
+  resolvingOpsApprovalId.value = approvalId;
+  opsErrorMessage.value = '';
+  actionFeedbackBanner.value = '';
+
+  try {
+    const token = await getIdToken();
+    if (!token) {
+      opsErrorMessage.value =
+        'Authentication token unavailable. Please sign in.';
+      return;
+    }
+    const decisionNote =
+      opsApprovalNotes.value[approvalId]?.trim() || undefined;
+    const result = await resolveAgentOpsApproval(token, approvalId, {
+      status,
+      decisionNote,
+    });
+    actionFeedbackBanner.value = `Approval "${result.approval.title}" marked ${result.approval.status}.`;
+    await loadSupervisorSnapshot({ silent: true });
+  } catch (err: any) {
+    opsErrorMessage.value =
+      err?.response?.data?.message ||
+      err?.message ||
+      'Unable to resolve approval request.';
+  } finally {
+    resolvingOpsApprovalId.value = null;
+  }
+}
+
 onMounted(async () => {
   await loadSupervisorSnapshot();
   pollTimer = setInterval(() => {
@@ -343,7 +467,11 @@ onBeforeUnmount(() => {
 <template>
   <section class="supervisor-page" aria-labelledby="supervisor-heading">
     <!-- Unauthorized Guard -->
-    <div v-if="!isAdmin" class="supervisor-card supervisor-card--unauthorized" role="alert">
+    <div
+      v-if="!isAdmin"
+      class="supervisor-card supervisor-card--unauthorized"
+      role="alert"
+    >
       <h2>Admin Authorization Required</h2>
       <p>
         The Nido Agent Control Center is restricted to authorized platform
@@ -465,8 +593,7 @@ onBeforeUnmount(() => {
         <article
           class="kpi-card"
           :class="{
-            'kpi-card--highlight':
-              snapshot.summary.kpis.waitingForApproval > 0,
+            'kpi-card--highlight': snapshot.summary.kpis.waitingForApproval > 0,
           }"
         >
           <span class="kpi-card__label">Waiting for Human Approval</span>
@@ -490,8 +617,9 @@ onBeforeUnmount(() => {
             {{ snapshot.summary.kpis.completionRate7d }}%
           </strong>
           <span class="kpi-card__meta">
-            Median {{ formatDuration(snapshot.summary.kpis.medianDurationMs7d) }} ·
-            p95 {{ formatDuration(snapshot.summary.kpis.p95DurationMs7d) }} (7d)
+            Median
+            {{ formatDuration(snapshot.summary.kpis.medianDurationMs7d) }} · p95
+            {{ formatDuration(snapshot.summary.kpis.p95DurationMs7d) }} (7d)
           </span>
         </article>
 
@@ -566,14 +694,19 @@ onBeforeUnmount(() => {
             <div class="rdu-station__identity">
               <span class="city-pill rdu-city-pill">RDU</span>
               <div>
-                <h2 class="rdu-station__title">RDU Engineering &amp; Build Station</h2>
+                <h2 class="rdu-station__title">
+                  RDU Engineering &amp; Build Station
+                </h2>
                 <p class="rdu-station__subtitle">
-                  Dedicated Software Engineer &amp; QA Builder · Research Triangle, NC
+                  Dedicated Software Engineer &amp; QA Builder · Research
+                  Triangle, NC
                 </p>
               </div>
             </div>
             <div class="rdu-station__badges">
-              <span class="readiness-pill readiness-pill--available">Available Runtime</span>
+              <span class="readiness-pill readiness-pill--available"
+                >Available Runtime</span
+              >
               <span
                 class="status-badge"
                 :class="statusBadgeClass(rduAgent?.status || 'IDLE')"
@@ -593,16 +726,23 @@ onBeforeUnmount(() => {
             <div class="rdu-station__task-header">
               <div>
                 <span class="rdu-station__tag">Active Mission</span>
-                <h3 class="rdu-station__task-title">{{ rduAgent.currentTask.missionSummary }}</h3>
+                <h3 class="rdu-station__task-title">
+                  {{ rduAgent.currentTask.missionSummary }}
+                </h3>
               </div>
               <div class="rdu-station__metrics">
-                <span>⏱️ {{ formatDuration(rduAgent.currentTask.elapsedMs) }}</span>
-                <span>🧠 {{ rduAgent.currentTask.modelCalls }} model calls</span>
+                <span
+                  >⏱️ {{ formatDuration(rduAgent.currentTask.elapsedMs) }}</span
+                >
+                <span
+                  >🧠 {{ rduAgent.currentTask.modelCalls }} model calls</span
+                >
                 <span>🛠️ {{ rduAgent.currentTask.toolCalls }} tool calls</span>
               </div>
             </div>
             <div class="rdu-station__step-box">
-              <strong>Active Step:</strong> {{ rduAgent.currentTask.activeStep }}
+              <strong>Active Step:</strong>
+              {{ rduAgent.currentTask.activeStep }}
             </div>
           </div>
 
@@ -614,19 +754,26 @@ onBeforeUnmount(() => {
           >
             <div class="rdu-station__pr-header">
               <div>
-                <span class="rdu-station__tag rdu-station__tag--staged">Pull Request Ready</span>
+                <span class="rdu-station__tag rdu-station__tag--staged"
+                  >Pull Request Ready</span
+                >
                 <h3 class="rdu-station__task-title">
                   {{ rduPrActionItem.title }}
                 </h3>
               </div>
-              <span class="priority-pill priority-pill--high">High Priority</span>
+              <span class="priority-pill priority-pill--high"
+                >High Priority</span
+              >
             </div>
 
             <p class="rdu-station__pr-summary">
               {{ rduPrActionItem.summary }}
             </p>
 
-            <div v-if="rduPrActionItem.missionPr?.diffStat" class="rdu-station__diff-stat">
+            <div
+              v-if="rduPrActionItem.missionPr?.diffStat"
+              class="rdu-station__diff-stat"
+            >
               <code>{{ rduPrActionItem.missionPr.diffStat }}</code>
             </div>
 
@@ -672,8 +819,9 @@ onBeforeUnmount(() => {
             <div class="rdu-station__idle-content">
               <div>
                 <p class="rdu-idle-text">
-                  RDU is idle and ready for new engineering and QA missions. Dispatch directly using
-                  the <code>agent:rdu</code> label or run locally:
+                  RDU is idle and ready for new engineering and QA missions.
+                  Dispatch directly using the <code>agent:rdu</code> label or
+                  run locally:
                 </p>
                 <div class="rdu-station__cli-hint">
                   <code>npm run dev:rdu -- --issue &lt;number&gt;</code>
@@ -749,7 +897,10 @@ onBeforeUnmount(() => {
             >
               <div class="active-task-box__top">
                 <strong>{{ agent.currentTask.missionSummary }}</strong>
-                <span v-if="agent.currentTask.delegatedFrom" class="delegation-tag">
+                <span
+                  v-if="agent.currentTask.delegatedFrom"
+                  class="delegation-tag"
+                >
                   {{ agent.currentTask.delegatedFrom }} → {{ agent.name }}
                 </span>
               </div>
@@ -757,7 +908,10 @@ onBeforeUnmount(() => {
                 Step: {{ agent.currentTask.activeStep }}
               </p>
               <div class="active-task-box__metrics">
-                <span>Elapsed: {{ formatDuration(agent.currentTask.elapsedMs) }}</span>
+                <span
+                  >Elapsed:
+                  {{ formatDuration(agent.currentTask.elapsedMs) }}</span
+                >
                 <span>Model calls: {{ agent.currentTask.modelCalls }}</span>
                 <span>Tools: {{ agent.currentTask.toolCalls }}</span>
                 <span v-if="agent.currentTask.estimatedTokens">
@@ -776,8 +930,12 @@ onBeforeUnmount(() => {
 
             <!-- Technical Metadata Disclosure -->
             <div v-if="showTechnicalIds" class="technical-meta">
-              <div><strong>Key:</strong> <code>{{ agent.key }}</code></div>
-              <div><strong>Model:</strong> <code>{{ agent.model }}</code></div>
+              <div>
+                <strong>Key:</strong> <code>{{ agent.key }}</code>
+              </div>
+              <div>
+                <strong>Model:</strong> <code>{{ agent.model }}</code>
+              </div>
               <div>
                 <strong>Docs:</strong>
                 <code>{{ agent.documentationPath }}</code>
@@ -818,6 +976,157 @@ onBeforeUnmount(() => {
               </router-link>
             </footer>
           </article>
+        </div>
+
+        <!-- Durable NIDO-003 Runs & Pending Approvals (#151) -->
+        <div
+          class="supervisor-section nido-ops-section"
+          data-testid="nido-003-ops-section"
+          style="margin-top: 2rem"
+        >
+          <div class="section-header">
+            <div>
+              <h2>NIDO-003 Jobs &amp; Pending Approvals</h2>
+              <p class="section-subtitle">
+                Durable persisted <code>agent_runs</code> and human-in-the-loop
+                <code>agent_approval_requests</code> for weekly briefs and
+                social concepts.
+              </p>
+            </div>
+          </div>
+
+          <p v-if="opsErrorMessage" class="alert alert--error" role="alert">
+            {{ opsErrorMessage }}
+          </p>
+
+          <div class="nido-ops-grid">
+            <div class="nido-ops-panel">
+              <h3>Pending Approvals ({{ pendingOpsApprovals.length }})</h3>
+              <p v-if="pendingOpsApprovals.length === 0" class="empty-copy">
+                No pending durable approval requests.
+              </p>
+              <div
+                v-else
+                class="ops-approval-list"
+                data-testid="ops-pending-approvals-list"
+              >
+                <article
+                  v-for="approval in pendingOpsApprovals"
+                  :key="approval.id"
+                  class="ops-card"
+                  :data-testid="`ops-approval-${approval.id}`"
+                >
+                  <header class="ops-card__header">
+                    <div>
+                      <span class="badge badge--waiting">{{
+                        approval.outputType
+                      }}</span>
+                      <h4>{{ approval.title }}</h4>
+                    </div>
+                  </header>
+                  <p v-if="approval.summary" class="ops-card__summary">
+                    {{ approval.summary }}
+                  </p>
+                  <ul
+                    v-if="opsApprovalVerifiedDetails(approval).length > 0"
+                    class="ops-card__details"
+                  >
+                    <li
+                      v-for="detail in opsApprovalVerifiedDetails(approval)"
+                      :key="detail"
+                    >
+                      {{ detail }}
+                    </li>
+                  </ul>
+                  <p
+                    v-if="opsApprovalWarnings(approval).length > 0"
+                    class="ops-card__warnings"
+                  >
+                    <strong>Missing / Warnings:</strong>
+                    {{ opsApprovalWarnings(approval).join(', ') }}
+                  </p>
+                  <div class="ops-card__actions">
+                    <input
+                      v-model="opsApprovalNotes[approval.id]"
+                      type="text"
+                      class="ops-note-input"
+                      placeholder="Optional decision note..."
+                      :data-testid="`ops-note-${approval.id}`"
+                    />
+                    <div class="ops-card__buttons">
+                      <button
+                        type="button"
+                        class="btn btn--primary btn--sm"
+                        :disabled="resolvingOpsApprovalId === approval.id"
+                        :data-testid="`ops-approve-${approval.id}`"
+                        @click="
+                          handleResolveOpsApproval(approval.id, 'approved')
+                        "
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn--secondary btn--sm"
+                        :disabled="resolvingOpsApprovalId === approval.id"
+                        :data-testid="`ops-revision-${approval.id}`"
+                        @click="
+                          handleResolveOpsApproval(
+                            approval.id,
+                            'revision_requested',
+                          )
+                        "
+                      >
+                        Request Revision
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn--ghost btn--sm"
+                        :disabled="resolvingOpsApprovalId === approval.id"
+                        :data-testid="`ops-reject-${approval.id}`"
+                        @click="
+                          handleResolveOpsApproval(approval.id, 'rejected')
+                        "
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            <div class="nido-ops-panel">
+              <h3>Recent Durable Runs ({{ opsRuns.length }})</h3>
+              <p v-if="opsRuns.length === 0" class="empty-copy">
+                No persisted agent runs yet.
+              </p>
+              <div v-else class="ops-run-list" data-testid="ops-runs-list">
+                <article
+                  v-for="run in opsRuns"
+                  :key="run.id"
+                  class="ops-card"
+                  :data-testid="`ops-run-${run.id}`"
+                >
+                  <header class="ops-card__header">
+                    <span class="badge" :class="statusBadgeClass(run.status)">
+                      {{ run.status }}
+                    </span>
+                    <code>{{ run.workflowId || run.agentKey }}</code>
+                    <span v-if="run.missionKey" class="ops-mission-tag">
+                      {{ run.missionKey }}
+                    </span>
+                  </header>
+                  <p class="ops-card__summary">
+                    {{ latestOpsEventMessage(run) }}
+                  </p>
+                  <p class="ops-card__meta">
+                    Created {{ formatTimestamp(run.createdAt) }}
+                  </p>
+                </article>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -890,9 +1199,7 @@ onBeforeUnmount(() => {
                   <strong>Approved Shows Included:</strong>
                   {{ item.newsletterDraft.concertsCount }}
                 </span>
-                <span>
-                  <strong>Target:</strong> Beehiiv Draft API v2
-                </span>
+                <span> <strong>Target:</strong> Beehiiv Draft API v2 </span>
               </div>
               <div class="draft-preview-box__code">
                 <code>{{ item.newsletterDraft.htmlPreview }}</code>
@@ -972,7 +1279,9 @@ onBeforeUnmount(() => {
                   <div>
                     <dt>Model &amp; Confidence</dt>
                     <dd>
-                      <code>{{ item.extractedData.modelName || 'gemini-3.8-flash' }}</code>
+                      <code>{{
+                        item.extractedData.modelName || 'gemini-3.8-flash'
+                      }}</code>
                       <span v-if="item.extractedData.confidence">
                         ({{ Math.round(item.extractedData.confidence * 100) }}%)
                       </span>
@@ -1069,7 +1378,8 @@ onBeforeUnmount(() => {
               <div class="draft-preview-box__meta">
                 <span>
                   <strong>Target Issue:</strong>
-                  #{{ item.missionPr.issueNumber }} — {{ item.missionPr.issueTitle }}
+                  #{{ item.missionPr.issueNumber }} —
+                  {{ item.missionPr.issueTitle }}
                 </span>
                 <span>
                   <strong>Branch:</strong>
@@ -1205,7 +1515,9 @@ onBeforeUnmount(() => {
 
         <div v-if="filteredRuns.length === 0" class="empty-state">
           <h3>No Matching Agent Runs</h3>
-          <p>Try adjusting the agent or status filter, or load demo fixtures.</p>
+          <p>
+            Try adjusting the agent or status filter, or load demo fixtures.
+          </p>
         </div>
 
         <div v-else class="runs-table-wrapper">
@@ -1229,7 +1541,9 @@ onBeforeUnmount(() => {
               >
                 <td>
                   <strong>{{ run.agentName }}</strong>
-                  <div class="muted-small"><code>{{ run.model }}</code></div>
+                  <div class="muted-small">
+                    <code>{{ run.model }}</code>
+                  </div>
                 </td>
                 <td>
                   <div class="run-title">{{ run.title }}</div>
@@ -1299,7 +1613,8 @@ onBeforeUnmount(() => {
                 <span class="city-pill">{{ mission.missionKey }}</span>
                 <span class="muted-small">
                   Coordinator: <strong>{{ mission.coordinator }}</strong> ·
-                  Contracts: <strong>{{ mission.integrationSpecialist }}</strong>
+                  Contracts:
+                  <strong>{{ mission.integrationSpecialist }}</strong>
                 </span>
                 <h3>{{ mission.title }}</h3>
               </div>
@@ -1343,7 +1658,11 @@ onBeforeUnmount(() => {
                 <h4>Linked Issues &amp; PRs</h4>
                 <ul class="links-list">
                   <li v-for="iss in mission.linkedIssues" :key="iss.number">
-                    <a :href="iss.url" target="_blank" rel="noopener noreferrer">
+                    <a
+                      :href="iss.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
                       Issue #{{ iss.number }}: {{ iss.title }}
                     </a>
                     <span class="muted-small">({{ iss.state }})</span>
@@ -1443,8 +1762,8 @@ onBeforeUnmount(() => {
             <!-- Ordered Event & Tool Call Timeline -->
             <h3>Structured Event &amp; Tool Timeline</h3>
             <p class="muted-small">
-              Sanitized execution steps. Secret tokens, private prompts, and
-              raw chain-of-thought are automatically redacted.
+              Sanitized execution steps. Secret tokens, private prompts, and raw
+              chain-of-thought are automatically redacted.
             </p>
 
             <ol
@@ -2514,5 +2833,101 @@ onBeforeUnmount(() => {
   .steering-box__row {
     flex-direction: column;
   }
+}
+
+.nido-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1.25rem;
+}
+
+.nido-ops-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ops-approval-list,
+.ops-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ops-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ops-card__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ops-card__header h4 {
+  margin: 0.25rem 0 0;
+  font-size: 1rem;
+}
+
+.ops-card__summary {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+.ops-card__details {
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.85rem;
+  color: #475569;
+}
+
+.ops-card__warnings {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #b45309;
+}
+
+.ops-card__meta {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+.ops-card__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.ops-note-input {
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+.ops-card__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ops-mission-tag {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #0369a1;
+  background: #e0f2fe;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
 }
 </style>

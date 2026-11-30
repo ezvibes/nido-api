@@ -140,6 +140,19 @@ describe('AgentOpsPersistenceService', () => {
       const found = id ? (approvalsStore.get(id) ?? null) : null;
       return Promise.resolve(found ? { ...found } : null);
     }),
+    find: jest.fn((options: FindManyOptionsMock) => {
+      const where = options?.where ?? {};
+      let results = Array.from(approvalsStore.values()).filter((approval) => {
+        if (where.status && approval.status !== where.status) return false;
+        return true;
+      });
+      results = results.sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+      );
+      const skip = options?.skip ?? 0;
+      const take = options?.take ?? results.length;
+      return Promise.resolve(results.slice(skip, skip + take));
+    }),
   };
 
   beforeEach(() => {
@@ -496,6 +509,55 @@ describe('AgentOpsPersistenceService', () => {
       const loaded = await service.getRunWithEventsAndApprovals(runA.id);
       expect(loaded.events).toHaveLength(1);
       expect(loaded.approvalRequests).toHaveLength(1);
+    });
+
+    it('lists approval requests and advances waiting_for_approval run when all approvals resolve', async () => {
+      const run = await service.createRun({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+      });
+      await service.transitionRunStatus(run.id, 'running');
+      const approval1 = await service.createApprovalRequest({
+        runId: run.id,
+        outputType: 'social_concept',
+        title: 'Concept 1',
+      });
+      const approval2 = await service.createApprovalRequest({
+        runId: run.id,
+        outputType: 'social_concept',
+        title: 'Concept 2',
+      });
+      await service.transitionRunStatus(run.id, 'waiting_for_approval');
+
+      const pendingList = await service.listApprovalRequests({
+        status: 'pending',
+      });
+      expect(pendingList).toHaveLength(2);
+
+      // Resolving first approval leaves run waiting_for_approval
+      const firstResult = await service.resolveApprovalAndAdvanceRun(
+        approval1.id,
+        {
+          status: 'approved',
+          decidedByUserId: 7,
+          decisionNote: 'Looks good',
+        },
+      );
+      expect(firstResult.approval.status).toBe('approved');
+      expect(firstResult.run.status).toBe('waiting_for_approval');
+
+      // Resolving second approval transitions run to succeeded
+      const secondResult = await service.resolveApprovalAndAdvanceRun(
+        approval2.id,
+        {
+          status: 'rejected',
+          decidedByUserId: 7,
+          decisionNote: 'Skip second concept',
+        },
+      );
+      expect(secondResult.approval.status).toBe('rejected');
+      expect(secondResult.run.status).toBe('succeeded');
     });
   });
 });

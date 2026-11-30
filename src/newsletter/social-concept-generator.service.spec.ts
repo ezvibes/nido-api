@@ -253,6 +253,117 @@ describe('SocialConceptGeneratorService', () => {
     expect(md).toContain('### Editable Caption Draft');
     expect(md).toContain('### Source Facts');
   });
+
+  it('supports flexible count (1..7), pillar filtering, format cycling, and editorialFocus without fabricating facts', () => {
+    const brief = makeSampleBrief();
+    const batch = service.generateFromBrief(brief, {
+      count: 5,
+      pillars: ['artist_festival_spotlight', 'upcoming_show_guide'],
+      formats: ['story_sequence', 'single_image'],
+      editorialFocus: 'Triangle Indie Weekend',
+    });
+
+    expect(batch.totalConcepts).toBe(5);
+    expect(batch.concepts).toHaveLength(5);
+    expect(batch.editorialFocus).toBe('Triangle Indie Weekend');
+    expect(batch.concepts.map((c) => c.pillar)).toEqual([
+      'artist_festival_spotlight',
+      'upcoming_show_guide',
+      'artist_festival_spotlight',
+      'upcoming_show_guide',
+      'artist_festival_spotlight',
+    ]);
+    expect(batch.concepts.map((c) => c.format)).toEqual([
+      'story_sequence',
+      'single_image',
+      'story_sequence',
+      'single_image',
+      'story_sequence',
+    ]);
+
+    for (const concept of batch.concepts) {
+      expect(concept.primaryHook).toContain('Triangle Indie Weekend');
+      expect(concept.timelinessRationale).toContain('Triangle Indie Weekend');
+      expect(concept.editableCaptionDraft).toContain('Triangle Indie Weekend');
+      // Grounded source facts remain strictly from brief candidates
+      for (const fact of concept.sourceFacts) {
+        expect(['concert-1', 'concert-2']).toContain(fact.concertId);
+      }
+    }
+
+    const clampedHigh = service.generateFromBrief(brief, { count: 99 });
+    expect(clampedHigh.totalConcepts).toBe(7);
+
+    const clampedLow = service.generateFromBrief(brief, { count: 0 });
+    expect(clampedLow.totalConcepts).toBe(1);
+  });
+
+  it('records durable AgentRun, events, and per-concept AgentApprovalRequest when AgentOpsPersistenceService is injected', async () => {
+    const brief = makeSampleBrief();
+    mockGenerateBrief.mockResolvedValue(brief);
+
+    const mockPersistence = {
+      createRun: jest.fn().mockResolvedValue({ id: 'run-social-1' }),
+      transitionRunStatus: jest.fn().mockResolvedValue({}),
+      appendEvent: jest.fn().mockResolvedValue({}),
+      createApprovalRequest: jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'approval-1' })
+        .mockResolvedValueOnce({ id: 'approval-2' }),
+    };
+
+    const wiredService = new SocialConceptGeneratorService(
+      mockBriefService,
+      mockPersistence as any,
+    );
+
+    const batch = await wiredService.generateWeeklyConcepts({
+      count: 2,
+      editorialFocus: 'Weekend Picks',
+    });
+
+    expect(batch.totalConcepts).toBe(2);
+    expect(mockPersistence.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+      }),
+    );
+    expect(mockPersistence.transitionRunStatus).toHaveBeenCalledWith(
+      'run-social-1',
+      'running',
+    );
+    expect(mockPersistence.createApprovalRequest).toHaveBeenCalledTimes(2);
+    expect(mockPersistence.createApprovalRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-social-1',
+        outputType: 'social_concept',
+      }),
+    );
+    expect(mockPersistence.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-social-1',
+        eventType: 'step_progress',
+      }),
+    );
+    expect(mockPersistence.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run-social-1',
+        eventType: 'approval_requested',
+      }),
+    );
+    expect(mockPersistence.transitionRunStatus).toHaveBeenCalledWith(
+      'run-social-1',
+      'waiting_for_approval',
+      expect.objectContaining({
+        outputSummary: expect.objectContaining({
+          totalConcepts: 2,
+          approvalRequestIds: ['approval-1', 'approval-2'],
+        }),
+      }),
+    );
+  });
 });
 
 describe('NewsletterController social concepts endpoints', () => {
@@ -264,6 +375,7 @@ describe('NewsletterController social concepts endpoints', () => {
   const mockSocialConceptService = {
     generateWeeklyConcepts: jest.fn(),
     generateFromBrief: jest.fn(),
+    recordSocialConceptsRun: jest.fn(),
     formatAsMarkdown: jest.fn(),
   };
 
@@ -366,8 +478,44 @@ describe('NewsletterController social concepts endpoints', () => {
       daysAhead: 10,
       limit: 5,
       campaignTheme: 'Winter Indie NC',
+      count: undefined,
+      pillars: undefined,
+      formats: undefined,
+      editorialFocus: undefined,
     });
     expect(res.body.totalConcepts).toBe(3);
+  });
+
+  it('GET /newsletter/social-concepts passes flexible count, pillars, formats, and editorialFocus', async () => {
+    const realService = new SocialConceptGeneratorService(
+      mockBriefService as unknown as WeeklyContentBriefService,
+    );
+    const batch = realService.generateFromBrief(makeSampleBrief(), {
+      count: 2,
+      pillars: ['upcoming_show_guide'],
+      formats: ['reel'],
+      editorialFocus: 'Local Venues',
+    });
+    mockSocialConceptService.generateWeeklyConcepts.mockResolvedValue(batch);
+
+    const res = await request(app.getHttpServer())
+      .get(
+        '/newsletter/social-concepts?count=2&pillars=upcoming_show_guide&formats=reel&editorialFocus=Local%20Venues',
+      )
+      .expect(200);
+
+    expect(
+      mockSocialConceptService.generateWeeklyConcepts,
+    ).toHaveBeenCalledWith({
+      daysAhead: undefined,
+      limit: undefined,
+      campaignTheme: undefined,
+      count: 2,
+      pillars: ['upcoming_show_guide'],
+      formats: ['reel'],
+      editorialFocus: 'Local Venues',
+    });
+    expect(res.body.totalConcepts).toBe(2);
   });
 
   it('GET /newsletter/social-concepts?format=markdown returns text/markdown', async () => {
@@ -409,8 +557,53 @@ describe('NewsletterController social concepts endpoints', () => {
 
     expect(mockSocialConceptService.generateFromBrief).toHaveBeenCalledWith(
       brief,
+      {
+        count: undefined,
+        pillars: undefined,
+        formats: undefined,
+        editorialFocus: undefined,
+      },
     );
     expect(res.body.totalConcepts).toBe(3);
+  });
+
+  it('POST /newsletter/social-concepts/from-brief accepts wrapped { brief, count, pillars, formats, editorialFocus } payload', async () => {
+    const brief = makeSampleBrief();
+    const realService = new SocialConceptGeneratorService(
+      mockBriefService as unknown as WeeklyContentBriefService,
+    );
+    const batch = realService.generateFromBrief(brief, {
+      count: 4,
+      pillars: ['artist_festival_spotlight', 'community_culture_moment'],
+      formats: ['carousel'],
+      editorialFocus: 'Fall Tour',
+    });
+    mockSocialConceptService.generateFromBrief.mockReturnValue(batch);
+
+    const res = await request(app.getHttpServer())
+      .post('/newsletter/social-concepts/from-brief')
+      .send({
+        brief,
+        count: 4,
+        pillars: ['artist_festival_spotlight', 'community_culture_moment'],
+        formats: ['carousel'],
+        editorialFocus: 'Fall Tour',
+      })
+      .expect(200);
+
+    expect(mockSocialConceptService.generateFromBrief).toHaveBeenCalledWith(
+      brief,
+      {
+        count: 4,
+        pillars: ['artist_festival_spotlight', 'community_culture_moment'],
+        formats: ['carousel'],
+        editorialFocus: 'Fall Tour',
+      },
+    );
+    expect(
+      mockSocialConceptService.recordSocialConceptsRun,
+    ).toHaveBeenCalledTimes(1);
+    expect(res.body.totalConcepts).toBe(4);
   });
 
   it('POST /newsletter/social-concepts/from-brief rejects invalid brief payload with 400', async () => {

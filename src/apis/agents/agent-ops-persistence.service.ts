@@ -123,6 +123,13 @@ export interface ListAgentRunsFilters {
   parentRunId?: string;
   limit?: number;
   offset?: number;
+  includeRelations?: boolean;
+}
+
+export interface ListAgentApprovalRequestsFilters {
+  status?: AgentApprovalStatus;
+  limit?: number;
+  offset?: number;
 }
 
 function isSensitiveKey(key: string): boolean {
@@ -470,10 +477,92 @@ export class AgentOpsPersistenceService {
 
     return this.runRepo.find({
       where,
+      relations: filters.includeRelations ? ['events', 'approvalRequests'] : [],
+      order: filters.includeRelations
+        ? {
+            createdAt: 'DESC',
+            events: { sequence: 'ASC' },
+            approvalRequests: { createdAt: 'ASC' },
+          }
+        : { createdAt: 'DESC' },
+      take,
+      skip,
+    });
+  }
+
+  async listApprovalRequests(
+    filters: ListAgentApprovalRequestsFilters = {},
+  ): Promise<AgentApprovalRequest[]> {
+    const where: FindOptionsWhere<AgentApprovalRequest> = {};
+    if (filters.status) {
+      where.status = AgentApprovalStatusSchema.parse(filters.status);
+    }
+
+    const take = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    const skip = Math.max(filters.offset ?? 0, 0);
+
+    return this.approvalRepo.find({
+      where,
+      relations: ['run'],
       order: { createdAt: 'DESC' },
       take,
       skip,
     });
+  }
+
+  async resolveApprovalAndAdvanceRun(
+    approvalId: string,
+    input: ResolveAgentApprovalRequestInput,
+  ): Promise<{ approval: AgentApprovalRequest; run: AgentRun }> {
+    const approval = await this.resolveApprovalRequest(approvalId, input);
+
+    await this.appendEvent({
+      runId: approval.runId,
+      eventType: 'approval_resolved',
+      message: `Approval "${approval.title}" marked ${approval.status}.`,
+      payload: {
+        approvalRequestId: approval.id,
+        status: approval.status,
+        decisionNote: approval.decisionNote,
+      },
+    });
+
+    const run = await this.getRunWithEventsAndApprovals(approval.runId);
+    const approvals = run.approvalRequests ?? [];
+    const hasPending = approvals.some((item) => item.status === 'pending');
+
+    if (!hasPending && run.status === 'waiting_for_approval') {
+      const hasApproved = approvals.some((item) => item.status === 'approved');
+      const hasRevisionRequested = approvals.some(
+        (item) => item.status === 'revision_requested',
+      );
+
+      if (hasApproved) {
+        await this.transitionRunStatus(run.id, 'succeeded');
+        await this.appendEvent({
+          runId: run.id,
+          eventType: 'run_succeeded',
+          message: 'All approval requests resolved with approval.',
+        });
+      } else if (hasRevisionRequested) {
+        await this.transitionRunStatus(run.id, 'running');
+        await this.appendEvent({
+          runId: run.id,
+          eventType: 'step_progress',
+          message: 'Revision requested on staged approval output.',
+        });
+      } else {
+        await this.transitionRunStatus(run.id, 'cancelled');
+        await this.appendEvent({
+          runId: run.id,
+          eventType: 'run_cancelled',
+          message: 'All staged approval requests were rejected or cancelled.',
+        });
+      }
+    }
+
+    const updatedRun = await this.getRunWithEventsAndApprovals(approval.runId);
+    return { approval, run: updatedRun };
   }
 
   async getRunWithEventsAndApprovals(runId: string): Promise<AgentRun> {

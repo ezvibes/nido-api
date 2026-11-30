@@ -42,11 +42,26 @@ import { SubscribeNewsletterDto } from './dto/subscribe-newsletter.dto';
 import { SchedulerOrAdminGuard } from '../auth/guards/scheduler-or-admin.guard';
 import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
 import { AdminEmailGuard } from '../auth/guards/admin-email.guard';
+import { z } from 'zod';
 import {
   WeeklyContentBriefSchema,
   type WeeklyContentBrief,
 } from '../contracts/content-brief.contract';
-import type { WeeklySocialConceptsBatch } from '../contracts/social-concept.contract';
+import {
+  SocialConceptFormatSchema,
+  SocialConceptPillarSchema,
+  type SocialConceptFormat,
+  type SocialConceptPillar,
+  type WeeklySocialConceptsBatch,
+} from '../contracts/social-concept.contract';
+
+const SocialConceptFromBriefRequestSchema = z.object({
+  brief: WeeklyContentBriefSchema,
+  count: z.number().int().optional(),
+  pillars: z.array(SocialConceptPillarSchema).optional(),
+  formats: z.array(SocialConceptFormatSchema).optional(),
+  editorialFocus: z.string().optional(),
+});
 
 const SUBSCRIBE_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const SUBSCRIBE_RATE_LIMIT_MAX_ATTEMPTS = 5;
@@ -125,11 +140,25 @@ export class NewsletterController {
   @ApiBearerAuth()
   @ApiOperation({
     summary:
-      'Generate 3 weekly social concepts grounded in the weekly content brief (Admin only)',
+      'Generate 1-7 weekly social concepts grounded in the weekly content brief (Admin only)',
   })
   @ApiQuery({ name: 'daysAhead', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiQuery({ name: 'campaignTheme', required: false, type: String })
+  @ApiQuery({ name: 'count', required: false, type: Number })
+  @ApiQuery({
+    name: 'pillars',
+    required: false,
+    type: String,
+    description: 'Comma-separated SocialConceptPillar values',
+  })
+  @ApiQuery({
+    name: 'formats',
+    required: false,
+    type: String,
+    description: 'Comma-separated SocialConceptFormat values',
+  })
+  @ApiQuery({ name: 'editorialFocus', required: false, type: String })
   @ApiQuery({
     name: 'format',
     required: false,
@@ -143,11 +172,26 @@ export class NewsletterController {
     @Query('daysAhead') daysAheadRaw?: string,
     @Query('limit') limitRaw?: string,
     @Query('campaignTheme') campaignTheme?: string,
+    @Query('count') countRaw?: string,
+    @Query('pillars') pillarsRaw?: string,
+    @Query('formats') formatsRaw?: string,
+    @Query('editorialFocus') editorialFocus?: string,
     @Query('format') format?: string,
     @Res({ passthrough: true }) res?: Response,
   ): Promise<WeeklySocialConceptsBatch | string> {
     const daysAhead = this.parseOptionalInt(daysAheadRaw, 'daysAhead');
     const limit = this.parseOptionalInt(limitRaw, 'limit');
+    const count = this.parseOptionalInt(countRaw, 'count');
+    const pillars = this.parseOptionalEnumList<SocialConceptPillar>(
+      pillarsRaw,
+      SocialConceptPillarSchema,
+      'pillars',
+    );
+    const formats = this.parseOptionalEnumList<SocialConceptFormat>(
+      formatsRaw,
+      SocialConceptFormatSchema,
+      'formats',
+    );
     const normalizedFormat = (format ?? 'json').trim().toLowerCase();
 
     if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
@@ -161,6 +205,10 @@ export class NewsletterController {
         daysAhead,
         limit,
         campaignTheme,
+        count,
+        pillars,
+        formats,
+        editorialFocus,
       });
 
     if (normalizedFormat === 'markdown') {
@@ -177,8 +225,12 @@ export class NewsletterController {
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Generate 3 weekly social concepts from a provided WeeklyContentBrief payload (Admin only)',
+      'Generate 1-7 weekly social concepts from a provided WeeklyContentBrief payload (Admin only)',
   })
+  @ApiQuery({ name: 'count', required: false, type: Number })
+  @ApiQuery({ name: 'pillars', required: false, type: String })
+  @ApiQuery({ name: 'formats', required: false, type: String })
+  @ApiQuery({ name: 'editorialFocus', required: false, type: String })
   @ApiQuery({
     name: 'format',
     required: false,
@@ -188,11 +240,15 @@ export class NewsletterController {
     description:
       'Weekly social concepts batch generated strictly from the supplied brief.',
   })
-  generateSocialConceptsFromBrief(
+  async generateSocialConceptsFromBrief(
     @Body() body: unknown,
+    @Query('count') countRaw?: string,
+    @Query('pillars') pillarsRaw?: string,
+    @Query('formats') formatsRaw?: string,
+    @Query('editorialFocus') editorialFocusQuery?: string,
     @Query('format') format?: string,
     @Res({ passthrough: true }) res?: Response,
-  ): WeeklySocialConceptsBatch | string {
+  ): Promise<WeeklySocialConceptsBatch | string> {
     const normalizedFormat = (format ?? 'json').trim().toLowerCase();
     if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
       throw new BadRequestException(
@@ -200,15 +256,65 @@ export class NewsletterController {
       );
     }
 
-    const parsed = WeeklyContentBriefSchema.safeParse(body);
-    if (!parsed.success) {
-      throw new BadRequestException(
-        `Invalid WeeklyContentBrief payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
-      );
+    const queryCount = this.parseOptionalInt(countRaw, 'count');
+    const queryPillars = this.parseOptionalEnumList<SocialConceptPillar>(
+      pillarsRaw,
+      SocialConceptPillarSchema,
+      'pillars',
+    );
+    const queryFormats = this.parseOptionalEnumList<SocialConceptFormat>(
+      formatsRaw,
+      SocialConceptFormatSchema,
+      'formats',
+    );
+
+    let brief: WeeklyContentBrief;
+    let count = queryCount;
+    let pillars = queryPillars;
+    let formats = queryFormats;
+    let editorialFocus = editorialFocusQuery;
+
+    if (
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      'brief' in body
+    ) {
+      const wrapped = SocialConceptFromBriefRequestSchema.safeParse(body);
+      if (!wrapped.success) {
+        throw new BadRequestException(
+          `Invalid WeeklyContentBrief payload: ${wrapped.error.issues.map((i) => i.message).join('; ')}`,
+        );
+      }
+      brief = wrapped.data.brief;
+      count = wrapped.data.count ?? count;
+      pillars = wrapped.data.pillars ?? pillars;
+      formats = wrapped.data.formats ?? formats;
+      editorialFocus = wrapped.data.editorialFocus ?? editorialFocus;
+    } else {
+      const parsed = WeeklyContentBriefSchema.safeParse(body);
+      if (!parsed.success) {
+        throw new BadRequestException(
+          `Invalid WeeklyContentBrief payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+        );
+      }
+      brief = parsed.data;
     }
 
+    const options = {
+      count,
+      pillars,
+      formats,
+      editorialFocus,
+    };
+
     const batch = this.socialConceptGeneratorService.generateFromBrief(
-      parsed.data,
+      brief,
+      options,
+    );
+    await this.socialConceptGeneratorService.recordSocialConceptsRun(
+      batch,
+      options,
     );
 
     if (normalizedFormat === 'markdown') {
@@ -398,6 +504,34 @@ export class NewsletterController {
     const parsed = Number(raw);
     if (!Number.isInteger(parsed)) {
       throw new BadRequestException(`${fieldName} must be an integer.`);
+    }
+    return parsed;
+  }
+
+  private parseOptionalEnumList<T extends string>(
+    raw: string | undefined,
+    schema: z.ZodType<T>,
+    fieldName: string,
+  ): T[] | undefined {
+    if (raw === undefined || raw.trim() === '') {
+      return undefined;
+    }
+    const values = raw
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    if (values.length === 0) {
+      return undefined;
+    }
+    const parsed: T[] = [];
+    for (const value of values) {
+      const result = schema.safeParse(value);
+      if (!result.success) {
+        throw new BadRequestException(
+          `Invalid value "${value}" for ${fieldName}.`,
+        );
+      }
+      parsed.push(result.data);
     }
     return parsed;
   }
