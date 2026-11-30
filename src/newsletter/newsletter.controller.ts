@@ -6,10 +6,12 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import {
   extractClientIp,
   SlidingWindowIpRateLimiter,
@@ -19,6 +21,7 @@ import {
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import { NewsletterService } from './newsletter.service';
@@ -26,6 +29,8 @@ import { BeehiivService, BeehiivDraftResponse } from './beehiiv.service';
 import { NewsletterDistributionAuditorService } from './newsletter-distribution-auditor.service';
 import { NewsletterLineupHarvesterService } from './newsletter-lineup-harvester.service';
 import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.service';
+import { WeeklyContentBriefService } from './weekly-content-brief.service';
+import { SocialConceptGeneratorService } from './social-concept-generator.service';
 import { GenerateNewsletterDto } from './dto/generate-newsletter.dto';
 import { GenerateNewsletterResponseDto } from './dto/generate-newsletter-response.dto';
 import { NewsletterSourcePreviewResponseDto } from './dto/newsletter-source-preview-response.dto';
@@ -35,6 +40,28 @@ import { HarvestLineupDto } from './dto/harvest-lineup.dto';
 import { NewsletterFeedbackDiffDto } from './dto/newsletter-feedback-diff.dto';
 import { SubscribeNewsletterDto } from './dto/subscribe-newsletter.dto';
 import { SchedulerOrAdminGuard } from '../auth/guards/scheduler-or-admin.guard';
+import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
+import { AdminEmailGuard } from '../auth/guards/admin-email.guard';
+import { z } from 'zod';
+import {
+  WeeklyContentBriefSchema,
+  type WeeklyContentBrief,
+} from '../contracts/content-brief.contract';
+import {
+  SocialConceptFormatSchema,
+  SocialConceptPillarSchema,
+  type SocialConceptFormat,
+  type SocialConceptPillar,
+  type WeeklySocialConceptsBatch,
+} from '../contracts/social-concept.contract';
+
+const SocialConceptFromBriefRequestSchema = z.object({
+  brief: WeeklyContentBriefSchema,
+  count: z.number().int().optional(),
+  pillars: z.array(SocialConceptPillarSchema).optional(),
+  formats: z.array(SocialConceptFormatSchema).optional(),
+  editorialFocus: z.string().optional(),
+});
 
 const SUBSCRIBE_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const SUBSCRIBE_RATE_LIMIT_MAX_ATTEMPTS = 5;
@@ -54,7 +81,249 @@ export class NewsletterController {
     private readonly auditorService: NewsletterDistributionAuditorService,
     private readonly harvesterService: NewsletterLineupHarvesterService,
     private readonly feedbackService: NewsletterFeedbackLoopService,
+    private readonly weeklyContentBriefService: WeeklyContentBriefService,
+    private readonly socialConceptGeneratorService: SocialConceptGeneratorService,
   ) {}
+
+  @Get('weekly-brief')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Generate a structured weekly content brief from active, admin-approved upcoming concerts (Admin only)',
+  })
+  @ApiQuery({ name: 'daysAhead', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'campaignTheme', required: false, type: String })
+  @ApiQuery({
+    name: 'format',
+    required: false,
+    enum: ['json', 'markdown'],
+  })
+  @ApiOkResponse({
+    description:
+      'Weekly content brief in JSON or Markdown format for Muse and editorial review.',
+  })
+  async getWeeklyBrief(
+    @Query('daysAhead') daysAheadRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('campaignTheme') campaignTheme?: string,
+    @Query('format') format?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<WeeklyContentBrief | string> {
+    const daysAhead = this.parseOptionalInt(daysAheadRaw, 'daysAhead');
+    const limit = this.parseOptionalInt(limitRaw, 'limit');
+    const normalizedFormat = (format ?? 'json').trim().toLowerCase();
+
+    if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
+      throw new BadRequestException(
+        'format must be either "json" or "markdown".',
+      );
+    }
+
+    const brief = await this.weeklyContentBriefService.generateBrief({
+      daysAhead,
+      limit,
+      campaignTheme,
+    });
+
+    if (normalizedFormat === 'markdown') {
+      res?.type('text/markdown; charset=utf-8');
+      return this.weeklyContentBriefService.formatAsMarkdown(brief);
+    }
+
+    return brief;
+  }
+
+  @Get('social-concepts')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Generate 1-7 weekly social concepts grounded in the weekly content brief (Admin only)',
+  })
+  @ApiQuery({ name: 'daysAhead', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'campaignTheme', required: false, type: String })
+  @ApiQuery({ name: 'count', required: false, type: Number })
+  @ApiQuery({
+    name: 'pillars',
+    required: false,
+    type: String,
+    description: 'Comma-separated SocialConceptPillar values',
+  })
+  @ApiQuery({
+    name: 'formats',
+    required: false,
+    type: String,
+    description: 'Comma-separated SocialConceptFormat values',
+  })
+  @ApiQuery({ name: 'editorialFocus', required: false, type: String })
+  @ApiQuery({
+    name: 'format',
+    required: false,
+    enum: ['json', 'markdown'],
+  })
+  @ApiOkResponse({
+    description:
+      'Weekly social concepts batch in JSON or Markdown format for Muse handoff.',
+  })
+  async getSocialConcepts(
+    @Query('daysAhead') daysAheadRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('campaignTheme') campaignTheme?: string,
+    @Query('count') countRaw?: string,
+    @Query('pillars') pillarsRaw?: string,
+    @Query('formats') formatsRaw?: string,
+    @Query('editorialFocus') editorialFocus?: string,
+    @Query('format') format?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<WeeklySocialConceptsBatch | string> {
+    const daysAhead = this.parseOptionalInt(daysAheadRaw, 'daysAhead');
+    const limit = this.parseOptionalInt(limitRaw, 'limit');
+    const count = this.parseOptionalInt(countRaw, 'count');
+    const pillars = this.parseOptionalEnumList<SocialConceptPillar>(
+      pillarsRaw,
+      SocialConceptPillarSchema,
+      'pillars',
+    );
+    const formats = this.parseOptionalEnumList<SocialConceptFormat>(
+      formatsRaw,
+      SocialConceptFormatSchema,
+      'formats',
+    );
+    const normalizedFormat = (format ?? 'json').trim().toLowerCase();
+
+    if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
+      throw new BadRequestException(
+        'format must be either "json" or "markdown".',
+      );
+    }
+
+    const batch =
+      await this.socialConceptGeneratorService.generateWeeklyConcepts({
+        daysAhead,
+        limit,
+        campaignTheme,
+        count,
+        pillars,
+        formats,
+        editorialFocus,
+      });
+
+    if (normalizedFormat === 'markdown') {
+      res?.type('text/markdown; charset=utf-8');
+      return this.socialConceptGeneratorService.formatAsMarkdown(batch);
+    }
+
+    return batch;
+  }
+
+  @Post('social-concepts/from-brief')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Generate 1-7 weekly social concepts from a provided WeeklyContentBrief payload (Admin only)',
+  })
+  @ApiQuery({ name: 'count', required: false, type: Number })
+  @ApiQuery({ name: 'pillars', required: false, type: String })
+  @ApiQuery({ name: 'formats', required: false, type: String })
+  @ApiQuery({ name: 'editorialFocus', required: false, type: String })
+  @ApiQuery({
+    name: 'format',
+    required: false,
+    enum: ['json', 'markdown'],
+  })
+  @ApiOkResponse({
+    description:
+      'Weekly social concepts batch generated strictly from the supplied brief.',
+  })
+  async generateSocialConceptsFromBrief(
+    @Body() body: unknown,
+    @Query('count') countRaw?: string,
+    @Query('pillars') pillarsRaw?: string,
+    @Query('formats') formatsRaw?: string,
+    @Query('editorialFocus') editorialFocusQuery?: string,
+    @Query('format') format?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<WeeklySocialConceptsBatch | string> {
+    const normalizedFormat = (format ?? 'json').trim().toLowerCase();
+    if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
+      throw new BadRequestException(
+        'format must be either "json" or "markdown".',
+      );
+    }
+
+    const queryCount = this.parseOptionalInt(countRaw, 'count');
+    const queryPillars = this.parseOptionalEnumList<SocialConceptPillar>(
+      pillarsRaw,
+      SocialConceptPillarSchema,
+      'pillars',
+    );
+    const queryFormats = this.parseOptionalEnumList<SocialConceptFormat>(
+      formatsRaw,
+      SocialConceptFormatSchema,
+      'formats',
+    );
+
+    let brief: WeeklyContentBrief;
+    let count = queryCount;
+    let pillars = queryPillars;
+    let formats = queryFormats;
+    let editorialFocus = editorialFocusQuery;
+
+    if (
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      'brief' in body
+    ) {
+      const wrapped = SocialConceptFromBriefRequestSchema.safeParse(body);
+      if (!wrapped.success) {
+        throw new BadRequestException(
+          `Invalid WeeklyContentBrief payload: ${wrapped.error.issues.map((i) => i.message).join('; ')}`,
+        );
+      }
+      brief = wrapped.data.brief;
+      count = wrapped.data.count ?? count;
+      pillars = wrapped.data.pillars ?? pillars;
+      formats = wrapped.data.formats ?? formats;
+      editorialFocus = wrapped.data.editorialFocus ?? editorialFocus;
+    } else {
+      const parsed = WeeklyContentBriefSchema.safeParse(body);
+      if (!parsed.success) {
+        throw new BadRequestException(
+          `Invalid WeeklyContentBrief payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+        );
+      }
+      brief = parsed.data;
+    }
+
+    const options = {
+      count,
+      pillars,
+      formats,
+      editorialFocus,
+    };
+
+    const batch = this.socialConceptGeneratorService.generateFromBrief(
+      brief,
+      options,
+    );
+    await this.socialConceptGeneratorService.recordSocialConceptsRun(
+      batch,
+      options,
+    );
+
+    if (normalizedFormat === 'markdown') {
+      res?.type('text/markdown; charset=utf-8');
+      return this.socialConceptGeneratorService.formatAsMarkdown(batch);
+    }
+
+    return batch;
+  }
 
   @Post('generate-weekly')
   @UseGuards(SchedulerOrAdminGuard)
@@ -170,7 +439,8 @@ export class NewsletterController {
       'Run ground-truth diff between original draft and published Beehiiv post (Admin & Scheduler)',
   })
   @ApiOkResponse({
-    description: 'Editorial diff report detailing retained, added, and cut shows and voice calibrations.',
+    description:
+      'Editorial diff report detailing retained, added, and cut shows and voice calibrations.',
   })
   async diffDraftVsPublished(@Body() dto: NewsletterFeedbackDiffDto) {
     const post = await this.beehiivService.getPost(
@@ -209,10 +479,7 @@ export class NewsletterController {
   @ApiOkResponse({
     description: 'Subscription confirmation status.',
   })
-  async subscribe(
-    @Body() dto: SubscribeNewsletterDto,
-    @Req() req?: Request,
-  ) {
+  async subscribe(@Body() dto: SubscribeNewsletterDto, @Req() req?: Request) {
     if (dto.website && dto.website.trim().length > 0) {
       throw new BadRequestException('Invalid subscription request.');
     }
@@ -225,5 +492,47 @@ export class NewsletterController {
 
   resetSubscribeRateLimits(): void {
     this.subscribeRateLimiter.reset();
+  }
+
+  private parseOptionalInt(
+    raw: string | undefined,
+    fieldName: string,
+  ): number | undefined {
+    if (raw === undefined || raw.trim() === '') {
+      return undefined;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed)) {
+      throw new BadRequestException(`${fieldName} must be an integer.`);
+    }
+    return parsed;
+  }
+
+  private parseOptionalEnumList<T extends string>(
+    raw: string | undefined,
+    schema: z.ZodType<T>,
+    fieldName: string,
+  ): T[] | undefined {
+    if (raw === undefined || raw.trim() === '') {
+      return undefined;
+    }
+    const values = raw
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    if (values.length === 0) {
+      return undefined;
+    }
+    const parsed: T[] = [];
+    for (const value of values) {
+      const result = schema.safeParse(value);
+      if (!result.success) {
+        throw new BadRequestException(
+          `Invalid value "${value}" for ${fieldName}.`,
+        );
+      }
+      parsed.push(result.data);
+    }
+    return parsed;
   }
 }

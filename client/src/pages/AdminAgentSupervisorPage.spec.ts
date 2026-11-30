@@ -11,6 +11,9 @@ const mockUser = ref<{ email: string; getIdToken?: any } | null>({
 const mockFetchStatus = vi.fn();
 const mockResolveAction = vi.fn();
 const mockSteerAgent = vi.fn();
+const mockFetchOpsRuns = vi.fn().mockResolvedValue([]);
+const mockFetchOpsApprovals = vi.fn().mockResolvedValue([]);
+const mockResolveOpsApproval = vi.fn();
 
 vi.mock('../composables/useAuth', () => ({
   useAuth: () => ({
@@ -27,6 +30,9 @@ vi.mock('../composables/useApi', () => ({
   fetchAgentSupervisorStatus: (...args: any[]) => mockFetchStatus(...args),
   resolveAgentActionItem: (...args: any[]) => mockResolveAction(...args),
   steerAgentSession: (...args: any[]) => mockSteerAgent(...args),
+  fetchAgentOpsRuns: (...args: any[]) => mockFetchOpsRuns(...args),
+  fetchAgentOpsApprovals: (...args: any[]) => mockFetchOpsApprovals(...args),
+  resolveAgentOpsApproval: (...args: any[]) => mockResolveOpsApproval(...args),
 }));
 
 const sampleSnapshot = {
@@ -86,7 +92,10 @@ const sampleSnapshot = {
         status: 'verified',
         timestamp: '2026-11-01T18:00:00.000Z',
       },
-      nextAction: { label: 'Inspect missions', route: '/admin/agents?tab=missions' },
+      nextAction: {
+        label: 'Inspect missions',
+        route: '/admin/agents?tab=missions',
+      },
     },
     {
       key: 'firenze',
@@ -126,7 +135,8 @@ const sampleSnapshot = {
       name: 'RDU',
       cityCode: 'RDU',
       role: 'Senior Software Engineer & QA Builder',
-      responsibility: 'Implements code, executes QA test suites, repairs hygiene, and stages pull requests.',
+      responsibility:
+        'Implements code, executes QA test suites, repairs hygiene, and stages pull requests.',
       readiness: 'available_runtime',
       readinessLabel: 'Available runtime',
       status: 'IDLE',
@@ -134,10 +144,22 @@ const sampleSnapshot = {
       documentationPath: '.agents/skills/rdu-builder/SKILL.md',
       expectedMaxRuntimeSeconds: 300,
       supportedWorkflows: ['Feature development & QA builder'],
-      tools: ['readFile', 'writeFile', 'editFile', 'listFiles', 'testRunner', 'selfHealingHygiene', 'diffChecker', 'terminalExecution'],
+      tools: [
+        'readFile',
+        'writeFile',
+        'editFile',
+        'listFiles',
+        'testRunner',
+        'selfHealingHygiene',
+        'diffChecker',
+        'terminalExecution',
+      ],
       currentTask: null,
       lastVerifiedOutcome: null,
-      nextAction: { label: 'Dispatch mission', route: '/admin/agents?tab=missions' },
+      nextAction: {
+        label: 'Dispatch mission',
+        route: '/admin/agents?tab=missions',
+      },
     },
   ],
   actionItems: [
@@ -267,7 +289,9 @@ const sampleSnapshot = {
           title: 'Tool Call: readFile',
           summary: 'Inspected src/apis/agents/agent-supervisor.service.ts',
           toolName: 'readFile',
-          arguments: { filePath: 'src/apis/agents/agent-supervisor.service.ts' },
+          arguments: {
+            filePath: 'src/apis/agents/agent-supervisor.service.ts',
+          },
           status: 'ok',
         },
       ],
@@ -327,8 +351,12 @@ describe('AdminAgentSupervisorPage.vue', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="kpi-active-runs"]').text()).toBe('1');
-    expect(wrapper.get('[data-testid="kpi-waiting-approval"]').text()).toBe('2');
-    expect(wrapper.get('[data-testid="kpi-completion-rate"]').text()).toBe('95%');
+    expect(wrapper.get('[data-testid="kpi-waiting-approval"]').text()).toBe(
+      '2',
+    );
+    expect(wrapper.get('[data-testid="kpi-completion-rate"]').text()).toBe(
+      '95%',
+    );
 
     const frankfurtCard = wrapper.get('[data-testid="agent-card-frankfurt"]');
     expect(frankfurtCard.text()).toContain('Operating role');
@@ -350,7 +378,9 @@ describe('AdminAgentSupervisorPage.vue', () => {
     await flushPromises();
 
     await wrapper.get('[data-testid="tab-attention"]').trigger('click');
-    expect(wrapper.find('[data-testid="firenze-draft-gate"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="firenze-draft-gate"]').exists()).toBe(
+      true,
+    );
 
     await wrapper
       .get('[data-testid="approve-draft-firenze-draft-1"]')
@@ -377,7 +407,9 @@ describe('AdminAgentSupervisorPage.vue', () => {
     await flushPromises();
 
     await wrapper.get('[data-testid="tab-attention"]').trigger('click');
-    expect(wrapper.find('[data-testid="frankfurt-pr-gate"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="frankfurt-pr-gate"]').exists()).toBe(
+      true,
+    );
 
     await wrapper
       .get('[data-testid="approve-pr-frankfurt-pr-fixture-176"]')
@@ -444,7 +476,9 @@ describe('AdminAgentSupervisorPage.vue', () => {
 
     const copyBtn = idleBox.find('button');
     await copyBtn.trigger('click');
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('npm run dev:rdu -- --issue ');
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      'npm run dev:rdu -- --issue ',
+    );
   });
 
   it('renders RDU Station with active task progress when RDU is running', async () => {
@@ -474,8 +508,12 @@ describe('AdminAgentSupervisorPage.vue', () => {
 
     const activeBox = wrapper.find('[data-testid="rdu-active-task-box"]');
     expect(activeBox.exists()).toBe(true);
-    expect(activeBox.text()).toContain('Implement multi-modal poster sync in Vue');
-    expect(activeBox.text()).toContain('Running shared test suites & hygiene check');
+    expect(activeBox.text()).toContain(
+      'Implement multi-modal poster sync in Vue',
+    );
+    expect(activeBox.text()).toContain(
+      'Running shared test suites & hygiene check',
+    );
     expect(activeBox.text()).toContain('6 model calls');
     expect(activeBox.text()).toContain('14 tool calls');
   });
@@ -517,7 +555,9 @@ describe('AdminAgentSupervisorPage.vue', () => {
 
     const stagedBox = wrapper.find('[data-testid="rdu-staged-pr-box"]');
     expect(stagedBox.exists()).toBe(true);
-    expect(stagedBox.text()).toContain('Review RDU Developer Agent Implementation: Issue #181');
+    expect(stagedBox.text()).toContain(
+      'Review RDU Developer Agent Implementation: Issue #181',
+    );
     expect(stagedBox.text()).toContain('10 files changed, 950 insertions(+)');
 
     const copyBtn = wrapper.find('[data-testid="rdu-copy-pr-btn"]');
@@ -530,7 +570,9 @@ describe('AdminAgentSupervisorPage.vue', () => {
 
     const openLink = wrapper.find('[data-testid="rdu-open-pr-link"]');
     expect(openLink.exists()).toBe(true);
-    expect(openLink.attributes('href')).toBe('https://github.com/ezvibes/nido-api/pull/182');
+    expect(openLink.attributes('href')).toBe(
+      'https://github.com/ezvibes/nido-api/pull/182',
+    );
   });
 
   it('copies PR link from the pending PR gate in the Decision Center tab', async () => {
@@ -566,5 +608,183 @@ describe('AdminAgentSupervisorPage.vue', () => {
     await wrapper.get('[data-testid="inspect-agent-rdu"]').trigger('click');
     const drawer = wrapper.get('[data-testid="inspector-drawer"]');
     expect(drawer.text()).toContain('Tool Call: readFile');
+  });
+
+  it('displays durable NIDO-003 runs & pending approvals and resolves approval with note', async () => {
+    mockFetchOpsRuns.mockResolvedValueOnce([
+      {
+        id: 'ops-run-1',
+        agentKey: 'firenze',
+        workflowId: 'nido-003.social-concepts',
+        missionKey: 'NIDO-003',
+        status: 'waiting_for_approval',
+        inputSummary: {},
+        outputSummary: null,
+        startedAt: '2026-11-29T18:00:00.000Z',
+        completedAt: null,
+        createdAt: '2026-11-29T18:00:00.000Z',
+        updatedAt: '2026-11-29T18:00:00.000Z',
+        events: [
+          {
+            id: 'evt-1',
+            runId: 'ops-run-1',
+            sequence: 1,
+            eventType: 'approval_requested',
+            message:
+              'Staged 1 social concept approval request for human review.',
+            payload: {},
+            createdAt: '2026-11-29T18:00:00.000Z',
+          },
+        ],
+        approvalRequests: [],
+      },
+    ]);
+    mockFetchOpsApprovals.mockResolvedValueOnce([
+      {
+        id: 'ops-app-1',
+        runId: 'ops-run-1',
+        status: 'pending',
+        outputType: 'social_concept',
+        title: 'Weekly NC Show Guide: 2026-11-29',
+        summary: '3 verified NC shows across Carrboro',
+        payload: {
+          editableCaptionDraft: 'Catch Indigo Echoes live in Carrboro!',
+          slideOrReelStructure: [
+            'Slide 1: Upcoming NC Shows',
+            'Slide 2: Indigo Echoes at Cats Cradle',
+          ],
+          primaryCta: 'Grab tickets via link in bio.',
+          accompanyingStory: 'Story countdown sticker',
+          newsletterConnection: 'Mirrors Weekly Top Picks.',
+          timelinessRationale: 'Timed for this weekend.',
+          sourceFacts: [
+            {
+              title: 'Indigo Echoes',
+              venueName: "Cat's Cradle",
+              localDate: '2026-12-01',
+            },
+          ],
+          missingDetails: ['missing_poster_media'],
+        },
+        decidedByUserId: null,
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: '2026-11-29T18:00:00.000Z',
+        updatedAt: '2026-11-29T18:00:00.000Z',
+      },
+    ]);
+    mockResolveOpsApproval.mockResolvedValueOnce({
+      approval: {
+        id: 'ops-app-1',
+        title: 'Weekly NC Show Guide: 2026-11-29',
+        status: 'approved',
+      },
+      run: { id: 'ops-run-1', status: 'succeeded' },
+    });
+    mockFetchOpsRuns.mockResolvedValueOnce([]);
+    mockFetchOpsApprovals.mockResolvedValueOnce([]);
+
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(mockFetchOpsApprovals).toHaveBeenCalledWith('mock-firebase-token', {
+      status: 'pending',
+      limit: 50,
+    });
+
+    const opsSection = wrapper.get('[data-testid="nido-003-ops-section"]');
+    expect(opsSection.text()).toContain('NIDO-003 Jobs & Pending Approvals');
+    expect(opsSection.text()).toContain('nido-003.social-concepts');
+    expect(opsSection.text()).toContain('Weekly NC Show Guide: 2026-11-29');
+    expect(opsSection.text()).toContain('missing_poster_media');
+
+    const preview = opsSection.get('[data-testid="ops-content-preview"]');
+    expect(preview.text()).toContain('Catch Indigo Echoes live in Carrboro!');
+    expect(preview.text()).toContain('Slide 2: Indigo Echoes at Cats Cradle');
+    expect(preview.text()).toContain('Grab tickets via link in bio.');
+    expect(preview.text()).toContain('Story countdown sticker');
+    expect(preview.text()).toContain('Mirrors Weekly Top Picks.');
+    expect(preview.text()).toContain('Timed for this weekend.');
+
+    const noteInput = wrapper.get('[data-testid="ops-note-ops-app-1"]');
+    await noteInput.setValue('Ready for Muse staging');
+    await wrapper.get('[data-testid="ops-approve-ops-app-1"]').trigger('click');
+    await flushPromises();
+
+    expect(mockResolveOpsApproval).toHaveBeenCalledWith(
+      'mock-firebase-token',
+      'ops-app-1',
+      {
+        status: 'approved',
+        decisionNote: 'Ready for Muse staging',
+      },
+    );
+    expect(wrapper.text()).toContain('marked approved');
+  });
+
+  it('supports Load more pending approvals pagination and non-destructive ops error retry', async () => {
+    const fiftyPending = Array.from({ length: 50 }, (_, idx) => ({
+      id: `ops-app-${idx + 1}`,
+      runId: 'ops-run-1',
+      status: 'pending' as const,
+      outputType: 'social_concept',
+      title: `Concept ${idx + 1}`,
+      summary: 'Summary',
+      payload: {},
+      decidedByUserId: null,
+      decisionNote: null,
+      decidedAt: null,
+      createdAt: '2026-11-29T18:00:00.000Z',
+      updatedAt: '2026-11-29T18:00:00.000Z',
+    }));
+
+    mockFetchOpsRuns.mockResolvedValueOnce([]);
+    mockFetchOpsApprovals.mockResolvedValueOnce(fiftyPending);
+
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    const loadMoreBtn = wrapper.get('[data-testid="ops-load-more-approvals"]');
+    mockFetchOpsApprovals.mockRejectedValueOnce(new Error('Ops timeout'));
+    await loadMoreBtn.trigger('click');
+    await flushPromises();
+
+    const errorBanner = wrapper.get('[data-testid="ops-error-banner"]');
+    expect(errorBanner.text()).toContain('Ops timeout');
+    expect(wrapper.find('[data-testid="ops-retry-btn"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('Concept 1');
+
+    mockFetchOpsApprovals.mockResolvedValueOnce([
+      {
+        ...fiftyPending[0],
+        id: 'ops-app-51',
+        title: 'Concept 51',
+      },
+    ]);
+    await wrapper
+      .get('[data-testid="ops-load-more-approvals"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockFetchOpsApprovals).toHaveBeenLastCalledWith(
+      'mock-firebase-token',
+      { status: 'pending', limit: 50, offset: 50 },
+    );
+    expect(wrapper.text()).toContain('Concept 51');
+    expect(
+      wrapper.find('[data-testid="ops-load-more-approvals"]').exists(),
+    ).toBe(false);
   });
 });

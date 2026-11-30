@@ -78,9 +78,10 @@ function buildPayload(): GenerateNewsletterPayload {
     weekendRecap: form.weekendRecap || undefined,
     featuredShow: form.featuredShow || undefined,
     featuredFestival: form.featuredFestival || undefined,
-    rawCalendarData: form.augmentCalendar && form.rawCalendarData
-      ? form.rawCalendarData
-      : undefined,
+    rawCalendarData:
+      form.augmentCalendar && form.rawCalendarData
+        ? form.rawCalendarData
+        : undefined,
     useDatabase: form.useDatabase,
     includeJambaseCalendar: form.includeJambaseCalendar,
     includeGoogleCalendar: form.includeGoogleCalendar,
@@ -118,7 +119,10 @@ async function handlePreviewSources() {
   try {
     const authToken = await token();
     result.value = null;
-    sourcePreview.value = await previewNewsletterSources(authToken, buildPayload());
+    sourcePreview.value = await previewNewsletterSources(
+      authToken,
+      buildPayload(),
+    );
     success.value = sourcePreview.value.totalCount
       ? `Preview loaded with ${sourcePreview.value.totalCount} source item${sourcePreview.value.totalCount === 1 ? '' : 's'}.`
       : 'Preview loaded. No source concerts match these parameters.';
@@ -127,7 +131,7 @@ async function handlePreviewSources() {
     const responseErr = err.response?.data?.message;
     error.value = Array.isArray(responseErr)
       ? responseErr.join(' ')
-      : (responseErr || err.message || 'Unable to preview source concerts.');
+      : responseErr || err.message || 'Unable to preview source concerts.';
   } finally {
     previewLoading.value = false;
   }
@@ -150,7 +154,9 @@ async function handleGenerate() {
   } catch (err: any) {
     console.error(err);
     const responseErr = err.response?.data?.message;
-    error.value = Array.isArray(responseErr) ? responseErr.join(' ') : (responseErr || err.message || 'Generation failed.');
+    error.value = Array.isArray(responseErr)
+      ? responseErr.join(' ')
+      : responseErr || err.message || 'Generation failed.';
   } finally {
     loading.value = false;
   }
@@ -161,7 +167,8 @@ const copied = ref(false);
 function handleCopy() {
   if (!result.value?.newsletterDraft) return;
 
-  navigator.clipboard.writeText(result.value.newsletterDraft)
+  navigator.clipboard
+    .writeText(result.value.newsletterDraft)
     .then(() => {
       copied.value = true;
       setTimeout(() => {
@@ -177,7 +184,9 @@ function handleCopy() {
 function handleDownload() {
   if (!result.value?.newsletterDraft) return;
   const element = document.createElement('a');
-  const file = new Blob([result.value.newsletterDraft], { type: 'text/markdown' });
+  const file = new Blob([result.value.newsletterDraft], {
+    type: 'text/markdown',
+  });
   element.href = URL.createObjectURL(file);
   element.download = `weekly-top-picks-${form.startDate}-to-${form.endDate}.md`;
   document.body.appendChild(element);
@@ -207,7 +216,7 @@ async function handlePushToBeehiiv() {
     const responseErr = err.response?.data?.message;
     beehiivError.value = Array.isArray(responseErr)
       ? responseErr.join(' ')
-      : (responseErr || err.message || 'Failed to push draft to Beehiiv.');
+      : responseErr || err.message || 'Failed to push draft to Beehiiv.';
   } finally {
     pushingToBeehiiv.value = false;
   }
@@ -219,7 +228,9 @@ async function handlePushToBeehiiv() {
     <div class="page-header">
       <h2 class="page-title">Weekly Newsletter Curation</h2>
       <p class="page-description">
-        Project <strong>TPS2</strong>: Dynamically pull verified NC shows, hydrate the curation prompt, and output copy-pasteable newsletter templates for Beehiiv.
+        Project <strong>TPS2</strong>: Dynamically pull verified NC shows,
+        hydrate the curation prompt, and output copy-pasteable newsletter
+        templates for Beehiiv.
       </p>
     </div>
 
@@ -252,7 +263,9 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="form-group">
-            <label for="dateRangeLabel" class="form-label">Date Range Title Label (Optional)</label>
+            <label for="dateRangeLabel" class="form-label"
+              >Date Range Title Label (Optional)</label
+            >
             <input
               id="dateRangeLabel"
               v-model="form.dateRangeLabel"
@@ -263,7 +276,9 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="form-group">
-            <label for="weekendRecap" class="form-label">Weekend Recap Notes</label>
+            <label for="weekendRecap" class="form-label"
+              >Weekend Recap Notes</label
+            >
             <textarea
               id="weekendRecap"
               v-model="form.weekendRecap"
@@ -274,7 +289,9 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="form-group">
-            <label for="featuredShow" class="form-label">Featured Show Notes</label>
+            <label for="featuredShow" class="form-label"
+              >Featured Show Notes</label
+            >
             <textarea
               id="featuredShow"
               v-model="form.featuredShow"
@@ -285,7 +302,9 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="form-group">
-            <label for="featuredFestival" class="form-label">Featured Festival Notes</label>
+            <label for="featuredFestival" class="form-label"
+              >Featured Festival Notes</label
+            >
             <textarea
               id="featuredFestival"
               v-model="form.featuredFestival"
@@ -301,7 +320,10 @@ async function handlePushToBeehiiv() {
             <div class="checkbox-group">
               <label class="checkbox-label">
                 <input type="checkbox" v-model="form.useDatabase" />
-                <span>Fetch from verified Nido Database (NC, active, approved)</span>
+                <span
+                  >Fetch from verified Nido Database (NC, active,
+                  approved)</span
+                >
               </label>
             </div>
             <div class="checkbox-group">
@@ -336,8 +358,13 @@ async function handlePushToBeehiiv() {
             </div>
 
             <transition name="expand">
-              <div v-if="form.augmentCalendar" class="form-group calendar-input-container">
-                <label for="rawCalendarData" class="form-label">ICS URL, raw ICS string, or text dump</label>
+              <div
+                v-if="form.augmentCalendar"
+                class="form-group calendar-input-container"
+              >
+                <label for="rawCalendarData" class="form-label"
+                  >ICS URL, raw ICS string, or text dump</label
+                >
                 <textarea
                   id="rawCalendarData"
                   v-model="form.rawCalendarData"
@@ -359,12 +386,27 @@ async function handlePushToBeehiiv() {
               class="btn btn-outline btn-block"
               @click="handlePreviewSources"
             >
-              <span v-if="previewLoading" class="loader-spinner loader-spinner--dark"></span>
-              <span>{{ previewLoading ? 'Loading sources...' : 'Preview Source Concerts' }}</span>
+              <span
+                v-if="previewLoading"
+                class="loader-spinner loader-spinner--dark"
+              ></span>
+              <span>{{
+                previewLoading
+                  ? 'Loading sources...'
+                  : 'Preview Source Concerts'
+              }}</span>
             </button>
-            <button type="submit" :disabled="loading || previewLoading" class="btn btn-primary btn-block">
+            <button
+              type="submit"
+              :disabled="loading || previewLoading"
+              class="btn btn-primary btn-block"
+            >
               <span v-if="loading" class="loader-spinner"></span>
-              <span>{{ loading ? 'Generating newsletter...' : 'Generate Newsletter Draft' }}</span>
+              <span>{{
+                loading
+                  ? 'Generating newsletter...'
+                  : 'Generate Newsletter Draft'
+              }}</span>
             </button>
           </div>
         </form>
@@ -381,8 +423,13 @@ async function handlePushToBeehiiv() {
               class="btn btn-primary btn-sm btn-beehiiv"
               @click="handlePushToBeehiiv"
             >
-              <span v-if="pushingToBeehiiv" class="loader-spinner loader-spinner--sm"></span>
-              <span>{{ pushingToBeehiiv ? 'Staging...' : 'Push to Beehiiv' }}</span>
+              <span
+                v-if="pushingToBeehiiv"
+                class="loader-spinner loader-spinner--sm"
+              ></span>
+              <span>{{
+                pushingToBeehiiv ? 'Staging...' : 'Push to Beehiiv'
+              }}</span>
             </button>
             <button @click="handleCopy" class="btn btn-outline btn-sm">
               {{ copied ? 'Copied!' : 'Copy to Clipboard' }}
@@ -399,12 +446,16 @@ async function handlePushToBeehiiv() {
             <div>
               <p class="beehiiv-banner-title">Draft Staged to Beehiiv!</p>
               <p class="beehiiv-banner-sub">
-                ID: <code>{{ beehiivDraftResult.id }}</code> • Status: <code>{{ beehiivDraftResult.status }}</code>
+                ID: <code>{{ beehiivDraftResult.id }}</code> • Status:
+                <code>{{ beehiivDraftResult.status }}</code>
               </p>
             </div>
           </div>
           <a
-            :href="beehiivDraftResult.edit_url || `https://app.beehiiv.com/posts/${beehiivDraftResult.id}/edit`"
+            :href="
+              beehiivDraftResult.edit_url ||
+              `https://app.beehiiv.com/posts/${beehiivDraftResult.id}/edit`
+            "
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn-beehiiv-link btn-sm"
@@ -412,7 +463,12 @@ async function handlePushToBeehiiv() {
             Open in Beehiiv Editor ↗
           </a>
         </div>
-        <div v-if="beehiivError" class="error-banner mb-3">{{ beehiivError }}</div>
+        <div v-if="beehiivError" class="error-banner mb-3">
+          {{ beehiivError }}
+        </div>
+        <div v-if="error && !result && !loading" class="error-banner mb-3">
+          {{ error }}
+        </div>
 
         <div v-if="loading" class="preview-placeholder loading-placeholder">
           <div class="music-loader">
@@ -427,7 +483,9 @@ async function handlePushToBeehiiv() {
         <div v-else-if="result" class="preview-container">
           <div class="tab-content">
             <div class="editor-header-hint">
-              <span>✏️ Quick edits welcome below before staging to Beehiiv</span>
+              <span
+                >✏️ Quick edits welcome below before staging to Beehiiv</span
+              >
             </div>
             <textarea
               v-model="result.newsletterDraft"
@@ -437,9 +495,12 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="meta-section">
-            <h4 class="meta-title">Source Items Evaluated ({{ result.concertsCount }})</h4>
+            <h4 class="meta-title">
+              Source Items Evaluated ({{ result.concertsCount }})
+            </h4>
             <p v-if="sourcePreview" class="meta-help">
-              Matches the latest source preview for {{ sourcePreview.dateRangeLabel }}.
+              Matches the latest source preview for
+              {{ sourcePreview.dateRangeLabel }}.
             </p>
           </div>
         </div>
@@ -447,7 +508,9 @@ async function handlePushToBeehiiv() {
         <div v-else-if="sourcePreview" class="preview-container">
           <div class="source-preview-summary">
             <p class="source-preview-count">{{ sourcePreview.totalCount }}</p>
-            <p class="source-preview-label">{{ sourceItemLabel(sourcePreview.totalCount) }}</p>
+            <p class="source-preview-label">
+              {{ sourceItemLabel(sourcePreview.totalCount) }}
+            </p>
             <p class="source-preview-detail">
               {{ sourcePreview.concertsCount }} approved Nido concerts
               <span v-if="sourcePreview.calendarEventsCount">
@@ -457,22 +520,32 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div class="meta-section">
-            <h4 class="meta-title">Approved Nido Concerts ({{ sourcePreview.concertsCount }})</h4>
+            <h4 class="meta-title">
+              Approved Nido Concerts ({{ sourcePreview.concertsCount }})
+            </h4>
             <ul class="meta-concerts-list">
               <li
                 v-for="concert in sourcePreview.concerts"
                 :key="concert.id || concert.title"
                 class="meta-concert-item"
-                :class="{ 'meta-concert-item--excluded': isConcertExcluded(concert.id) }"
+                :class="{
+                  'meta-concert-item--excluded': isConcertExcluded(concert.id),
+                }"
               >
                 <div class="concert-header-row">
-                  <span class="concert-title-lbl">{{ concert.title || 'Untitled' }}</span>
-                  <span class="concert-badge" :class="{'badge-partner': concert.isPartnerArtist}">
+                  <span class="concert-title-lbl">{{
+                    concert.title || 'Untitled'
+                  }}</span>
+                  <span
+                    class="concert-badge"
+                    :class="{ 'badge-partner': concert.isPartnerArtist }"
+                  >
                     {{ concert.isPartnerArtist ? 'Partner Artist' : 'General' }}
                   </span>
                 </div>
                 <div class="concert-meta-details">
-                  <span>{{ concert.date }}</span> • <span>{{ concert.venue }}</span>
+                  <span>{{ concert.date }}</span> •
+                  <span>{{ concert.venue }}</span>
                 </div>
                 <div class="concert-item-footer">
                   <div class="concert-source-badge">{{ concert.source }}</div>
@@ -482,7 +555,11 @@ async function handlePushToBeehiiv() {
                     class="exclude-toggle"
                     @click="toggleConcertExclusion(concert.id)"
                   >
-                    {{ isConcertExcluded(concert.id) ? 'Include in draft' : 'Exclude from draft' }}
+                    {{
+                      isConcertExcluded(concert.id)
+                        ? 'Include in draft'
+                        : 'Exclude from draft'
+                    }}
                   </button>
                 </div>
               </li>
@@ -493,15 +570,24 @@ async function handlePushToBeehiiv() {
           </div>
 
           <div v-if="sourcePreview.calendarEvents.length" class="meta-section">
-            <h4 class="meta-title">Calendar Items ({{ sourcePreview.calendarEventsCount }})</h4>
+            <h4 class="meta-title">
+              Calendar Items ({{ sourcePreview.calendarEventsCount }})
+            </h4>
             <ul class="meta-concerts-list">
-              <li v-for="(concert, idx) in sourcePreview.calendarEvents" :key="`${concert.title}-${idx}`" class="meta-concert-item">
+              <li
+                v-for="(concert, idx) in sourcePreview.calendarEvents"
+                :key="`${concert.title}-${idx}`"
+                class="meta-concert-item"
+              >
                 <div class="concert-header-row">
-                  <span class="concert-title-lbl">{{ concert.title || 'Untitled' }}</span>
+                  <span class="concert-title-lbl">{{
+                    concert.title || 'Untitled'
+                  }}</span>
                   <span class="concert-badge">Calendar</span>
                 </div>
                 <div class="concert-meta-details">
-                  <span>{{ concert.date }}</span> • <span>{{ concert.venue }}</span>
+                  <span>{{ concert.date }}</span> •
+                  <span>{{ concert.venue }}</span>
                 </div>
                 <div class="concert-source-badge">{{ concert.source }}</div>
               </li>
@@ -511,7 +597,10 @@ async function handlePushToBeehiiv() {
 
         <div v-else class="preview-placeholder empty-placeholder">
           <span class="empty-icon">📝</span>
-          <p>Fill out the parameters and preview source concerts before generating the newsletter draft.</p>
+          <p>
+            Fill out the parameters and preview source concerts before
+            generating the newsletter draft.
+          </p>
         </div>
       </div>
     </div>
@@ -603,7 +692,9 @@ async function handlePushToBeehiiv() {
   background: var(--surface-soft);
   color: var(--text);
   box-sizing: border-box;
-  transition: border-color 0.2s, background 0.2s;
+  transition:
+    border-color 0.2s,
+    background 0.2s;
   width: 100%;
 }
 
@@ -753,7 +844,9 @@ textarea.form-control {
 }
 
 @keyframes spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* Preview Panel */
@@ -816,14 +909,30 @@ textarea.form-control {
   animation: load-bounce 0.8s ease-in-out infinite alternate;
 }
 
-.music-loader .bar:nth-child(1) { height: 10%; animation-delay: 0.1s; }
-.music-loader .bar:nth-child(2) { height: 20%; animation-delay: 0.3s; }
-.music-loader .bar:nth-child(3) { height: 30%; animation-delay: 0.2s; }
-.music-loader .bar:nth-child(4) { height: 15%; animation-delay: 0.4s; }
+.music-loader .bar:nth-child(1) {
+  height: 10%;
+  animation-delay: 0.1s;
+}
+.music-loader .bar:nth-child(2) {
+  height: 20%;
+  animation-delay: 0.3s;
+}
+.music-loader .bar:nth-child(3) {
+  height: 30%;
+  animation-delay: 0.2s;
+}
+.music-loader .bar:nth-child(4) {
+  height: 15%;
+  animation-delay: 0.4s;
+}
 
 @keyframes load-bounce {
-  0% { transform: scaleY(1); }
-  100% { transform: scaleY(3); }
+  0% {
+    transform: scaleY(1);
+  }
+  100% {
+    transform: scaleY(3);
+  }
 }
 
 .preview-container {
@@ -899,11 +1008,13 @@ textarea.form-control {
 
 .meta-concerts-list {
   list-style: none;
-  padding: 0;
+  padding: 0 0.25rem 0 0;
   margin: 0;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  max-height: 440px;
+  overflow-y: auto;
 }
 
 .meta-concert-item {
@@ -983,12 +1094,14 @@ textarea.form-control {
 }
 
 /* Transition classes */
-.expand-enter-active, .expand-leave-active {
+.expand-enter-active,
+.expand-leave-active {
   transition: all 0.25s ease-out;
   max-height: 200px;
   overflow: hidden;
 }
-.expand-enter-from, .expand-leave-to {
+.expand-enter-from,
+.expand-leave-to {
   max-height: 0;
   opacity: 0;
 }
@@ -997,7 +1110,7 @@ textarea.form-control {
 .btn-beehiiv {
   background: #0f172a;
   border-color: #0f172a;
-  color: #80E0A0;
+  color: #80e0a0;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1007,12 +1120,12 @@ textarea.form-control {
 .btn-beehiiv:hover:not(:disabled) {
   background: #1e293b;
   border-color: #1e293b;
-  color: #9DFF99;
+  color: #9dff99;
 }
 
 .beehiiv-staged-banner {
   background: #f0fdf4;
-  border: 1px solid #80E0A0;
+  border: 1px solid #80e0a0;
   border-radius: 8px;
   padding: 0.85rem 1rem;
   margin-bottom: 1rem;
@@ -1053,20 +1166,20 @@ textarea.form-control {
 }
 
 .btn-beehiiv-link {
-  background: #80E0A0;
+  background: #80e0a0;
   color: #064e3b;
   font-weight: 700;
   text-decoration: none;
   padding: 0.4rem 0.85rem;
   border-radius: 6px;
-  border: 1px solid #80E0A0;
+  border: 1px solid #80e0a0;
   transition: all 0.2s;
   display: inline-flex;
   align-items: center;
 }
 
 .btn-beehiiv-link:hover {
-  background: #9DFF99;
+  background: #9dff99;
   color: #022c22;
 }
 

@@ -1,13 +1,17 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  Optional,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Sse,
   UseGuards,
 } from '@nestjs/common';
+import { z } from 'zod';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -23,12 +27,22 @@ import { SchedulerOrAdminGuard } from '../../auth/guards/scheduler-or-admin.guar
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserService } from '../users/user.service';
 import { AgentSupervisorService } from './agent-supervisor.service';
+import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
+import {
+  AgentApprovalStatusSchema,
+  AgentRunStatusSchema,
+} from '../../contracts';
 import {
   ListAgentRunsQueryDto,
   ReportMissionTelemetryDto,
   ResolveAgentActionItemDto,
   SteerAgentDto,
 } from './dto/agent-supervisor.dto';
+
+const ResolveAgentOpsApprovalBodySchema = z.object({
+  status: z.enum(['approved', 'revision_requested', 'rejected']),
+  decisionNote: z.string().max(1000).optional(),
+});
 
 @Controller(['api/agents', 'admin/agents'])
 @ApiTags('Admin Agent Supervisor')
@@ -37,6 +51,8 @@ export class AgentSupervisorController {
   constructor(
     private readonly supervisorService: AgentSupervisorService,
     private readonly userService: UserService,
+    @Optional()
+    private readonly agentOpsPersistence?: AgentOpsPersistenceService,
   ) {}
 
   @Get('status')
@@ -48,7 +64,8 @@ export class AgentSupervisorController {
   @ApiQuery({
     name: 'fixture',
     required: false,
-    description: 'Set to true in non-production to inspect sanitized demo fixtures',
+    description:
+      'Set to true in non-production to inspect sanitized demo fixtures',
   })
   async getStatus(@Query('fixture') fixture?: string) {
     return this.supervisorService.getSupervisorStatus({ fixture });
@@ -57,7 +74,8 @@ export class AgentSupervisorController {
   @Get('runs')
   @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
   @ApiOperation({
-    summary: 'List recent agent workflow executions with pagination and filters',
+    summary:
+      'List recent agent workflow executions with pagination and filters',
   })
   async listRuns(@Query() query: ListAgentRunsQueryDto) {
     return this.supervisorService.listRuns(query);
@@ -71,10 +89,7 @@ export class AgentSupervisorController {
   })
   @ApiParam({ name: 'id', description: 'Agent run or session ID' })
   @ApiQuery({ name: 'fixture', required: false })
-  async getRun(
-    @Param('id') id: string,
-    @Query('fixture') fixture?: string,
-  ) {
+  async getRun(@Param('id') id: string, @Query('fixture') fixture?: string) {
     return this.supervisorService.getRunById(id, { fixture });
   }
 
@@ -118,8 +133,7 @@ export class AgentSupervisorController {
   @Post(':agentKey/steer')
   @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
   @ApiOperation({
-    summary:
-      'Send a bounded steering instruction or operator note to an agent',
+    summary: 'Send a bounded steering instruction or operator note to an agent',
   })
   @ApiParam({
     name: 'agentKey',
@@ -135,6 +149,133 @@ export class AgentSupervisorController {
       dto,
       user?.uid || 'admin',
     );
+  }
+
+  @Get('ops/runs')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiOperation({
+    summary:
+      'List durable persisted agent_runs with ordered events and approval requests',
+  })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  @ApiQuery({ name: 'missionKey', required: false, type: String })
+  async listOpsRuns(
+    @Query('limit') limitRaw?: string,
+    @Query('status') statusRaw?: string,
+    @Query('missionKey') missionKey?: string,
+  ) {
+    if (!this.agentOpsPersistence) {
+      return [];
+    }
+
+    let limit: number | undefined;
+    if (limitRaw !== undefined && limitRaw.trim() !== '') {
+      const parsed = Number(limitRaw);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new BadRequestException('limit must be a positive integer.');
+      }
+      limit = parsed;
+    }
+
+    let status: z.infer<typeof AgentRunStatusSchema> | undefined;
+    if (statusRaw !== undefined && statusRaw.trim() !== '') {
+      const parsed = AgentRunStatusSchema.safeParse(statusRaw.trim());
+      if (!parsed.success) {
+        throw new BadRequestException(`Invalid agent run status: ${statusRaw}`);
+      }
+      status = parsed.data;
+    }
+
+    return this.agentOpsPersistence.listRuns({
+      limit,
+      status,
+      missionKey: missionKey?.trim() || undefined,
+      includeRelations: true,
+    });
+  }
+
+  @Get('ops/approvals')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiOperation({
+    summary:
+      'List pending and recent durable agent_approval_requests for HITL review',
+  })
+  @ApiQuery({ name: 'status', required: false, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'offset', required: false, type: Number })
+  async listOpsApprovals(
+    @Query('status') statusRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('offset') offsetRaw?: string,
+  ) {
+    if (!this.agentOpsPersistence) {
+      return [];
+    }
+
+    let status: z.infer<typeof AgentApprovalStatusSchema> | undefined;
+    if (statusRaw !== undefined && statusRaw.trim() !== '') {
+      const parsed = AgentApprovalStatusSchema.safeParse(statusRaw.trim());
+      if (!parsed.success) {
+        throw new BadRequestException(`Invalid approval status: ${statusRaw}`);
+      }
+      status = parsed.data;
+    }
+
+    let limit: number | undefined;
+    if (limitRaw !== undefined && limitRaw.trim() !== '') {
+      const parsed = Number(limitRaw);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new BadRequestException('limit must be a positive integer.');
+      }
+      limit = parsed;
+    }
+
+    let offset: number | undefined;
+    if (offsetRaw !== undefined && offsetRaw.trim() !== '') {
+      const parsed = Number(offsetRaw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new BadRequestException('offset must be a non-negative integer.');
+      }
+      offset = parsed;
+    }
+
+    return this.agentOpsPersistence.listApprovalRequests({
+      status,
+      limit,
+      offset,
+    });
+  }
+
+  @Post('ops/approvals/:id/resolve')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiOperation({
+    summary:
+      'Resolve a durable agent_approval_request and transition its parent agent_run when all approvals are decided',
+  })
+  @ApiParam({ name: 'id', description: 'AgentApprovalRequest UUID' })
+  async resolveOpsApproval(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+    @CurrentUser() user: DecodedIdToken,
+  ) {
+    if (!this.agentOpsPersistence) {
+      throw new BadRequestException('AgentOpsPersistenceService unavailable.');
+    }
+
+    const parsed = ResolveAgentOpsApprovalBodySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        `Invalid approval resolution payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+      );
+    }
+
+    const profile = await this.userService.syncFromToken(user);
+    return this.agentOpsPersistence.resolveApprovalAndAdvanceRun(id, {
+      status: parsed.data.status,
+      decidedByUserId: profile.id,
+      decisionNote: parsed.data.decisionNote?.trim() || null,
+    });
   }
 
   @Sse('stream')
