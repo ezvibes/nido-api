@@ -77,6 +77,11 @@ export interface NewsletterSourceConcert {
   artists?: string;
   genre?: string;
   description?: string;
+  ticketUrl?: string;
+  doorsTime?: string;
+  showTime?: string;
+  lineupActs?: string[];
+  isCoBill?: boolean;
   rawText?: string;
   isTopPick: boolean;
   topPickScore: number;
@@ -282,6 +287,7 @@ export class NewsletterCatalogService {
       artists: lineupBands.join(', '),
       genre: concert.genre,
       description: concert.description || '',
+      ...(concert.ticketUrl ? { ticketUrl: concert.ticketUrl } : {}),
       isTopPick: Boolean(concert.isTopPick),
       topPickScore: concert.topPickScore ?? 0,
       isHighlightArtist: hasHighlightArtist,

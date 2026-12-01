@@ -424,4 +424,23 @@ describe('NewsletterService', () => {
       expect(resolved.instruction).toContain('{{ referral_program }}');
     });
   });
+
+  describe('Venue Scout Co-Bill Cache prompt hydration', () => {
+    it('hydrates venue scout co-bill context and clean venue-line showtime rules into buildPrompt', async () => {
+      const prompt = await service.buildPrompt({
+        dateRange: 'Dec 1 – Dec 7, 2026',
+        editionType: 'weekly',
+        rawCalendarData: '[]',
+        venueScoutContext:
+          '**Recommended Co-Bill & Featured Spotlight Candidates:**\n- **Yarn, Dune Dogs** (Saturday, Dec 19, 2026) — Lincoln Theatre (Raleigh, NC) • Doors 6:30 PM / Show 7:30 PM',
+      });
+
+      expect(prompt).toContain('VENUE SCOUT & CO-BILL CACHE');
+      expect(prompt).toContain('Yarn, Dune Dogs');
+      expect(prompt).toContain('Doors 6:30 PM / Show 7:30 PM');
+      expect(prompt).toContain(
+        'Never put door/show times in parentheses at the end of *The Vibe*',
+      );
+    });
+  });
 });
