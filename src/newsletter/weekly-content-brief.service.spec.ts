@@ -12,6 +12,7 @@ import {
   ConcertCatalogStatus,
 } from '../apis/concerts/entities/concert.entity';
 import { AdminEmailGuard } from '../auth/guards/admin-email.guard';
+import { SchedulerOrAdminGuard } from '../auth/guards/scheduler-or-admin.guard';
 import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { ConfigService } from '@nestjs/config';
@@ -252,7 +253,71 @@ describe('WeeklyContentBriefService', () => {
     );
   });
 
-  it('still returns a valid brief when AgentOpsPersistenceService throws', async () => {
+  it('is read-only by default (persistRun omitted or false) and writes zero rows to AgentOpsPersistenceService', async () => {
+    const mockPersistence = {
+      createRun: jest.fn(),
+      transitionRunStatus: jest.fn(),
+      appendEvent: jest.fn(),
+      createApprovalRequest: jest.fn(),
+    };
+    const mockCatalog = {
+      findApprovedConcertEntities: jest.fn().mockResolvedValue([]),
+    };
+    const previewService = new WeeklyContentBriefService(
+      mockCatalog as any,
+      undefined,
+      mockPersistence as any,
+    );
+
+    await previewService.generateBrief({ daysAhead: 7 });
+    await previewService.generateBrief({ daysAhead: 7, persistRun: false });
+
+    expect(mockPersistence.createRun).not.toHaveBeenCalled();
+    expect(mockPersistence.transitionRunStatus).not.toHaveBeenCalled();
+    expect(mockPersistence.appendEvent).not.toHaveBeenCalled();
+    expect(mockPersistence.createApprovalRequest).not.toHaveBeenCalled();
+  });
+
+  it('persists durable agent_runs and agent_approval_requests when persistRun is true', async () => {
+    const mockPersistence = {
+      createRun: jest.fn().mockResolvedValue({ id: 'run-brief-1' }),
+      transitionRunStatus: jest.fn().mockResolvedValue({}),
+      appendEvent: jest.fn().mockResolvedValue({}),
+      createApprovalRequest: jest
+        .fn()
+        .mockResolvedValue({ id: 'approval-brief-1' }),
+    };
+    const mockCatalog = {
+      findApprovedConcertEntities: jest.fn().mockResolvedValue([makeConcert()]),
+    };
+    const durableService = new WeeklyContentBriefService(
+      mockCatalog as any,
+      undefined,
+      mockPersistence as any,
+    );
+
+    const brief = await durableService.generateBrief({
+      daysAhead: 7,
+      campaignTheme: 'Triangle Picks',
+      persistRun: true,
+    });
+
+    expect(brief.totalCandidates).toBe(1);
+    expect(mockPersistence.createRun).toHaveBeenCalledTimes(1);
+    expect(mockPersistence.createApprovalRequest).toHaveBeenCalledTimes(1);
+    expect(mockPersistence.transitionRunStatus).toHaveBeenCalledWith(
+      'run-brief-1',
+      'waiting_for_approval',
+      expect.objectContaining({
+        outputSummary: {
+          totalCandidates: 1,
+          approvalRequestId: 'approval-brief-1',
+        },
+      }),
+    );
+  });
+
+  it('still returns a valid brief when AgentOpsPersistenceService throws on persistRun: true', async () => {
     const failingPersistence = {
       createRun: jest.fn().mockRejectedValue(new Error('DB connection lost')),
     };
@@ -265,7 +330,10 @@ describe('WeeklyContentBriefService', () => {
       failingPersistence as any,
     );
 
-    const brief = await resilientService.generateBrief({ daysAhead: 7 });
+    const brief = await resilientService.generateBrief({
+      daysAhead: 7,
+      persistRun: true,
+    });
     expect(brief.totalCandidates).toBe(0);
     expect(failingPersistence.createRun).toHaveBeenCalledTimes(1);
   });
@@ -280,11 +348,17 @@ describe('NewsletterController GET /newsletter/weekly-brief', () => {
 
   let mockAuthPasses = true;
   let mockAdminEmail = 'ezvibesinc@gmail.com';
+  const mockVerifyIdToken = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
     mockAuthPasses = true;
     mockAdminEmail = 'ezvibesinc@gmail.com';
+    mockVerifyIdToken.mockImplementation(async () => ({
+      uid: 'admin-uid',
+      email: mockAdminEmail,
+      email_verified: true,
+    }));
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [NewsletterController],
@@ -296,10 +370,17 @@ describe('NewsletterController GET /newsletter/weekly-brief', () => {
         { provide: NewsletterFeedbackLoopService, useValue: {} },
         { provide: WeeklyContentBriefService, useValue: mockBriefService },
         { provide: SocialConceptGeneratorService, useValue: {} },
-        { provide: AuthService, useValue: { verifyIdToken: jest.fn() } },
+        {
+          provide: AuthService,
+          useValue: { verifyIdToken: mockVerifyIdToken },
+        },
         {
           provide: ConfigService,
-          useValue: { get: jest.fn().mockReturnValue('ezvibesinc@gmail.com') },
+          useValue: {
+            get: jest.fn((key: string) =>
+              key === 'ADMIN_EMAILS' ? 'ezvibesinc@gmail.com' : undefined,
+            ),
+          },
         },
       ],
     })
@@ -324,25 +405,36 @@ describe('NewsletterController GET /newsletter/weekly-brief', () => {
     await app.close();
   });
 
-  it('protects getWeeklyBrief with FirebaseAuthGuard and AdminEmailGuard', () => {
-    const guards = Reflect.getMetadata(
+  it('protects getWeeklyBrief with FirebaseAuthGuard + AdminEmailGuard and stageWeeklyBrief with SchedulerOrAdminGuard', () => {
+    const getGuards = Reflect.getMetadata(
       GUARDS_METADATA,
       NewsletterController.prototype.getWeeklyBrief,
     );
-    expect(guards).toEqual([FirebaseAuthGuard, AdminEmailGuard]);
+    const postGuards = Reflect.getMetadata(
+      GUARDS_METADATA,
+      NewsletterController.prototype.stageWeeklyBrief,
+    );
+    expect(getGuards).toEqual([FirebaseAuthGuard, AdminEmailGuard]);
+    expect(postGuards).toEqual([SchedulerOrAdminGuard]);
   });
 
-  it('rejects non-admin users with 403', async () => {
+  it('rejects non-admin users with 403 on GET and POST /newsletter/weekly-brief', async () => {
     mockAdminEmail = 'reader@example.com';
 
     await request(app.getHttpServer())
       .get('/newsletter/weekly-brief')
       .expect(403);
 
+    await request(app.getHttpServer())
+      .post('/newsletter/weekly-brief')
+      .set('Authorization', 'Bearer reader-token')
+      .send({})
+      .expect(403);
+
     expect(mockBriefService.generateBrief).not.toHaveBeenCalled();
   });
 
-  it('returns JSON brief by default and passes query params', async () => {
+  it('GET /newsletter/weekly-brief is a pure read-only preview (persistRun: false)', async () => {
     const mockBrief = {
       generatedAt: '2026-11-25T19:00:00.000Z',
       windowStart: '2026-11-25T19:00:00.000Z',
@@ -365,6 +457,39 @@ describe('NewsletterController GET /newsletter/weekly-brief', () => {
       daysAhead: 10,
       limit: 5,
       campaignTheme: 'Holiday Shows',
+      persistRun: false,
+    });
+    expect(res.body).toEqual(mockBrief);
+  });
+
+  it('POST /newsletter/weekly-brief stages a durable run (persistRun: true)', async () => {
+    const mockBrief = {
+      generatedAt: '2026-11-25T19:00:00.000Z',
+      windowStart: '2026-11-25T19:00:00.000Z',
+      windowEnd: '2026-12-05T19:00:00.000Z',
+      daysAhead: 10,
+      limit: 5,
+      campaignTheme: 'Holiday Shows',
+      totalCandidates: 0,
+      candidates: [],
+    };
+    mockBriefService.generateBrief.mockResolvedValue(mockBrief);
+
+    const res = await request(app.getHttpServer())
+      .post('/newsletter/weekly-brief')
+      .set('Authorization', 'Bearer admin-token')
+      .send({
+        daysAhead: 10,
+        limit: 5,
+        campaignTheme: 'Holiday Shows',
+      })
+      .expect(200);
+
+    expect(mockBriefService.generateBrief).toHaveBeenCalledWith({
+      daysAhead: 10,
+      limit: 5,
+      campaignTheme: 'Holiday Shows',
+      persistRun: true,
     });
     expect(res.body).toEqual(mockBrief);
   });

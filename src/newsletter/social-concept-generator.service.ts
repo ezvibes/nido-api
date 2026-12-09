@@ -24,6 +24,7 @@ export interface GenerateSocialConceptsOptions {
   pillars?: SocialConceptPillar[];
   formats?: SocialConceptFormat[];
   editorialFocus?: string;
+  persistRun?: boolean;
 }
 
 export type GenerateWeeklySocialConceptsOptions = GenerateWeeklyBriefOptions &
@@ -51,9 +52,14 @@ export class SocialConceptGeneratorService {
   async generateWeeklyConcepts(
     options: GenerateWeeklySocialConceptsOptions = {},
   ): Promise<WeeklySocialConceptsBatch> {
-    const brief = await this.weeklyContentBriefService.generateBrief(options);
+    const brief = await this.weeklyContentBriefService.generateBrief({
+      ...options,
+      persistRun: false,
+    });
     const batch = this.generateFromBrief(brief, options);
-    await this.recordSocialConceptsRun(batch, options);
+    if (options.persistRun === true) {
+      await this.recordSocialConceptsRun(batch, options);
+    }
     return batch;
   }
 

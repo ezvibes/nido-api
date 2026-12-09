@@ -10,6 +10,7 @@ import * as request from 'supertest';
 import { AuthService } from '../auth/auth.service';
 import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
 import { AdminEmailGuard } from '../auth/guards/admin-email.guard';
+import { SchedulerOrAdminGuard } from '../auth/guards/scheduler-or-admin.guard';
 import { WeeklyContentBrief } from '../contracts/content-brief.contract';
 import { SocialConceptSchema } from '../contracts/social-concept.contract';
 import { BeehiivService } from './beehiiv.service';
@@ -209,7 +210,7 @@ describe('SocialConceptGeneratorService', () => {
     }
   });
 
-  it('generateWeeklyConcepts delegates to WeeklyContentBriefService.generateBrief and generates batch', async () => {
+  it('generateWeeklyConcepts delegates to WeeklyContentBriefService.generateBrief with persistRun: false and generates batch', async () => {
     const brief = makeSampleBrief();
     mockGenerateBrief.mockResolvedValue(brief);
 
@@ -223,6 +224,7 @@ describe('SocialConceptGeneratorService', () => {
       daysAhead: 10,
       limit: 5,
       campaignTheme: 'Winter Indie NC',
+      persistRun: false,
     });
     expect(batch.totalConcepts).toBe(3);
     expect(batch.campaignTheme).toBe('Winter Indie NC');
@@ -298,7 +300,35 @@ describe('SocialConceptGeneratorService', () => {
     expect(clampedLow.totalConcepts).toBe(1);
   });
 
-  it('records durable AgentRun, events, and per-concept AgentApprovalRequest when AgentOpsPersistenceService is injected', async () => {
+  it('is read-only by default (persistRun omitted or false) and writes zero rows to AgentOpsPersistenceService', async () => {
+    const brief = makeSampleBrief();
+    mockGenerateBrief.mockResolvedValue(brief);
+
+    const mockPersistence = {
+      createRun: jest.fn(),
+      transitionRunStatus: jest.fn(),
+      appendEvent: jest.fn(),
+      createApprovalRequest: jest.fn(),
+    };
+
+    const previewService = new SocialConceptGeneratorService(
+      mockBriefService,
+      mockPersistence as any,
+    );
+
+    await previewService.generateWeeklyConcepts({ count: 2 });
+    await previewService.generateWeeklyConcepts({
+      count: 2,
+      persistRun: false,
+    });
+
+    expect(mockPersistence.createRun).not.toHaveBeenCalled();
+    expect(mockPersistence.transitionRunStatus).not.toHaveBeenCalled();
+    expect(mockPersistence.appendEvent).not.toHaveBeenCalled();
+    expect(mockPersistence.createApprovalRequest).not.toHaveBeenCalled();
+  });
+
+  it('records durable AgentRun, events, and per-concept AgentApprovalRequest when persistRun: true is passed', async () => {
     const brief = makeSampleBrief();
     mockGenerateBrief.mockResolvedValue(brief);
 
@@ -320,7 +350,12 @@ describe('SocialConceptGeneratorService', () => {
     const batch = await wiredService.generateWeeklyConcepts({
       count: 2,
       editorialFocus: 'Weekend Picks',
+      persistRun: true,
     });
+
+    expect(mockGenerateBrief).toHaveBeenCalledWith(
+      expect.objectContaining({ persistRun: false }),
+    );
 
     expect(batch.totalConcepts).toBe(2);
     expect(mockPersistence.createRun).toHaveBeenCalledWith(
@@ -392,7 +427,10 @@ describe('SocialConceptGeneratorService', () => {
       failingPersistence as any,
     );
 
-    const batch = await resilientService.generateWeeklyConcepts({ count: 2 });
+    const batch = await resilientService.generateWeeklyConcepts({
+      count: 2,
+      persistRun: true,
+    });
     expect(batch.totalConcepts).toBe(2);
     expect(failingPersistence.createRun).toHaveBeenCalledTimes(1);
   });
@@ -414,7 +452,10 @@ describe('SocialConceptGeneratorService', () => {
       partialFailingPersistence as any,
     );
 
-    const batch = await resilientService.generateWeeklyConcepts({ count: 1 });
+    const batch = await resilientService.generateWeeklyConcepts({
+      count: 1,
+      persistRun: true,
+    });
     expect(batch.totalConcepts).toBe(1);
     expect(partialFailingPersistence.transitionRunStatus).toHaveBeenCalledWith(
       'run-fail-1',
@@ -445,11 +486,17 @@ describe('NewsletterController social concepts endpoints', () => {
 
   let mockAuthPasses = true;
   let mockAdminEmail = 'ezvibesinc@gmail.com';
+  const mockVerifyIdToken = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
     mockAuthPasses = true;
     mockAdminEmail = 'ezvibesinc@gmail.com';
+    mockVerifyIdToken.mockImplementation(async () => ({
+      uid: 'admin-uid',
+      email: mockAdminEmail,
+      email_verified: true,
+    }));
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [NewsletterController],
@@ -464,10 +511,17 @@ describe('NewsletterController social concepts endpoints', () => {
           provide: SocialConceptGeneratorService,
           useValue: mockSocialConceptService,
         },
-        { provide: AuthService, useValue: { verifyIdToken: jest.fn() } },
+        {
+          provide: AuthService,
+          useValue: { verifyIdToken: mockVerifyIdToken },
+        },
         {
           provide: ConfigService,
-          useValue: { get: jest.fn().mockReturnValue('ezvibesinc@gmail.com') },
+          useValue: {
+            get: jest.fn((key: string) =>
+              key === 'ADMIN_EMAILS' ? 'ezvibesinc@gmail.com' : undefined,
+            ),
+          },
         },
       ],
     })
@@ -492,17 +546,22 @@ describe('NewsletterController social concepts endpoints', () => {
     await app.close();
   });
 
-  it('protects social concept endpoints with FirebaseAuthGuard and AdminEmailGuard', () => {
+  it('protects social concept endpoints with appropriate guards', () => {
     const getGuards = Reflect.getMetadata(
       GUARDS_METADATA,
       NewsletterController.prototype.getSocialConcepts,
     );
-    const postGuards = Reflect.getMetadata(
+    const stagePostGuards = Reflect.getMetadata(
+      GUARDS_METADATA,
+      NewsletterController.prototype.stageSocialConcepts,
+    );
+    const fromBriefPostGuards = Reflect.getMetadata(
       GUARDS_METADATA,
       NewsletterController.prototype.generateSocialConceptsFromBrief,
     );
     expect(getGuards).toEqual([FirebaseAuthGuard, AdminEmailGuard]);
-    expect(postGuards).toEqual([FirebaseAuthGuard, AdminEmailGuard]);
+    expect(stagePostGuards).toEqual([SchedulerOrAdminGuard]);
+    expect(fromBriefPostGuards).toEqual([FirebaseAuthGuard, AdminEmailGuard]);
   });
 
   it('rejects non-admin users with 403 on GET and POST', async () => {
@@ -510,6 +569,12 @@ describe('NewsletterController social concepts endpoints', () => {
 
     await request(app.getHttpServer())
       .get('/newsletter/social-concepts')
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .post('/newsletter/social-concepts')
+      .set('Authorization', 'Bearer reader-token')
+      .send({})
       .expect(403);
 
     await request(app.getHttpServer())
@@ -523,7 +588,7 @@ describe('NewsletterController social concepts endpoints', () => {
     expect(mockSocialConceptService.generateFromBrief).not.toHaveBeenCalled();
   });
 
-  it('GET /newsletter/social-concepts returns JSON batch and passes query params', async () => {
+  it('GET /newsletter/social-concepts returns read-only JSON batch (persistRun: false) and passes query params', async () => {
     const realService = new SocialConceptGeneratorService(
       mockBriefService as unknown as WeeklyContentBriefService,
     );
@@ -546,11 +611,53 @@ describe('NewsletterController social concepts endpoints', () => {
       pillars: undefined,
       formats: undefined,
       editorialFocus: undefined,
+      persistRun: false,
     });
     expect(res.body.totalConcepts).toBe(3);
   });
 
-  it('GET /newsletter/social-concepts passes flexible count, pillars, formats, and editorialFocus', async () => {
+  it('POST /newsletter/social-concepts stages a durable run (persistRun: true)', async () => {
+    const realService = new SocialConceptGeneratorService(
+      mockBriefService as unknown as WeeklyContentBriefService,
+    );
+    const batch = realService.generateFromBrief(makeSampleBrief(), {
+      count: 2,
+      pillars: ['upcoming_show_guide'],
+      formats: ['carousel'],
+      editorialFocus: 'Triangle Picks',
+    });
+    mockSocialConceptService.generateWeeklyConcepts.mockResolvedValue(batch);
+
+    const res = await request(app.getHttpServer())
+      .post('/newsletter/social-concepts')
+      .set('Authorization', 'Bearer admin-token')
+      .send({
+        daysAhead: 7,
+        limit: 8,
+        campaignTheme: 'Winter Indie NC',
+        count: 2,
+        pillars: ['upcoming_show_guide'],
+        formats: ['carousel'],
+        editorialFocus: 'Triangle Picks',
+      })
+      .expect(200);
+
+    expect(
+      mockSocialConceptService.generateWeeklyConcepts,
+    ).toHaveBeenCalledWith({
+      daysAhead: 7,
+      limit: 8,
+      campaignTheme: 'Winter Indie NC',
+      count: 2,
+      pillars: ['upcoming_show_guide'],
+      formats: ['carousel'],
+      editorialFocus: 'Triangle Picks',
+      persistRun: true,
+    });
+    expect(res.body.totalConcepts).toBe(2);
+  });
+
+  it('GET /newsletter/social-concepts passes flexible count, pillars, formats, and editorialFocus with persistRun: false', async () => {
     const realService = new SocialConceptGeneratorService(
       mockBriefService as unknown as WeeklyContentBriefService,
     );
@@ -578,6 +685,7 @@ describe('NewsletterController social concepts endpoints', () => {
       pillars: ['upcoming_show_guide'],
       formats: ['reel'],
       editorialFocus: 'Local Venues',
+      persistRun: false,
     });
     expect(res.body.totalConcepts).toBe(2);
   });

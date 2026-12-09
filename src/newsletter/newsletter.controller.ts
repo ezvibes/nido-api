@@ -63,6 +63,28 @@ const SocialConceptFromBriefRequestSchema = z.object({
   editorialFocus: z.string().optional(),
 });
 
+const StageWeeklyBriefRequestSchema = z
+  .object({
+    daysAhead: z.number().int().optional(),
+    limit: z.number().int().optional(),
+    campaignTheme: z.string().optional(),
+    format: z.enum(['json', 'markdown']).optional(),
+  })
+  .strict();
+
+const StageSocialConceptsRequestSchema = z
+  .object({
+    daysAhead: z.number().int().optional(),
+    limit: z.number().int().optional(),
+    campaignTheme: z.string().optional(),
+    count: z.number().int().optional(),
+    pillars: z.array(SocialConceptPillarSchema).optional(),
+    formats: z.array(SocialConceptFormatSchema).optional(),
+    editorialFocus: z.string().optional(),
+    format: z.enum(['json', 'markdown']).optional(),
+  })
+  .strict();
+
 const SUBSCRIBE_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const SUBSCRIBE_RATE_LIMIT_MAX_ATTEMPTS = 5;
 
@@ -125,6 +147,69 @@ export class NewsletterController {
       daysAhead,
       limit,
       campaignTheme,
+      persistRun: false,
+    });
+
+    if (normalizedFormat === 'markdown') {
+      res?.type('text/markdown; charset=utf-8');
+      return this.weeklyContentBriefService.formatAsMarkdown(brief);
+    }
+
+    return brief;
+  }
+
+  @Post('weekly-brief')
+  @UseGuards(SchedulerOrAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Generate and durably stage a weekly content brief run & approval request (Admin & Scheduler)',
+  })
+  @ApiQuery({ name: 'daysAhead', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'campaignTheme', required: false, type: String })
+  @ApiQuery({
+    name: 'format',
+    required: false,
+    enum: ['json', 'markdown'],
+  })
+  @ApiOkResponse({
+    description:
+      'Weekly content brief generated and staged in agent_runs + agent_approval_requests.',
+  })
+  async stageWeeklyBrief(
+    @Body() body?: unknown,
+    @Query('daysAhead') daysAheadRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('campaignTheme') campaignThemeQuery?: string,
+    @Query('format') formatQuery?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<WeeklyContentBrief | string> {
+    const parsedBody = this.parseOptionalObjectBody(
+      body,
+      StageWeeklyBriefRequestSchema,
+      'weekly-brief',
+    );
+    const daysAhead =
+      parsedBody.daysAhead ?? this.parseOptionalInt(daysAheadRaw, 'daysAhead');
+    const limit = parsedBody.limit ?? this.parseOptionalInt(limitRaw, 'limit');
+    const campaignTheme = parsedBody.campaignTheme ?? campaignThemeQuery;
+    const normalizedFormat = (parsedBody.format ?? formatQuery ?? 'json')
+      .trim()
+      .toLowerCase();
+
+    if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
+      throw new BadRequestException(
+        'format must be either "json" or "markdown".',
+      );
+    }
+
+    const brief = await this.weeklyContentBriefService.generateBrief({
+      daysAhead,
+      limit,
+      campaignTheme,
+      persistRun: true,
     });
 
     if (normalizedFormat === 'markdown') {
@@ -209,6 +294,98 @@ export class NewsletterController {
         pillars,
         formats,
         editorialFocus,
+        persistRun: false,
+      });
+
+    if (normalizedFormat === 'markdown') {
+      res?.type('text/markdown; charset=utf-8');
+      return this.socialConceptGeneratorService.formatAsMarkdown(batch);
+    }
+
+    return batch;
+  }
+
+  @Post('social-concepts')
+  @UseGuards(SchedulerOrAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Generate and durably stage 1-7 weekly social concepts in agent_runs & agent_approval_requests (Admin & Scheduler)',
+  })
+  @ApiQuery({ name: 'daysAhead', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'campaignTheme', required: false, type: String })
+  @ApiQuery({ name: 'count', required: false, type: Number })
+  @ApiQuery({ name: 'pillars', required: false, type: String })
+  @ApiQuery({ name: 'formats', required: false, type: String })
+  @ApiQuery({ name: 'editorialFocus', required: false, type: String })
+  @ApiQuery({
+    name: 'format',
+    required: false,
+    enum: ['json', 'markdown'],
+  })
+  @ApiOkResponse({
+    description:
+      'Weekly social concepts batch generated and staged in agent_runs + agent_approval_requests.',
+  })
+  async stageSocialConcepts(
+    @Body() body?: unknown,
+    @Query('daysAhead') daysAheadRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('campaignTheme') campaignThemeQuery?: string,
+    @Query('count') countRaw?: string,
+    @Query('pillars') pillarsRaw?: string,
+    @Query('formats') formatsRaw?: string,
+    @Query('editorialFocus') editorialFocusQuery?: string,
+    @Query('format') formatQuery?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<WeeklySocialConceptsBatch | string> {
+    const parsedBody = this.parseOptionalObjectBody(
+      body,
+      StageSocialConceptsRequestSchema,
+      'social-concepts',
+    );
+    const daysAhead =
+      parsedBody.daysAhead ?? this.parseOptionalInt(daysAheadRaw, 'daysAhead');
+    const limit = parsedBody.limit ?? this.parseOptionalInt(limitRaw, 'limit');
+    const count = parsedBody.count ?? this.parseOptionalInt(countRaw, 'count');
+    const pillars =
+      parsedBody.pillars ??
+      this.parseOptionalEnumList<SocialConceptPillar>(
+        pillarsRaw,
+        SocialConceptPillarSchema,
+        'pillars',
+      );
+    const formats =
+      parsedBody.formats ??
+      this.parseOptionalEnumList<SocialConceptFormat>(
+        formatsRaw,
+        SocialConceptFormatSchema,
+        'formats',
+      );
+    const campaignTheme = parsedBody.campaignTheme ?? campaignThemeQuery;
+    const editorialFocus = parsedBody.editorialFocus ?? editorialFocusQuery;
+    const normalizedFormat = (parsedBody.format ?? formatQuery ?? 'json')
+      .trim()
+      .toLowerCase();
+
+    if (normalizedFormat !== 'json' && normalizedFormat !== 'markdown') {
+      throw new BadRequestException(
+        'format must be either "json" or "markdown".',
+      );
+    }
+
+    const batch =
+      await this.socialConceptGeneratorService.generateWeeklyConcepts({
+        daysAhead,
+        limit,
+        campaignTheme,
+        count,
+        pillars,
+        formats,
+        editorialFocus,
+        persistRun: true,
       });
 
     if (normalizedFormat === 'markdown') {
@@ -492,6 +669,28 @@ export class NewsletterController {
 
   resetSubscribeRateLimits(): void {
     this.subscribeRateLimiter.reset();
+  }
+
+  private parseOptionalObjectBody<T extends Record<string, unknown>>(
+    body: unknown,
+    schema: z.ZodType<T>,
+    endpointName: string,
+  ): Partial<T> {
+    if (body === undefined || body === null || body === '') {
+      return {};
+    }
+    if (typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException(
+        `Invalid ${endpointName} request body: expected a JSON object.`,
+      );
+    }
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        `Invalid ${endpointName} request body: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+      );
+    }
+    return parsed.data;
   }
 
   private parseOptionalInt(

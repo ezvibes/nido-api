@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { GoogleOidcGuard } from './google-oidc.guard';
+import type { AuthenticatedRequest } from '../interfaces/caller-principal.interface';
 
 const mockVerifyIdToken = jest.fn();
 
@@ -50,16 +51,20 @@ describe('GoogleOidcGuard', () => {
     jest.clearAllMocks();
   });
 
-  const createMockContext = (authHeader?: string): ExecutionContext => {
-    return {
+  const createMockContext = (
+    authHeader?: string,
+  ): { context: ExecutionContext; request: Partial<AuthenticatedRequest> } => {
+    const request: Partial<AuthenticatedRequest> = {
+      headers: {
+        authorization: authHeader,
+      },
+    };
+    const context = {
       switchToHttp: () => ({
-        getRequest: () => ({
-          headers: {
-            authorization: authHeader,
-          },
-        }),
+        getRequest: () => request,
       }),
-    } as any;
+    } as unknown as ExecutionContext;
+    return { context, request };
   };
 
   it('should be defined', () => {
@@ -67,14 +72,14 @@ describe('GoogleOidcGuard', () => {
   });
 
   it('should throw UnauthorizedException if no auth header', async () => {
-    const context = createMockContext();
+    const { context } = createMockContext();
     await expect(guard.canActivate(context)).rejects.toThrow(
       UnauthorizedException,
     );
   });
 
   it('should throw UnauthorizedException if auth header is not Bearer', async () => {
-    const context = createMockContext('Basic dGVzdDp0ZXN0');
+    const { context } = createMockContext('Basic dGVzdDp0ZXN0');
     await expect(guard.canActivate(context)).rejects.toThrow(
       UnauthorizedException,
     );
@@ -82,26 +87,53 @@ describe('GoogleOidcGuard', () => {
 
   it('should throw ForbiddenException if missing config', async () => {
     (mockConfigService.get as jest.Mock).mockReturnValue(undefined);
-    const context = createMockContext('Bearer test-token');
+    const { context } = createMockContext('Bearer test-token');
     await expect(guard.canActivate(context)).rejects.toThrow(
       ForbiddenException,
     );
   });
 
-  it('should return true for valid token and email', async () => {
+  it('should return true and attach callerPrincipal for valid token and email', async () => {
     mockVerifyIdToken.mockResolvedValue({
       getPayload: () => ({
-        email: 'test-sa@test-project.iam.gserviceaccount.com',
+        email: 'Test-SA@test-project.iam.gserviceaccount.com',
         email_verified: true,
       }),
     });
 
-    const context = createMockContext('Bearer valid-token');
+    const { context, request } = createMockContext('Bearer valid-token');
     const result = await guard.canActivate(context);
     expect(result).toBe(true);
     expect(mockVerifyIdToken).toHaveBeenCalledWith({
       idToken: 'valid-token',
       audience: 'https://test-worker-url',
+    });
+    expect(request.callerPrincipal).toEqual({
+      type: 'oidc_sa',
+      identifier: 'test-sa@test-project.iam.gserviceaccount.com',
+    });
+  });
+
+  it('supports comma-separated allowed service accounts in CLOUD_TASKS_INVOKER_SA', async () => {
+    (mockConfigService.get as jest.Mock).mockImplementation((key: string) => {
+      if (key === 'INGESTION_WORKER_AUDIENCE') return 'https://test-worker-url';
+      if (key === 'CLOUD_TASKS_INVOKER_SA') {
+        return 'test-sa@test-project.iam.gserviceaccount.com, second-sa@test-project.iam.gserviceaccount.com';
+      }
+      return undefined;
+    });
+    mockVerifyIdToken.mockResolvedValue({
+      getPayload: () => ({
+        email: 'second-sa@test-project.iam.gserviceaccount.com',
+        email_verified: true,
+      }),
+    });
+
+    const { context, request } = createMockContext('Bearer second-sa-token');
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(request.callerPrincipal).toEqual({
+      type: 'oidc_sa',
+      identifier: 'second-sa@test-project.iam.gserviceaccount.com',
     });
   });
 
@@ -113,7 +145,7 @@ describe('GoogleOidcGuard', () => {
       }),
     });
 
-    const context = createMockContext('Bearer attacker-token');
+    const { context } = createMockContext('Bearer attacker-token');
     await expect(guard.canActivate(context)).rejects.toThrow(
       ForbiddenException,
     );
@@ -124,7 +156,7 @@ describe('GoogleOidcGuard', () => {
       new Error('Wrong recipient, payload audience != requiredAudience'),
     );
 
-    const context = createMockContext('Bearer wrong-audience-token');
+    const { context } = createMockContext('Bearer wrong-audience-token');
     await expect(guard.canActivate(context)).rejects.toThrow(
       UnauthorizedException,
     );
@@ -138,7 +170,7 @@ describe('GoogleOidcGuard', () => {
       }),
     });
 
-    const context = createMockContext('Bearer unverified-email-token');
+    const { context } = createMockContext('Bearer unverified-email-token');
     await expect(guard.canActivate(context)).rejects.toThrow(
       ForbiddenException,
     );
@@ -147,7 +179,7 @@ describe('GoogleOidcGuard', () => {
   it('should throw UnauthorizedException if verifyIdToken fails', async () => {
     mockVerifyIdToken.mockRejectedValue(new Error('Invalid signature'));
 
-    const context = createMockContext('Bearer invalid-token');
+    const { context } = createMockContext('Bearer invalid-token');
     await expect(guard.canActivate(context)).rejects.toThrow(
       UnauthorizedException,
     );
