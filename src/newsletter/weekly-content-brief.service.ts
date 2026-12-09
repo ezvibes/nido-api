@@ -22,6 +22,7 @@ export interface GenerateWeeklyBriefOptions {
   daysAhead?: number;
   limit?: number;
   campaignTheme?: string;
+  persistRun?: boolean;
 }
 
 const DEFAULT_DAYS_AHEAD = 7;
@@ -102,7 +103,9 @@ export class WeeklyContentBriefService {
       candidates,
     });
 
-    await this.recordBriefRun(brief);
+    if (options.persistRun === true) {
+      await this.recordBriefRun(brief);
+    }
     return brief;
   }
 

@@ -21,6 +21,7 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { UserService } from '../apis/users/user.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
+import { AdminEmailGuard } from '../auth/guards/admin-email.guard';
 import { ConcertSyncService } from './concert-sync.service';
 import { CreateConcertSyncJobDto } from './dto/create-concert-sync-job.dto';
 import {
@@ -34,7 +35,7 @@ import {
 } from './dto/concert-sync-job-response.dto';
 
 @Controller('concert-sync')
-@UseGuards(FirebaseAuthGuard)
+@UseGuards(FirebaseAuthGuard, AdminEmailGuard)
 @ApiTags('Doctor S Calendar Sync')
 @ApiBearerAuth()
 export class ConcertSyncController {

@@ -4,6 +4,8 @@ import { FirebaseAuthGuard } from './firebase-auth/firebase-auth.guard';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { AdminEmailGuard } from './guards/admin-email.guard';
+import { GoogleOidcGuard } from './guards/google-oidc.guard';
+import { SchedulerOrAdminGuard } from './guards/scheduler-or-admin.guard';
 import { OptionalFirebaseAuthGuard } from './firebase-auth/optional-firebase-auth.guard';
 
 @Module({
@@ -13,12 +15,16 @@ import { OptionalFirebaseAuthGuard } from './firebase-auth/optional-firebase-aut
     FirebaseAuthGuard,
     OptionalFirebaseAuthGuard,
     AdminEmailGuard,
+    GoogleOidcGuard,
+    SchedulerOrAdminGuard,
     AuthService,
   ],
   exports: [
     FirebaseAuthGuard,
     OptionalFirebaseAuthGuard,
     AdminEmailGuard,
+    GoogleOidcGuard,
+    SchedulerOrAdminGuard,
     AuthService,
   ],
 })

@@ -1,14 +1,17 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   Logger,
   UnauthorizedException,
-  ForbiddenException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OAuth2Client } from 'google-auth-library';
-import { Request } from 'express';
+import { OAuth2Client, type TokenPayload } from 'google-auth-library';
+import {
+  type AuthenticatedRequest,
+  parseCommaSeparatedEmails,
+} from '../interfaces/caller-principal.interface';
 
 @Injectable()
 export class GoogleOidcGuard implements CanActivate {
@@ -20,30 +23,41 @@ export class GoogleOidcGuard implements CanActivate {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<Request>();
-    const authHeader = request.headers.authorization;
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    const authHeader =
+      typeof request.headers.authorization === 'string'
+        ? request.headers.authorization.trim()
+        : undefined;
+    const bearerMatch = authHeader?.match(/^Bearer\s+(\S+)$/i);
 
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (!bearerMatch) {
       this.logger.warn('Missing or invalid Authorization header');
-      throw new UnauthorizedException('Missing or invalid Authorization header');
+      throw new UnauthorizedException(
+        'Missing or invalid Authorization header',
+      );
     }
 
-    const token = authHeader.split(' ')[1];
-    if (!token) {
-      throw new UnauthorizedException('Token missing');
-    }
+    const token = bearerMatch[1].trim();
 
     const expectedAudience =
-      this.configService.get<string>('INGESTION_WORKER_AUDIENCE') ||
-      this.configService.get<string>('INGESTION_WORKER_URL')?.replace(/\/internal\/.*$/, '');
-    const expectedServiceAccount = this.configService.get<string>('CLOUD_TASKS_INVOKER_SA');
+      this.configService.get<string>('INGESTION_WORKER_AUDIENCE')?.trim() ||
+      this.configService
+        .get<string>('INGESTION_WORKER_URL')
+        ?.trim()
+        .replace(/\/internal\/.*$/, '');
+    const allowedServiceAccounts = parseCommaSeparatedEmails(
+      this.configService.get<string>('CLOUD_TASKS_INVOKER_SA'),
+      this.configService.get<string>('SCHEDULER_INVOKER_SA'),
+    );
 
-    if (!expectedAudience || !expectedServiceAccount) {
-      this.logger.error('OIDC Guard misconfigured: Missing INGESTION_WORKER_AUDIENCE/INGESTION_WORKER_URL or CLOUD_TASKS_INVOKER_SA');
+    if (!expectedAudience || allowedServiceAccounts.size === 0) {
+      this.logger.error(
+        'OIDC Guard misconfigured: Missing INGESTION_WORKER_AUDIENCE/INGESTION_WORKER_URL or CLOUD_TASKS_INVOKER_SA',
+      );
       throw new ForbiddenException('Guard misconfigured');
     }
 
-    let payload;
+    let payload: TokenPayload | undefined;
     try {
       const ticket = await this.oauth2Client.verifyIdToken({
         idToken: token,
@@ -61,15 +75,25 @@ export class GoogleOidcGuard implements CanActivate {
       throw new UnauthorizedException('Invalid token payload');
     }
 
-    if (payload.email !== expectedServiceAccount) {
-      this.logger.warn(`Unauthorized service account. Expected: ${expectedServiceAccount}, Got: ${payload.email}`);
+    const normalizedEmail = payload.email?.trim().toLowerCase();
+    if (!normalizedEmail || !allowedServiceAccounts.has(normalizedEmail)) {
+      this.logger.warn(
+        `Unauthorized service account. Got: ${payload.email ?? 'missing'}`,
+      );
       throw new ForbiddenException('Unauthorized service account');
     }
 
-    if (!payload.email_verified) {
-       this.logger.warn(`Email not verified for service account: ${payload.email}`);
-       throw new ForbiddenException('Email not verified');
+    if (payload.email_verified !== true) {
+      this.logger.warn(
+        `Email not verified for service account: ${payload.email}`,
+      );
+      throw new ForbiddenException('Email not verified');
     }
+
+    request.callerPrincipal = {
+      type: 'oidc_sa',
+      identifier: normalizedEmail,
+    };
 
     return true;
   }
