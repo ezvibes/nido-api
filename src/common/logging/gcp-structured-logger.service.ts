@@ -76,6 +76,19 @@ export function safeStringify(value: unknown, rootAlias?: unknown): string {
   }
 }
 
+const ELEVATED_GCP_SEVERITIES: ReadonlySet<GcpLogSeverity> = new Set([
+  'ALERT',
+  'CRITICAL',
+  'EMERGENCY',
+]);
+
+const STDERR_GCP_SEVERITIES: ReadonlySet<GcpLogSeverity> = new Set([
+  'ERROR',
+  'CRITICAL',
+  'ALERT',
+  'EMERGENCY',
+]);
+
 @Injectable()
 export class GcpStructuredLogger extends ConsoleLogger {
   private readonly isProduction: boolean;
@@ -211,6 +224,7 @@ export class GcpStructuredLogger extends ConsoleLogger {
 
     let formattedMessage = '';
     let additionalProps: Record<string, unknown> = {};
+    let effectiveSeverity: GcpLogSeverity = severity;
 
     if (typeof message === 'string') {
       formattedMessage = message;
@@ -221,8 +235,15 @@ export class GcpStructuredLogger extends ConsoleLogger {
       const {
         msg,
         message: objMsg,
+        severity: objSeverity,
         ...rest
       } = message as Record<string, unknown>;
+      if (
+        typeof objSeverity === 'string' &&
+        ELEVATED_GCP_SEVERITIES.has(objSeverity as GcpLogSeverity)
+      ) {
+        effectiveSeverity = objSeverity as GcpLogSeverity;
+      }
       formattedMessage =
         typeof msg === 'string'
           ? msg
@@ -236,7 +257,7 @@ export class GcpStructuredLogger extends ConsoleLogger {
 
     const entry: GcpLogEntry = {
       ...additionalProps,
-      severity,
+      severity: effectiveSeverity,
       message: formattedMessage,
       context,
       timestamp,
@@ -249,7 +270,7 @@ export class GcpStructuredLogger extends ConsoleLogger {
     // Attach error stack trace if available (required for GCP Error Reporting automatic grouping)
     if (stack) {
       entry.stack_trace = stack;
-      if (severity === 'ERROR' || severity === 'CRITICAL') {
+      if (STDERR_GCP_SEVERITIES.has(effectiveSeverity)) {
         entry['@type'] =
           'type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent';
       }
@@ -272,7 +293,7 @@ export class GcpStructuredLogger extends ConsoleLogger {
     const rootAlias =
       typeof message === 'object' && message !== null ? message : undefined;
     const jsonLine = safeStringify(entry, rootAlias) + '\n';
-    if (severity === 'ERROR' || severity === 'CRITICAL') {
+    if (STDERR_GCP_SEVERITIES.has(effectiveSeverity)) {
       process.stderr.write(jsonLine);
     } else {
       process.stdout.write(jsonLine);

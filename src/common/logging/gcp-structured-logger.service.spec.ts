@@ -255,5 +255,42 @@ describe('GcpStructuredLogger', () => {
       const json = getLastWrittenJson(stdoutSpy);
       expect(json.durationNs).toBe('9007199254740993');
     });
+
+    it('should preserve elevated ALERT/CRITICAL/EMERGENCY severity and top-level workflow escalation fields on stderr', () => {
+      const logger = new GcpStructuredLogger('WorkflowRunnerService');
+      logger.error({
+        severity: 'ALERT',
+        workflow_escalation: true,
+        workflowId: 'munchen.venue-scout',
+        runId: '11111111-1111-4111-8111-000000000001',
+        failedStepKey: 'validate_output',
+        errorCategory: 'schema_validation',
+        message: 'Step output validation failed',
+      });
+
+      expect(stderrSpy).toHaveBeenCalledTimes(1);
+      expect(stdoutSpy).not.toHaveBeenCalled();
+
+      const json = getLastWrittenJson(stderrSpy);
+      expect(json.severity).toBe('ALERT');
+      expect(json.workflow_escalation).toBe(true);
+      expect(json.workflowId).toBe('munchen.venue-scout');
+      expect(json.runId).toBe('11111111-1111-4111-8111-000000000001');
+      expect(json.failedStepKey).toBe('validate_output');
+      expect(json.errorCategory).toBe('schema_validation');
+      expect(json.message).toBe('Step output validation failed');
+    });
+
+    it('should ignore non-elevated severity overrides on error logs', () => {
+      const logger = new GcpStructuredLogger('WorkflowRunnerService');
+      logger.error({
+        severity: 'INFO',
+        message: 'Should stay ERROR',
+      });
+
+      const json = getLastWrittenJson(stderrSpy);
+      expect(json.severity).toBe('ERROR');
+      expect(json.message).toBe('Should stay ERROR');
+    });
   });
 });

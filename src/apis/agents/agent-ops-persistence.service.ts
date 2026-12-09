@@ -18,6 +18,12 @@ import {
   AgentUsageTotals,
   AgentUsageTotalsSchema,
   isTerminalAgentRunStatus,
+  StepCheckpoint,
+  StepCheckpointSchema,
+  StepExecutorType,
+  StepExecutorTypeSchema,
+  WorkflowTriggerType,
+  WorkflowTriggerTypeSchema,
 } from '../../contracts';
 import { AgentApprovalRequest } from './entities/agent-approval-request.entity';
 import { AgentRunEvent } from './entities/agent-run-event.entity';
@@ -70,12 +76,41 @@ const RESOLVED_APPROVAL_STATUSES: ReadonlySet<AgentApprovalStatus> = new Set([
 export interface CreateAgentRunInput {
   agentKey: string;
   workflowId?: string | null;
+  workflowVersion?: string;
   missionKey?: string | null;
   externalEvidenceRef?: string | null;
   parentRunId?: string | null;
   initiatedByUserId?: number | null;
+  initiatedByPrincipal?: string | null;
+  idempotencyKey?: string | null;
+  triggerType?: WorkflowTriggerType;
+  windowKey?: string | null;
+  executorType?: StepExecutorType;
+  aiInvoked?: boolean;
+  currentStepKey?: string | null;
+  stepCheckpoints?: Record<string, StepCheckpoint>;
+  attemptCount?: number;
+  maxAttempts?: number;
+  deadlineAt?: Date | null;
+  leaseOwner?: string | null;
+  leaseExpiresAt?: Date | null;
   inputSummary?: Record<string, unknown>;
   usageTotals?: AgentUsageTotals | null;
+}
+
+export interface UpdateAgentRunInput {
+  outputSummary?: Record<string, unknown> | null;
+  terminalErrorCategory?: string | null;
+  usageTotals?: AgentUsageTotals | null;
+  externalEvidenceRef?: string | null;
+  aiInvoked?: boolean;
+  currentStepKey?: string | null;
+  stepCheckpoints?: Record<string, StepCheckpoint>;
+  attemptCount?: number;
+  maxAttempts?: number;
+  deadlineAt?: Date | null;
+  leaseOwner?: string | null;
+  leaseExpiresAt?: Date | null;
 }
 
 export interface TransitionAgentRunOptions {
@@ -190,6 +225,30 @@ export function sanitizeAgentMetadata(
   >;
 }
 
+function sanitizeStepCheckpoints(
+  checkpoints?: Record<string, StepCheckpoint> | null,
+): Record<string, StepCheckpoint> {
+  if (!checkpoints || typeof checkpoints !== 'object') {
+    return {};
+  }
+  const result: Record<string, StepCheckpoint> = {};
+  for (const [stepKey, rawCheckpoint] of Object.entries(checkpoints)) {
+    const parsed = StepCheckpointSchema.parse(rawCheckpoint);
+    result[stepKey] = {
+      ...parsed,
+      ...(parsed.output !== undefined
+        ? {
+            output:
+              parsed.output && typeof parsed.output === 'object'
+                ? sanitizeValue(parsed.output, new WeakSet<object>())
+                : parsed.output,
+          }
+        : {}),
+    };
+  }
+  return result;
+}
+
 /**
  * Persistence service for agent runs, ordered run events, and human-in-the-loop
  * approval requests.
@@ -227,13 +286,39 @@ export class AgentOpsPersistenceService {
         ? AgentUsageTotalsSchema.parse(input.usageTotals)
         : null;
 
+    const triggerType: WorkflowTriggerType =
+      input.triggerType !== undefined
+        ? WorkflowTriggerTypeSchema.parse(input.triggerType)
+        : 'manual';
+
+    const executorType: StepExecutorType =
+      input.executorType !== undefined
+        ? StepExecutorTypeSchema.parse(input.executorType)
+        : 'deterministic';
+
+    const workflowVersion = input.workflowVersion?.trim() || 'v1';
+
     const run = this.runRepo.create({
       agentKey,
       workflowId: input.workflowId ?? null,
+      workflowVersion,
       missionKey: input.missionKey ?? null,
       externalEvidenceRef: input.externalEvidenceRef ?? null,
       parentRunId: input.parentRunId ?? null,
       initiatedByUserId: input.initiatedByUserId ?? null,
+      initiatedByPrincipal: input.initiatedByPrincipal ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      triggerType,
+      windowKey: input.windowKey ?? null,
+      executorType,
+      aiInvoked: input.aiInvoked ?? false,
+      currentStepKey: input.currentStepKey ?? null,
+      stepCheckpoints: sanitizeStepCheckpoints(input.stepCheckpoints),
+      attemptCount: input.attemptCount ?? 0,
+      maxAttempts: input.maxAttempts ?? 3,
+      deadlineAt: input.deadlineAt ?? null,
+      leaseOwner: input.leaseOwner ?? null,
+      leaseExpiresAt: input.leaseExpiresAt ?? null,
       status: 'queued',
       inputSummary: sanitizeAgentMetadata(input.inputSummary),
       outputSummary: null,
@@ -242,6 +327,72 @@ export class AgentOpsPersistenceService {
       startedAt: null,
       completedAt: null,
     });
+
+    return this.runRepo.save(run);
+  }
+
+  async updateRun(
+    runId: string,
+    patch: UpdateAgentRunInput,
+  ): Promise<AgentRun> {
+    const run = await this.runRepo.findOne({ where: { id: runId } });
+    if (!run) {
+      throw new NotFoundException(`AgentRun ${runId} not found`);
+    }
+
+    if (patch.outputSummary !== undefined) {
+      run.outputSummary =
+        patch.outputSummary === null
+          ? null
+          : sanitizeAgentMetadata(patch.outputSummary);
+    }
+
+    if (patch.terminalErrorCategory !== undefined) {
+      run.terminalErrorCategory = patch.terminalErrorCategory;
+    }
+
+    if (patch.usageTotals !== undefined) {
+      run.usageTotals =
+        patch.usageTotals === null
+          ? null
+          : AgentUsageTotalsSchema.parse(patch.usageTotals);
+    }
+
+    if (patch.externalEvidenceRef !== undefined) {
+      run.externalEvidenceRef = patch.externalEvidenceRef;
+    }
+
+    if (patch.aiInvoked !== undefined) {
+      run.aiInvoked = patch.aiInvoked;
+    }
+
+    if (patch.currentStepKey !== undefined) {
+      run.currentStepKey = patch.currentStepKey;
+    }
+
+    if (patch.stepCheckpoints !== undefined) {
+      run.stepCheckpoints = sanitizeStepCheckpoints(patch.stepCheckpoints);
+    }
+
+    if (patch.attemptCount !== undefined) {
+      run.attemptCount = patch.attemptCount;
+    }
+
+    if (patch.maxAttempts !== undefined) {
+      run.maxAttempts = patch.maxAttempts;
+    }
+
+    if (patch.deadlineAt !== undefined) {
+      run.deadlineAt = patch.deadlineAt;
+    }
+
+    if (patch.leaseOwner !== undefined) {
+      run.leaseOwner = patch.leaseOwner;
+    }
+
+    if (patch.leaseExpiresAt !== undefined) {
+      run.leaseExpiresAt = patch.leaseExpiresAt;
+    }
 
     return this.runRepo.save(run);
   }
@@ -335,10 +486,16 @@ export class AgentOpsPersistenceService {
           ? overrides.externalEvidenceRef
           : null,
       parentRunId: parentRun.id,
+      idempotencyKey: null,
+      workflowVersion: parentRun.workflowVersion ?? 'v1',
+      triggerType: parentRun.triggerType ?? 'manual',
+      windowKey: parentRun.windowKey ?? null,
+      executorType: parentRun.executorType ?? 'deterministic',
       initiatedByUserId:
         overrides.initiatedByUserId !== undefined
           ? overrides.initiatedByUserId
           : parentRun.initiatedByUserId,
+      initiatedByPrincipal: parentRun.initiatedByPrincipal ?? null,
       inputSummary:
         overrides.inputSummary !== undefined
           ? overrides.inputSummary

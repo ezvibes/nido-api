@@ -6,6 +6,10 @@ import type {
   ExtractedVenue as Venue,
 } from '../interfaces/concert-extraction.interface';
 import type { GoogleCalendarEvent } from '../interfaces/google-calendar-event.interface';
+import {
+  extractGeminiUsageTotals,
+  type GeminiUsageMetadataLike,
+} from '../../common/ai/gemini-usage.util';
 
 interface ExtractionContext {
   customPrompt?: string;
@@ -164,7 +168,15 @@ export class GeminiConcertExtractorService {
 
       const json = (await response.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: GeminiUsageMetadataLike;
       };
+
+      const usageTotals = extractGeminiUsageTotals(json.usageMetadata, model);
+      if (json.usageMetadata) {
+        this.logger.debug(
+          `Gemini concert extraction usage (${model}): totalTokens=${usageTotals.totalTokens}, estimatedCostUsd=${usageTotals.estimatedCostUsd}`,
+        );
+      }
 
       const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) {
@@ -186,6 +198,7 @@ export class GeminiConcertExtractorService {
         ...this.normalizeExtraction(parsed, event),
         extractionSource: 'gemini',
         model,
+        usageTotals,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';

@@ -10,7 +10,14 @@ import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { validateImageBuffer } from '../../utils/image-mime.util';
 import { inferTimezoneFromLocation } from '../../utils/timezone-lookup.util';
-import { PosterExtractionResultSchema } from '../../../contracts';
+import {
+  type AgentUsageTotals,
+  PosterExtractionResultSchema,
+} from '../../../contracts';
+import {
+  extractGeminiUsageTotals,
+  type GeminiUsageMetadataLike,
+} from '../../../common/ai/gemini-usage.util';
 
 const DEFAULT_EXTRACTION_MODEL = 'gemini-3.8-flash';
 const FALLBACK_EXTRACTION_MODEL = 'gemini-flash-latest';
@@ -38,6 +45,7 @@ export class GeminiExtractionAdapter implements IExtractionAdapter {
   private readonly logger = new Logger(GeminiExtractionAdapter.name);
   private readonly ai: GoogleGenAI;
   private readonly model: string;
+  private lastUsageTotals: AgentUsageTotals | null = null;
 
   constructor(private readonly configService: ConfigService) {
     const configuredModel = (
@@ -68,6 +76,10 @@ export class GeminiExtractionAdapter implements IExtractionAdapter {
     return this.model;
   }
 
+  getLastUsageTotals(): AgentUsageTotals | null {
+    return this.lastUsageTotals;
+  }
+
   async extract(
     imageUrl: string,
     mimeType: string,
@@ -93,7 +105,8 @@ export class GeminiExtractionAdapter implements IExtractionAdapter {
       const validation = validateImageBuffer(imageBuffer, mimeType);
       if (!validation.isValid || !imageBuffer) {
         throw new Error(
-          validation.error || 'Invalid or unsupported image buffer for extraction',
+          validation.error ||
+            'Invalid or unsupported image buffer for extraction',
         );
       }
 
@@ -204,6 +217,7 @@ Rules & Guidelines:
       };
 
       let response;
+      let activeModel = this.model;
       try {
         response = await this.ai.models.generateContent({
           model: this.model,
@@ -221,6 +235,7 @@ Rules & Guidelines:
             this.model !== DEFAULT_EXTRACTION_MODEL
               ? DEFAULT_EXTRACTION_MODEL
               : FALLBACK_EXTRACTION_MODEL;
+          activeModel = fallbackModel;
           this.logger.warn(
             `Primary Gemini model "${this.model}" returned NOT_FOUND; retrying with "${fallbackModel}".`,
           );
@@ -232,6 +247,19 @@ Rules & Guidelines:
         } else {
           throw primaryErr;
         }
+      }
+
+      const rawUsageMetadata = (
+        response as { usageMetadata?: GeminiUsageMetadataLike } | undefined
+      )?.usageMetadata;
+      this.lastUsageTotals = extractGeminiUsageTotals(
+        rawUsageMetadata,
+        activeModel,
+      );
+      if (rawUsageMetadata) {
+        this.logger.debug(
+          `Gemini poster extraction usage (${activeModel}): totalTokens=${this.lastUsageTotals.totalTokens}, estimatedCostUsd=${this.lastUsageTotals.estimatedCostUsd}`,
+        );
       }
 
       const text = response.text;
@@ -247,7 +275,10 @@ Rules & Guidelines:
           item.genre = item.primaryGenre;
         }
 
-        if ((!Array.isArray(item.dates) || item.dates.length === 0) && hints?.date) {
+        if (
+          (!Array.isArray(item.dates) || item.dates.length === 0) &&
+          hints?.date
+        ) {
           item.dates = [{ date: hints.date }];
         }
 
@@ -314,13 +345,23 @@ Rules & Guidelines:
       mockResponse = {
         title: 'Carolina Music Festival',
         venue: {
-          name: 'Cat\'s Cradle Back Room',
+          name: "Cat's Cradle Back Room",
           city: 'Carrboro',
           state: 'NC',
         },
         performers: [
-          { name: 'Chatham County Line', isHeadliner: true, setTime: '21:00', stage: 'Main Stage' },
-          { name: 'Mipso', isHeadliner: false, setTime: '19:30', stage: 'Acoustic Stage' },
+          {
+            name: 'Chatham County Line',
+            isHeadliner: true,
+            setTime: '21:00',
+            stage: 'Main Stage',
+          },
+          {
+            name: 'Mipso',
+            isHeadliner: false,
+            setTime: '19:30',
+            stage: 'Acoustic Stage',
+          },
         ],
         dates: [
           {
@@ -335,8 +376,9 @@ Rules & Guidelines:
         isFestival: true,
         ticketPrice: '$25 ADV / $30 DOS',
         ageRestriction: 'All Ages',
-        promotersAndSponsors: ['Cat\'s Cradle Presents', 'WUNC Radio'],
-        rawOcrText: 'CAROLINA MUSIC FESTIVAL OCT 15 CATS CRADLE DOORS 6PM SHOW 7PM',
+        promotersAndSponsors: ["Cat's Cradle Presents", 'WUNC Radio'],
+        rawOcrText:
+          'CAROLINA MUSIC FESTIVAL OCT 15 CATS CRADLE DOORS 6PM SHOW 7PM',
       };
     }
     if (imageUrl.includes('malformed')) throw new Error('Malformed JSON');
@@ -352,7 +394,12 @@ Rules & Guidelines:
       results[0].venue?.state || hints?.state,
       results[0].venue?.city || hints?.city,
     );
-    if (results[0].dates && results[0].dates[0] && !results[0].dates[0].timezone && locationTz) {
+    if (
+      results[0].dates &&
+      results[0].dates[0] &&
+      !results[0].dates[0].timezone &&
+      locationTz
+    ) {
       results[0].dates[0].timezone = locationTz;
     }
     if (!results[0].primaryGenre && results[0].genre) {
@@ -369,7 +416,7 @@ Rules & Guidelines:
     const mappedResults =
       mockResponse.dates && mockResponse.dates.length > 1
         ? mockResponse.dates.map((d: any) => {
-            let newD = { ...mockResponse, dates: [{ ...d }] };
+            const newD = { ...mockResponse, dates: [{ ...d }] };
             if (!newD.dates[0].timezone && locationTz) {
               newD.dates[0].timezone = locationTz;
             }

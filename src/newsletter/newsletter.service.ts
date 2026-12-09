@@ -14,6 +14,16 @@ import {
 import { NewsletterAgentToolRegistry } from './agent/newsletter-agent-tool-registry.service';
 import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.service';
 import { AgentSupervisorService } from '../apis/agents/agent-supervisor.service';
+import { AgentOpsPersistenceService } from '../apis/agents/agent-ops-persistence.service';
+import {
+  type AgentUsageTotals,
+  createUnavailableAgentUsageTotals,
+} from '../contracts';
+import {
+  extractGeminiUsageTotals,
+  type GeminiUsageMetadataLike,
+  mergeAgentUsageTotals,
+} from '../common/ai/gemini-usage.util';
 import { formatNewsletterMarkdownToHtml } from './newsletter-html-formatter.util';
 import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
 import {
@@ -85,6 +95,8 @@ export class NewsletterService {
     private readonly supervisorService?: AgentSupervisorService,
     @Optional()
     private readonly venueScoutCacheService?: VenueScoutCoBillCacheService,
+    @Optional()
+    private readonly agentOpsPersistence?: AgentOpsPersistenceService,
   ) {}
 
   /**
@@ -155,6 +167,8 @@ export class NewsletterService {
       `Invoking ADK Agent "Firenze" (${modelName}) to generate newsletter draft...`,
     );
     let activeSessionId: string | undefined;
+    let persistedRunId: string | undefined;
+    let accumulatedUsage: AgentUsageTotals | null = null;
     try {
       const session = await this.sessionService.createSession({
         appName: 'nido-newsletter-agent',
@@ -169,6 +183,33 @@ export class NewsletterService {
         initiator: 'admin',
         model: modelName,
       });
+
+      if (this.agentOpsPersistence) {
+        try {
+          const opsRun = await this.agentOpsPersistence.createRun({
+            agentKey: 'firenze',
+            workflowId: 'firenze.newsletter.generate',
+            triggerType: 'manual',
+            executorType: 'agent',
+            aiInvoked: true,
+            inputSummary: {
+              editionType: params.editionType || 'weekly',
+              dateRangeLabel: preview.dateRangeLabel,
+              concertsCount: preview.totalCount,
+              autoPushToBeehiiv: Boolean(params.autoPushToBeehiiv),
+            },
+          });
+          persistedRunId = opsRun.id;
+          await this.agentOpsPersistence.transitionRunStatus(
+            opsRun.id,
+            'running',
+          );
+        } catch (persistErr) {
+          this.logger.warn(
+            `Best-effort AgentOpsPersistenceService run start failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+          );
+        }
+      }
 
       let text = '';
       let stagedHtml = '';
@@ -187,6 +228,15 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           parts: [{ text: userMessageText }],
         },
       })) {
+        const eventUsage = (
+          event as { usageMetadata?: GeminiUsageMetadataLike } | undefined
+        )?.usageMetadata;
+        if (eventUsage) {
+          const parsedUsage = extractGeminiUsageTotals(eventUsage, modelName);
+          accumulatedUsage = accumulatedUsage
+            ? mergeAgentUsageTotals(accumulatedUsage, parsedUsage)
+            : parsedUsage;
+        }
         if (event.content && event.content.parts) {
           for (const part of event.content.parts) {
             if (part.text) {
@@ -285,12 +335,61 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         });
       }
 
+      if (persistedRunId && this.agentOpsPersistence) {
+        const finalUsage =
+          accumulatedUsage ??
+          createUnavailableAgentUsageTotals({
+            modelName,
+            provider: 'google-gemini',
+          });
+        try {
+          await this.agentOpsPersistence.transitionRunStatus(
+            persistedRunId,
+            params.autoPushToBeehiiv ? 'succeeded' : 'waiting_for_approval',
+            {
+              outputSummary: {
+                title: postTitle,
+                dateRangeLabel: preview.dateRangeLabel,
+                concertsCount: preview.totalCount,
+                beehiivDraftId: beehiivDraft?.id ?? null,
+              },
+              usageTotals: finalUsage,
+            },
+          );
+        } catch (persistErr) {
+          this.logger.warn(
+            `Best-effort AgentOpsPersistenceService run completion failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+          );
+        }
+      }
+
       return {
         newsletterDraft: text,
         concertsCount: preview.totalCount,
         beehiivDraft,
       };
     } catch (err) {
+      if (persistedRunId && this.agentOpsPersistence) {
+        try {
+          await this.agentOpsPersistence.transitionRunStatus(
+            persistedRunId,
+            'failed',
+            {
+              terminalErrorCategory: 'GEMINI_ADK_ERROR',
+              usageTotals:
+                accumulatedUsage ??
+                createUnavailableAgentUsageTotals({
+                  modelName,
+                  provider: 'google-gemini',
+                }),
+            },
+          );
+        } catch (persistErr) {
+          this.logger.warn(
+            `Best-effort AgentOpsPersistenceService run failure update failed: ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+          );
+        }
+      }
       if (activeSessionId) {
         this.supervisorService?.recordAgentRunComplete({
           runId: activeSessionId,

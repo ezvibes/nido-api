@@ -28,9 +28,11 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserService } from '../users/user.service';
 import { AgentSupervisorService } from './agent-supervisor.service';
 import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
+import { WorkflowRunnerService } from './workflow-runner.service';
 import {
   AgentApprovalStatusSchema,
   AgentRunStatusSchema,
+  ReplayWorkflowRunBodySchema,
 } from '../../contracts';
 import {
   ListAgentRunsQueryDto,
@@ -53,6 +55,8 @@ export class AgentSupervisorController {
     private readonly userService: UserService,
     @Optional()
     private readonly agentOpsPersistence?: AgentOpsPersistenceService,
+    @Optional()
+    private readonly workflowRunnerService?: WorkflowRunnerService,
   ) {}
 
   @Get('status')
@@ -275,6 +279,38 @@ export class AgentSupervisorController {
       status: parsed.data.status,
       decidedByUserId: profile.id,
       decisionNote: parsed.data.decisionNote?.trim() || null,
+    });
+  }
+
+  @Post('ops/runs/:id/replay')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiOperation({
+    summary:
+      'Create a queued child replay run from a prior agent_run, preserving succeeded checkpoints before fromStepKey',
+  })
+  @ApiParam({ name: 'id', description: 'Parent AgentRun UUID' })
+  async replayOpsRun(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+    @CurrentUser() user: DecodedIdToken,
+  ) {
+    if (!this.workflowRunnerService) {
+      throw new BadRequestException('WorkflowRunnerService unavailable.');
+    }
+
+    const parsed = ReplayWorkflowRunBodySchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        `Invalid workflow replay payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+      );
+    }
+
+    const profile = await this.userService.syncFromToken(user);
+    return this.workflowRunnerService.replayRun(id, {
+      fromStepKey: parsed.data.fromStepKey,
+      dryRun: parsed.data.dryRun,
+      initiatedByUserId: profile.id,
+      initiatedByPrincipal: user?.email ?? user?.uid ?? null,
     });
   }
 
