@@ -409,6 +409,70 @@ describe('IngestionUploadPanel', () => {
     expect(toggle.attributes('aria-expanded')).toBe('true');
     expect(toggle.text()).toContain('Event Details');
   });
+
+  it('surfaces a timeout error and retry button when polling stays queued', async () => {
+    vi.useFakeTimers();
+    try {
+      const queuedJob = { ...buildJobResponse(), status: 'queued' };
+      api.createIngestionJob.mockResolvedValue(queuedJob);
+      api.fetchIngestionJob.mockResolvedValue(queuedJob);
+
+      const wrapper = mount(IngestionUploadPanel, {
+        global: { stubs: routerStubs },
+      });
+      await flushPromises();
+      await selectValidFile(wrapper);
+
+      const submitPromise = wrapper.get('form').trigger('submit');
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(25_000);
+      await submitPromise;
+      await flushPromises();
+
+      expect(wrapper.text()).toContain('Reading this poster timed out.');
+      expect(wrapper.find('.ingestion-panel__retry-btn').exists()).toBe(true);
+      expect(wrapper.find('.ingestion-panel__spinner').exists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the OCR Admin review button after upload only for admin users', async () => {
+    auth.user!.value = {
+      email: 'ezvibesinc@gmail.com',
+      getIdToken: vi.fn().mockResolvedValue('firebase-token'),
+    } as any;
+
+    const adminWrapper = mount(IngestionUploadPanel, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+    await selectValidFile(adminWrapper);
+    await adminWrapper.get('form').trigger('submit');
+    await flushPromises();
+
+    const adminLink = adminWrapper.find('[data-testid="admin-ocr-review-link"]');
+    expect(adminLink.exists()).toBe(true);
+    expect(adminLink.text()).toContain('Review in OCR Admin');
+    expect(adminLink.attributes('href')).toBe('/admin/ingestion/uploads');
+
+    auth.user!.value = {
+      email: 'fan@example.com',
+      getIdToken: vi.fn().mockResolvedValue('firebase-token'),
+    } as any;
+
+    const fanWrapper = mount(IngestionUploadPanel, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+    await selectValidFile(fanWrapper);
+    await fanWrapper.get('form').trigger('submit');
+    await flushPromises();
+
+    expect(
+      fanWrapper.find('[data-testid="admin-ocr-review-link"]').exists(),
+    ).toBe(false);
+  });
 });
 
 async function selectValidFile(wrapper: VueWrapper) {

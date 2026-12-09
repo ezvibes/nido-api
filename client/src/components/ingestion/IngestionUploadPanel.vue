@@ -275,6 +275,14 @@
             View on Concert Calendar →
           </a>
           <router-link
+            v-if="isAdmin && !isSubmitting && (uploadResult || job)"
+            to="/admin/ingestion/uploads"
+            class="ingestion-panel__admin-link"
+            data-testid="admin-ocr-review-link"
+          >
+            Review in OCR Admin →
+          </router-link>
+          <router-link
             to="/my-submissions"
             class="ingestion-panel__submissions-link"
           >
@@ -350,11 +358,13 @@ import {
   uploadIngestionImage,
 } from '../../composables/useApi';
 import { useAuth } from '../../composables/useAuth';
+import { isAdminEmail } from '../../utils/admin';
 import { trackDiscoveryEvent } from '../../utils/analytics';
 import { normalizeStateCode } from '../../utils/state';
 import GenreCombobox from '../GenreCombobox.vue';
 
 const { user, backendUser } = useAuth();
+const isAdmin = computed(() => isAdminEmail(user.value?.email));
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
 const acceptedMimeTypes = [
@@ -390,6 +400,7 @@ const message = ref('');
 const messageType = ref<'success' | 'error'>('success');
 const isSubmitting = ref(false);
 const isRetrying = ref(false);
+const hasTimedOut = ref(false);
 const uploadResult = ref<IngestionUploadResult | null>(null);
 const job = ref<IngestionJobResponse | null>(null);
 const recentSubmissions = ref<IngestionJobResponse[]>([]);
@@ -490,16 +501,22 @@ const getJobNextStepCopy = (targetJob: IngestionJobResponse) => {
   return 'Saved and queued to read poster details.';
 };
 
-const contributorStatusKey = computed(() =>
-  isSubmitting.value ? 'uploading' : getJobStatusKey(job.value),
-);
-const contributorStatusLabel = computed(() =>
-  isSubmitting.value ? 'Uploading' : getJobStatusLabel(job.value),
-);
+const contributorStatusKey = computed(() => {
+  if (isSubmitting.value) return 'uploading';
+  if (hasTimedOut.value) return 'failed';
+  return getJobStatusKey(job.value);
+});
+const contributorStatusLabel = computed(() => {
+  if (isSubmitting.value) return 'Uploading';
+  if (hasTimedOut.value) return 'Needs retry';
+  return getJobStatusLabel(job.value);
+});
 
 const isJobLoading = computed(
   () =>
-    isSubmitting.value || IN_FLIGHT_JOB_STATUSES.includes(currentStatus.value),
+    isSubmitting.value ||
+    (!hasTimedOut.value &&
+      IN_FLIGHT_JOB_STATUSES.includes(currentStatus.value)),
 );
 const showProgress = computed(
   () => isSubmitting.value || !!uploadResult.value || !!job.value,
@@ -526,6 +543,9 @@ const progressTitle = computed(() => {
 const progressCopy = computed(() => {
   if (isSubmitting.value) {
     return 'Saving your poster image and starting extraction.';
+  }
+  if (hasTimedOut.value) {
+    return 'Reading this poster took longer than expected. Click Retry to try again, or check My Submissions.';
   }
   if (job.value) {
     return getJobNextStepCopy(job.value);
@@ -927,9 +947,16 @@ const pollJobStatus = async () => {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await refreshJob();
     if (job.value && !IN_FLIGHT_JOB_STATUSES.includes(job.value.status)) {
+      hasTimedOut.value = false;
       return;
     }
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  if (job.value && IN_FLIGHT_JOB_STATUSES.includes(job.value.status)) {
+    hasTimedOut.value = true;
+    messageType.value = 'error';
+    message.value =
+      'Reading this poster timed out. It may still be processing in the background, or you can retry below.';
   }
 };
 
@@ -938,6 +965,7 @@ const handleRetry = async (targetUploadId: string) => {
     return;
   }
   isRetrying.value = true;
+  hasTimedOut.value = false;
   message.value = '';
   try {
     const token = await user.value.getIdToken();
@@ -993,6 +1021,7 @@ const handleSubmit = async () => {
   }
 
   isSubmitting.value = true;
+  hasTimedOut.value = false;
   message.value = '';
   job.value = null;
 
@@ -1514,6 +1543,23 @@ const handleSubmit = async () => {
   font-size: 0.82rem;
   font-weight: 700;
   text-decoration: none;
+}
+
+.ingestion-panel__admin-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  background: #ecfdf3;
+  border: 1px solid #16a34a;
+  color: #166534;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.ingestion-panel__admin-link:hover {
+  background: #dcfce7;
 }
 
 .ingestion-panel__submissions-link:hover {

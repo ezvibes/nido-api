@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import {
+  CONCERT_TIME_ZONE,
+  formatEasternDateTime,
+  parseEasternDateTime,
+} from '../../../src/common/concert-time';
 import GenreCombobox from '../components/GenreCombobox.vue';
 import { useAuth } from '../composables/useAuth';
 import {
@@ -188,15 +193,13 @@ const totalPages = computed(() =>
   Math.max(1, Math.ceil(total.value / pageSize)),
 );
 
-function toLocalInput(value?: string | null) {
-  if (!value) return '';
-  const date = new Date(value);
-  const offset = date.getTimezoneOffset() * 60_000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+function toEasternInput(value?: string | null) {
+  return value ? formatEasternDateTime(new Date(value)).slice(0, 16) : '';
 }
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, {
+    timeZone: CONCERT_TIME_ZONE,
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(value));
@@ -303,11 +306,9 @@ async function loadReferences() {
 
 function openCreateModal() {
   createTrigger = document.activeElement as HTMLElement | null;
-  const now = new Date();
-  now.setMinutes(0, 0, 0);
   createForm.title = '';
   createForm.genre = genres.value[0] || 'Rock';
-  createForm.startsAt = toLocalInput(now.toISOString());
+  createForm.startsAt = `${formatEasternDateTime(new Date()).slice(0, 13)}:00`;
   createForm.endsAt = '';
   createForm.venueId = venues.value[0]?.id || '';
   createForm.description = '';
@@ -351,6 +352,12 @@ async function saveCreateConcert() {
     error.value = 'Title, start time, and venue are required.';
     return;
   }
+  const start = parseEasternDateTime(createForm.startsAt);
+  const end = parseEasternDateTime(createForm.endsAt);
+  if (!start || (createForm.endsAt && !end)) {
+    error.value = 'Enter valid Eastern time values for the concert.';
+    return;
+  }
 
   isSavingNew.value = true;
   error.value = '';
@@ -361,10 +368,8 @@ async function saveCreateConcert() {
     const payload: CreateConcertPayload = {
       title: createForm.title.trim(),
       genre: createForm.genre.trim(),
-      startsAt: new Date(createForm.startsAt).toISOString(),
-      endsAt: createForm.endsAt
-        ? new Date(createForm.endsAt).toISOString()
-        : null,
+      startsAt: start.toISOString(),
+      endsAt: end?.toISOString() ?? null,
       venueId: createForm.venueId,
       description: createForm.description.trim() || null,
     };
@@ -399,8 +404,8 @@ function openEditor(concert: ConcertApiItem) {
   editPosterFile.value = null;
   form.title = concert.title;
   form.genre = concert.genre;
-  form.startsAt = toLocalInput(concert.startsAt);
-  form.endsAt = toLocalInput(concert.endsAt);
+  form.startsAt = toEasternInput(concert.startsAt);
+  form.endsAt = toEasternInput(concert.endsAt);
   form.venueId = concert.venue?.id || '';
   form.description = concert.description || '';
   form.ticketUrl = concert.ticketUrl || '';
@@ -523,14 +528,26 @@ async function update(
 async function saveEditor() {
   if (!editing.value) return;
   const currentConcertId = editing.value.id;
+  const start = parseEasternDateTime(form.startsAt);
+  const end = parseEasternDateTime(form.endsAt);
+  if (!start || (form.endsAt && !end)) {
+    error.value = 'Enter valid Eastern time values for the concert.';
+    return;
+  }
 
   const updated = await update(
     editing.value,
     {
       title: form.title.trim(),
       genre: form.genre.trim(),
-      startsAt: new Date(form.startsAt).toISOString(),
-      endsAt: form.endsAt ? new Date(form.endsAt).toISOString() : null,
+      startsAt:
+        form.startsAt === toEasternInput(editing.value.startsAt)
+          ? editing.value.startsAt
+          : start.toISOString(),
+      endsAt:
+        form.endsAt === toEasternInput(editing.value.endsAt)
+          ? (editing.value.endsAt ?? null)
+          : (end?.toISOString() ?? null),
       venueId: form.venueId || null,
       description: form.description.trim() || null,
       ticketUrl: form.ticketUrl.trim() || null,
@@ -776,12 +793,14 @@ onMounted(async () => {
         <div class="concert-row__date">
           <strong>{{
             new Date(concert.startsAt).toLocaleDateString(undefined, {
+              timeZone: CONCERT_TIME_ZONE,
               month: 'short',
               day: 'numeric',
             })
           }}</strong>
           <span>{{
             new Date(concert.startsAt).toLocaleDateString(undefined, {
+              timeZone: CONCERT_TIME_ZONE,
               year: 'numeric',
             })
           }}</span>
@@ -959,7 +978,7 @@ onMounted(async () => {
             </select>
           </label>
           <label class="field">
-            <span>Starts *</span>
+            <span>Starts (ET) *</span>
             <input
               v-model="createForm.startsAt"
               type="datetime-local"
@@ -967,7 +986,7 @@ onMounted(async () => {
             />
           </label>
           <label class="field">
-            <span>Ends (Optional)</span>
+            <span>Ends (ET, optional)</span>
             <input v-model="createForm.endsAt" type="datetime-local" />
           </label>
           <div class="field field--wide poster-field">
@@ -1062,11 +1081,11 @@ onMounted(async () => {
             </select></label
           >
           <label class="field"
-            ><span>Starts</span
+            ><span>Starts (ET)</span
             ><input v-model="form.startsAt" type="datetime-local" required
           /></label>
           <label class="field"
-            ><span>Ends</span
+            ><span>Ends (ET)</span
             ><input v-model="form.endsAt" type="datetime-local"
           /></label>
           <div class="field field--wide poster-field">

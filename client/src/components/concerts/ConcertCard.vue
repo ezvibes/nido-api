@@ -133,6 +133,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { CONCERT_TIME_ZONE } from '../../../../src/common/concert-time';
 import type { ConcertListItem } from '../../types/concerts';
 import { trackDiscoveryEvent } from '../../utils/analytics';
 import {
@@ -242,6 +243,7 @@ const locationLabel = computed(() => {
 
 const formattedStartTime = computed(() =>
   new Intl.DateTimeFormat('en-US', {
+    timeZone: CONCERT_TIME_ZONE,
     weekday: 'short',
     month: 'short',
     day: 'numeric',

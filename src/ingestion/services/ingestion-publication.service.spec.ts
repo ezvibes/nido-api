@@ -3,7 +3,10 @@ import { DataSource, EntityManager } from 'typeorm';
 import { IngestionPublicationService } from './ingestion-publication.service';
 import { IngestionCandidate } from '../entities/ingestion-candidate.entity';
 import { IngestionJob } from '../entities/ingestion-job.entity';
-import { ConcertCatalogStatus } from '../../apis/concerts/entities/concert.entity';
+import {
+  Concert,
+  ConcertCatalogStatus,
+} from '../../apis/concerts/entities/concert.entity';
 import { ConflictException } from '@nestjs/common';
 import { PerformanceRole } from '../../apis/concerts/entities/concert-band-lineup.entity';
 
@@ -88,6 +91,11 @@ describe('IngestionPublicationService', () => {
     expect(result.publishedConcertId).toBeDefined();
     expect(candidate.status).toBe('published');
     expect(manager.save).toHaveBeenCalledWith(candidate);
+    expect(manager.getRepository(Concert).create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startsAt: new Date('2026-01-02T01:00:00.000Z'),
+      }),
+    );
   });
 
   it('should return idempotent result if already published', async () => {

@@ -49,6 +49,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { CONCERT_TIME_ZONE } from '../../../src/common/concert-time';
 import { useAuth } from '../composables/useAuth';
 import { fetchUserConcerts } from '../composables/useApi';
 import type {
@@ -110,6 +111,7 @@ const loadConcerts = async (nextPage = 1) => {
 
 const formatDate = (value: string) =>
   new Intl.DateTimeFormat('en-US', {
+    timeZone: CONCERT_TIME_ZONE,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
