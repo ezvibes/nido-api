@@ -79,6 +79,9 @@ describe('ConcertDetailPage', () => {
     );
     expect(wrapper.text()).toContain('Featured');
     expect(wrapper.text()).toContain('Top Pick');
+    expect(wrapper.get('.concert-detail__datetime').text()).toContain(
+      '7:30 PM – 11:00 PM ET',
+    );
 
     // Lineup & Set Times
     expect(wrapper.text()).toContain('Headliner');

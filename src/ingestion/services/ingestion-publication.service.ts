@@ -19,6 +19,7 @@ import {
 } from '../../apis/concerts/entities/concert-band-lineup.entity';
 import { Venue } from '../../apis/venues/entities/venue.entity';
 import { Band } from '../../apis/bands/entities/band.entity';
+import { parseEasternDateTime } from '../../common/concert-time';
 import { IngestionStage } from '../interfaces/ingestion-enums';
 
 export interface PublishCandidateDto {
@@ -67,10 +68,10 @@ export class IngestionPublicationService {
     const hh = (timeParts[0] || '19').padStart(2, '0');
     const mm = (timeParts[1] || '00').padStart(2, '0');
     const ss = (timeParts[2] || '00').slice(0, 2).padStart(2, '0');
-    const parsed = new Date(`${cleanDate}T${hh}:${mm}:${ss}Z`);
-    if (Number.isNaN(parsed.getTime())) {
+    const parsed = parseEasternDateTime(`${cleanDate}T${hh}:${mm}:${ss}`);
+    if (!parsed) {
       throw new BadRequestException(
-        `Invalid concert date/time: ${dateStr} ${timeStr}`,
+        `Invalid Eastern concert date/time: ${dateStr} ${timeStr}`,
       );
     }
     return parsed;
@@ -612,10 +613,10 @@ export class IngestionPublicationService {
     if (extractedDate) {
       const parsedDate = new Date(extractedDate);
       if (!isNaN(parsedDate.getTime())) {
-        const startDay = new Date(parsedDate);
-        startDay.setUTCHours(0, 0, 0, 0);
-        const endDay = new Date(parsedDate);
-        endDay.setUTCHours(23, 59, 59, 999);
+        const concertDay = parsedDate.toISOString().slice(0, 10);
+        const startDay = this.buildStartsAt(concertDay, '00:00');
+        const endDay = this.buildStartsAt(concertDay, '23:59:59');
+        endDay.setUTCMilliseconds(999);
 
         const dupQuery = concertRepo
           .createQueryBuilder('concert')

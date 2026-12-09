@@ -131,7 +131,7 @@
           </div>
 
           <time class="concert-detail__datetime" :datetime="concert.startsAt">
-            {{ formattedDateRange }}
+            {{ formattedDateRange }} ET
           </time>
 
           <h1 class="concert-detail__artist">{{ artistHeadline }}</h1>
@@ -345,6 +345,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { CONCERT_TIME_ZONE } from '../../../src/common/concert-time';
 import { useRoute } from 'vue-router';
 import {
   fetchConcertById,
@@ -443,6 +444,7 @@ const formattedDateRange = computed(() => {
   if (!concert.value?.startsAt) return '';
   const start = new Date(concert.value.startsAt);
   const startStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: CONCERT_TIME_ZONE,
     weekday: 'long',
     month: 'short',
     day: 'numeric',
@@ -461,6 +463,7 @@ function formatTimeOnly(iso: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return new Intl.DateTimeFormat('en-US', {
+    timeZone: CONCERT_TIME_ZONE,
     hour: 'numeric',
     minute: '2-digit',
   }).format(d);

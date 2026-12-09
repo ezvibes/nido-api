@@ -1,3 +1,4 @@
+import { CONCERT_TIME_ZONE } from '../../../src/common/concert-time';
 import type {
   ConcertApiItem,
   ConcertLineupEntry,
@@ -263,6 +264,7 @@ export function buildConcertMetaSummary(concert: ConcertApiItem): {
   const dateLabel = Number.isNaN(startDate.getTime())
     ? ''
     : new Intl.DateTimeFormat('en-US', {
+        timeZone: CONCERT_TIME_ZONE,
         weekday: 'short',
         month: 'short',
         day: 'numeric',
