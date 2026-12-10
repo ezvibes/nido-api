@@ -1,0 +1,25 @@
+{
+  "source": {
+    "sourceId": "cats-cradle-ical",
+    "sourceType": "ical",
+    "sourceUrl": "https://catscradle.com/events/feed.ics",
+    "sourceName": "Cat's Cradle iCal Feed"
+  },
+  "event": {
+    "id": "event-cc-2026-10-15-wednesday",
+    "status": "confirmed",
+    "summary": "Wednesday with Truth Club at Cat's Cradle",
+    "description": "Live at Cat's Cradle Back Room. Tickets: https://catscradle.com/event/wednesday-truth-club-2026. Doors: 7:00 PM, Show: 8:00 PM. All Ages.",
+    "location": "Cat's Cradle, 300 E Main St, Carrboro, NC 27510",
+    "start": {
+      "dateTime": "2026-10-15T20:00:00-04:00",
+      "timeZone": "America/New_York"
+    },
+    "end": {
+      "dateTime": "2026-10-15T23:00:00-04:00",
+      "timeZone": "America/New_York"
+    },
+    "htmlLink": "https://catscradle.com/event/wednesday-truth-club-2026"
+  },
+  "retrievedAt": "2026-10-01T12:00:00.000Z"
+}

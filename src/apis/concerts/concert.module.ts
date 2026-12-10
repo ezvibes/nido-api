@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Concert } from './entities/concert.entity';
 import { ConcertUpvote } from './entities/concert-upvote.entity';
 import { Genre } from './entities/genre.entity';
+import { CatalogChangeProposal } from './entities/catalog-change-proposal.entity';
 import { ConcertService } from './concert.service';
 import { ConcertController, SitemapController } from './concert.controller';
 import { AdminConcertController } from './admin-concert.controller';
@@ -22,6 +23,7 @@ import { IngestionModule } from '../../ingestion/ingestion.module';
       ConcertBandLineup,
       ConcertSet,
       Genre,
+      CatalogChangeProposal,
     ]),
     AuthModule,
     BandModule,
