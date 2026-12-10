@@ -68,9 +68,10 @@ describe('WorkflowTasksDispatcherService', () => {
   });
 
   it('rejects missing queue or worker configuration before enqueue', () => {
-    const unconfigured = new WorkflowTasksDispatcherService(
-      new ConfigService(),
-    );
+    const config = new ConfigService();
+    // Deploy CI exports the worker settings; this test needs an empty config.
+    jest.spyOn(config, 'get').mockReturnValue(undefined);
+    const unconfigured = new WorkflowTasksDispatcherService(config);
     expect(() => unconfigured.assertConfigured()).toThrow(
       ServiceUnavailableException,
     );
