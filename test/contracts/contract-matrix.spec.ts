@@ -14,6 +14,15 @@ import {
   toCuratedNewsletterCard,
   toGeminiJsonSchema,
   GEMINI_SCHEMA_ADAPTER_VERSION,
+  WorkflowTriggerTypeSchema,
+  StepExecutorTypeSchema,
+  ApprovalGatePolicySchema,
+  WorkflowErrorCategorySchema,
+  isRetryableErrorCategory,
+  ArtifactRefSchema,
+  StepCheckpointSchema,
+  WorkflowWorkerPayloadSchema,
+  ReplayWorkflowRunBodySchema,
 } from '../../src/contracts';
 
 describe('Centralized Runtime Contract Matrix', () => {
@@ -575,6 +584,80 @@ describe('Centralized Runtime Contract Matrix', () => {
 
     it('reports the correct version', () => {
       expect(GEMINI_SCHEMA_ADAPTER_VERSION).toBe('1.0.0');
+    });
+  });
+
+  describe('Workflow Execution Contract Schemas', () => {
+    it('validates trigger, executor, approval policy, and error category enums', () => {
+      expect(WorkflowTriggerTypeSchema.parse('cron')).toBe('cron');
+      expect(StepExecutorTypeSchema.parse('hybrid')).toBe('hybrid');
+      expect(
+        ApprovalGatePolicySchema.parse('required_before_external_staging'),
+      ).toBe('required_before_external_staging');
+      expect(WorkflowErrorCategorySchema.parse('rate_limited')).toBe(
+        'rate_limited',
+      );
+      expect(isRetryableErrorCategory('transient_network')).toBe(true);
+      expect(isRetryableErrorCategory('timeout')).toBe(true);
+      expect(isRetryableErrorCategory('schema_validation')).toBe(false);
+      expect(isRetryableErrorCategory('auth_forbidden')).toBe(false);
+    });
+
+    it('validates ArtifactRefSchema and StepCheckpointSchema strictly', () => {
+      const artifact = ArtifactRefSchema.parse({
+        kind: 'ical_snapshot',
+        uri: 'gs://nido-artifacts/2026-W49/cats-cradle.ics',
+        sha256: 'a'.repeat(64),
+        retrievedAt: '2026-12-09T20:00:00.000Z',
+      });
+      expect(artifact.kind).toBe('ical_snapshot');
+
+      expect(() =>
+        ArtifactRefSchema.parse({
+          kind: 'ical_snapshot',
+          uri: 'gs://bucket/file',
+          sha256: 'not-a-sha256',
+          retrievedAt: '2026-12-09T20:00:00.000Z',
+        }),
+      ).toThrow(z.ZodError);
+
+      const checkpoint = StepCheckpointSchema.parse({
+        status: 'succeeded',
+        completedAt: '2026-12-09T20:05:00.000Z',
+        durationMs: 245,
+        aiInvoked: false,
+        fallbackUsed: false,
+        output: { count: 4 },
+      });
+      expect(checkpoint.durationMs).toBe(245);
+    });
+
+    it('strictly validates WorkflowWorkerPayloadSchema and ReplayWorkflowRunBodySchema', () => {
+      const workerPayload = WorkflowWorkerPayloadSchema.parse({
+        runId: '8f96ce70-4e5a-4b95-a2f0-5197825d1e2e',
+        fromStepKey: 'normalize_events',
+        dryRun: true,
+      });
+      expect(workerPayload.dryRun).toBe(true);
+
+      expect(() =>
+        WorkflowWorkerPayloadSchema.parse({
+          runId: '8f96ce70-4e5a-4b95-a2f0-5197825d1e2e',
+          extra: 'rejected',
+        }),
+      ).toThrow(z.ZodError);
+
+      const replayBody = ReplayWorkflowRunBodySchema.parse({
+        fromStepKey: 'stage_draft',
+      });
+      expect(replayBody.fromStepKey).toBe('stage_draft');
+
+      expect(() =>
+        ReplayWorkflowRunBodySchema.parse({
+          fromStepKey: 'stage_draft',
+          extra: 'rejected',
+        }),
+      ).toThrow(z.ZodError);
     });
   });
 });

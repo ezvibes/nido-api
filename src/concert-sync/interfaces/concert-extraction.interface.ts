@@ -1,3 +1,5 @@
+import type { AgentUsageTotals } from '../../contracts';
+
 export interface ExtractedArtist {
   name: string;
   role?: string;
@@ -27,4 +29,5 @@ export interface ConcertExtractionResult {
   providerStatus?: number;
   providerMessage?: string;
   model?: string;
+  usageTotals?: AgentUsageTotals;
 }

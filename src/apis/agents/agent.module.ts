@@ -15,6 +15,9 @@ import { IngestionCandidate } from '../../ingestion/entities/ingestion-candidate
 import { AgentSupervisorService } from './agent-supervisor.service';
 import { AgentSupervisorController } from './agent-supervisor.controller';
 import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
+import { WorkflowRunnerService } from './workflow-runner.service';
+import { WorkflowWorkerController } from './workflow-worker.controller';
+import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.service';
 
 @Global()
 @Module({
@@ -34,8 +37,17 @@ import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
       IngestionCandidate,
     ]),
   ],
-  controllers: [AgentSupervisorController],
-  providers: [AgentSupervisorService, AgentOpsPersistenceService],
-  exports: [AgentSupervisorService, AgentOpsPersistenceService],
+  controllers: [AgentSupervisorController, WorkflowWorkerController],
+  providers: [
+    AgentSupervisorService,
+    AgentOpsPersistenceService,
+    WorkflowRunnerService,
+    WorkflowTasksDispatcherService,
+  ],
+  exports: [
+    AgentSupervisorService,
+    AgentOpsPersistenceService,
+    WorkflowRunnerService,
+  ],
 })
 export class AgentModule {}

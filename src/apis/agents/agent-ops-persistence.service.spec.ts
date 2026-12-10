@@ -664,4 +664,50 @@ describe('AgentOpsPersistenceService', () => {
       });
     });
   });
+
+  describe('workflow execution contract fields & updateRun', () => {
+    it('persists workflow metadata defaults and updates checkpoints with redaction', async () => {
+      const run = await service.createRun({
+        agentKey: 'munchen',
+        workflowId: 'munchen.venue-scout',
+        workflowVersion: 'v2',
+        triggerType: 'cron',
+        windowKey: '2026-W49',
+        idempotencyKey: 'munchen.venue-scout:2026-W49:prod',
+        executorType: 'deterministic',
+        initiatedByPrincipal: 'scheduler@nido.iam.gserviceaccount.com',
+        maxAttempts: 5,
+      });
+
+      expect(run.workflowVersion).toBe('v2');
+      expect(run.triggerType).toBe('cron');
+      expect(run.idempotencyKey).toBe('munchen.venue-scout:2026-W49:prod');
+      expect(run.stepCheckpoints).toEqual({});
+      expect(run.maxAttempts).toBe(5);
+
+      const updated = await service.updateRun(run.id, {
+        currentStepKey: 'fetch_calendar',
+        aiInvoked: false,
+        stepCheckpoints: {
+          fetch_calendar: {
+            status: 'succeeded',
+            completedAt: '2026-12-09T20:00:00.000Z',
+            durationMs: 120,
+            aiInvoked: false,
+            fallbackUsed: false,
+            output: {
+              showsFound: 3,
+              apiKey: 'secret-should-redact',
+            },
+          },
+        },
+      });
+
+      expect(updated.currentStepKey).toBe('fetch_calendar');
+      expect(updated.stepCheckpoints.fetch_calendar.output).toEqual({
+        showsFound: 3,
+        apiKey: '[REDACTED]',
+      });
+    });
+  });
 });

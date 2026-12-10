@@ -38,3 +38,4 @@ export * from './social-concept.contract';
 export * from './gemini-schema.adapter';
 export * from './instagram.contract';
 export * from './agent-ops.contract';
+export * from './workflow-execution.contract';
