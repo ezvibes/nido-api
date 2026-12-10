@@ -494,6 +494,125 @@ describe('AdminConcertsPage', () => {
     );
     expect(wrapper.text()).toContain('Successfully approved 2 concert(s).');
   });
+
+  it('pre-fills and submits comma-separated lineupArtistNames from the Edit modal', async () => {
+    api.fetchAdminConcerts.mockResolvedValue({
+      data: [
+        buildConcert({
+          title: 'Yarn',
+          lineup: [
+            {
+              performanceOrder: 1,
+              performanceRole: 'support',
+              band: { id: 'b-2', name: 'Old Support', slug: 'old-support' },
+            },
+            {
+              performanceOrder: 0,
+              performanceRole: 'headliner',
+              band: { id: 'b-1', name: 'Yarn', slug: 'yarn' },
+            },
+          ],
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 25,
+    });
+    api.updateAdminConcert.mockResolvedValue(
+      buildConcert({ title: 'Yarn, Dune Dogs', version: 8 }),
+    );
+
+    const wrapper = mount(AdminConcertsPage);
+    await flushPromises();
+
+    const editButton = wrapper
+      .findAll('.concert-row__actions button')
+      .find((b) => b.text() === 'Edit');
+    await editButton!.trigger('click');
+
+    const lineupInput = wrapper.get<HTMLInputElement>(
+      '[data-testid="edit-lineup-input"]',
+    );
+    expect(lineupInput.element.value).toBe('Yarn, Old Support');
+
+    await lineupInput.setValue('Yarn, Dune Dogs');
+    await wrapper.get('.editor').trigger('submit');
+    await flushPromises();
+
+    expect(api.updateAdminConcert).toHaveBeenCalledWith(
+      'firebase-token',
+      'concert-1',
+      expect.objectContaining({
+        expectedVersion: 7,
+        lineupArtistNames: ['Yarn', 'Dune Dogs'],
+      }),
+    );
+    expect(wrapper.find('.editor').exists()).toBe(false);
+  });
+
+  it('closes the Edit modal, clears temporary poster file state, and keeps the success banner visible after save', async () => {
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:mock-poster-preview');
+    api.updateAdminConcert.mockResolvedValue(
+      buildConcert({ title: 'Summer Jam', version: 8 }),
+    );
+    api.uploadConcertPoster.mockResolvedValue({
+      uploadId: 'upload-2',
+      posterUrl: '/ingestion/uploads/upload-2/image',
+    });
+
+    try {
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+
+      const editButton = wrapper
+        .findAll('.concert-row__actions button')
+        .find((b) => b.text() === 'Edit');
+      await editButton!.trigger('click');
+
+      const file = new File(['poster-bytes'], 'yarn-poster.jpg', {
+        type: 'image/jpeg',
+      });
+      const fileInput = wrapper.get<HTMLInputElement>(
+        '[data-testid="edit-poster-input"]',
+      );
+      Object.defineProperty(fileInput.element, 'files', {
+        value: [file],
+        configurable: true,
+      });
+      await fileInput.trigger('change');
+      await flushPromises();
+
+      expect(wrapper.text()).toContain('New image selected for upload.');
+      expect(wrapper.text()).toContain('Selected: yarn-poster.jpg');
+
+      await wrapper.get('.editor').trigger('submit');
+      await flushPromises();
+
+      expect(api.uploadConcertPoster).toHaveBeenCalledWith(
+        'firebase-token',
+        'concert-1',
+        file,
+      );
+      expect(wrapper.find('.editor').exists()).toBe(false);
+      expect(wrapper.get('[role="status"]').text()).toContain(
+        'Saved changes and uploaded new poster for Summer Jam.',
+      );
+
+      // Reopening the edit modal must not retain temporary poster file state
+      const editButtonAfter = wrapper
+        .findAll('.concert-row__actions button')
+        .find((b) => b.text() === 'Edit');
+      await editButtonAfter!.trigger('click');
+      await flushPromises();
+
+      expect(wrapper.text()).not.toContain('New image selected for upload.');
+      expect(wrapper.text()).not.toContain('Selected: yarn-poster.jpg');
+    } finally {
+      createObjectUrlSpy.mockRestore();
+    }
+  });
 });
 
 function buildConcert(overrides: Record<string, unknown> = {}) {

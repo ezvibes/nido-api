@@ -31,11 +31,7 @@
       </router-link>
     </div>
 
-    <article
-      v-else
-      class="concert-detail"
-      data-testid="concert-detail-article"
-    >
+    <article v-else class="concert-detail" data-testid="concert-detail-article">
       <div class="concert-detail__hero">
         <div class="concert-detail__poster-col">
           <div
@@ -148,10 +144,7 @@
             {{ concert.description }}
           </p>
 
-          <div
-            class="concert-detail__actions"
-            aria-label="Concert actions"
-          >
+          <div class="concert-detail__actions" aria-label="Concert actions">
             <a
               v-if="safeTicketUrl"
               :href="safeTicketUrl"
@@ -172,9 +165,7 @@
               }"
               :aria-pressed="Boolean(concert.upvotedByMe)"
               :disabled="upvoting || !user"
-              :title="
-                user ? 'Upvote this show' : 'Sign in to upvote this show'
-              "
+              :title="user ? 'Upvote this show' : 'Sign in to upvote this show'"
               data-testid="upvote-button"
               @click="handleToggleUpvote"
             >
@@ -365,9 +356,8 @@ import {
   buildGoogleMapsVenueUrl,
   buildOutboundTicketUrl,
   computeArtistInitials,
-  extractOrderedArtistNames,
   formatFullVenueAddress,
-  resolveDistinctEventTitle,
+  resolveConcertHeadline,
   resolveGenreThemeVariant,
 } from '../utils/concert-presentation';
 
@@ -414,22 +404,15 @@ const sortedSets = computed(() => {
   );
 });
 
-const artistNames = computed(() =>
-  extractOrderedArtistNames(concert.value?.lineup),
-);
-
-const artistHeadline = computed(() => {
-  if (!concert.value) return '';
-  return artistNames.value.length > 0
-    ? artistNames.value.join(' · ')
-    : concert.value.title;
-});
-
-const distinctEventTitle = computed(() =>
+const headlineInfo = computed(() =>
   concert.value
-    ? resolveDistinctEventTitle(concert.value.title, artistNames.value)
-    : '',
+    ? resolveConcertHeadline(concert.value)
+    : { headline: '', distinctTitle: '' },
 );
+
+const artistHeadline = computed(() => headlineInfo.value.headline);
+
+const distinctEventTitle = computed(() => headlineInfo.value.distinctTitle);
 
 const artistInitials = computed(() =>
   computeArtistInitials(artistHeadline.value || concert.value?.title),
@@ -575,7 +558,10 @@ const handleShare = async () => {
     url: shareUrl,
   };
 
-  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
     try {
       await navigator.share(shareData);
       void trackDiscoveryEvent('concert_share', {

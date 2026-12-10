@@ -16,6 +16,7 @@ import { UpdateConcertDto } from './dto/update-concert.dto';
 import { ListConcertsDto } from './dto/list-concerts.dto';
 import { Venue } from '../venues/entities/venue.entity';
 import { Band } from '../bands/entities/band.entity';
+import { BandService } from '../bands/band.service';
 import {
   ConcertBandLineup,
   PerformanceRole,
@@ -68,6 +69,7 @@ export class ConcertService {
     @InjectRepository(Genre)
     private readonly genreRepository: Repository<Genre>,
     private readonly configService: ConfigService,
+    private readonly bandService: BandService,
   ) {}
 
   async findAll(query: ListConcertsDto, currentUser?: User) {
@@ -827,7 +829,8 @@ export class ConcertService {
       dto.endsAt !== undefined ||
       dto.venueId !== undefined ||
       dto.description !== undefined ||
-      dto.ticketUrl !== undefined;
+      dto.ticketUrl !== undefined ||
+      dto.lineupArtistNames !== undefined;
 
     if (contentChanged && dto.resumeSyncUpdates) {
       throw new BadRequestException(
@@ -887,21 +890,58 @@ export class ConcertService {
       update.isFeatured = dto.isFeatured;
     }
 
-    const result = await this.concertRepository
-      .createQueryBuilder()
-      .update(Concert)
-      .set(update)
-      .where('id = :id', { id })
-      .andWhere('version = :expectedVersion', {
-        expectedVersion: dto.expectedVersion,
-      })
-      .execute();
-
-    if (result.affected !== 1) {
-      throw new ConflictException(
-        'Concert changed while the update was being saved. Refresh and try again.',
-      );
+    let resolvedBands: Band[] | undefined;
+    if (dto.lineupArtistNames !== undefined) {
+      const seenNames = new Set<string>();
+      const cleanedNames: string[] = [];
+      for (const rawName of dto.lineupArtistNames) {
+        const trimmed = rawName.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seenNames.has(key)) continue;
+        seenNames.add(key);
+        cleanedNames.push(trimmed);
+      }
+      resolvedBands =
+        cleanedNames.length > 0
+          ? await this.bandService.findOrCreateManyByName(cleanedNames)
+          : [];
     }
+
+    await this.concertRepository.manager.transaction(async (manager) => {
+      const result = await manager
+        .createQueryBuilder()
+        .update(Concert)
+        .set(update)
+        .where('id = :id', { id })
+        .andWhere('version = :expectedVersion', {
+          expectedVersion: dto.expectedVersion,
+        })
+        .execute();
+
+      if (result.affected !== 1) {
+        throw new ConflictException(
+          'Concert changed while the update was being saved. Refresh and try again.',
+        );
+      }
+
+      if (resolvedBands !== undefined) {
+        await manager.delete(ConcertBandLineup, { concertId: id });
+        if (resolvedBands.length > 0) {
+          const lineupEntries = resolvedBands.map((band, index) => {
+            const entry = new ConcertBandLineup();
+            entry.concertId = id;
+            entry.bandId = band.id;
+            entry.band = band;
+            entry.performanceOrder = index;
+            entry.performanceRole =
+              index === 0 ? PerformanceRole.HEADLINER : PerformanceRole.SUPPORT;
+            return entry;
+          });
+          await manager.save(ConcertBandLineup, lineupEntries);
+        }
+      }
+    });
 
     return this.findOneAdmin(id);
   }

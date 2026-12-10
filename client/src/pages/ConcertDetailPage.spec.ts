@@ -1,8 +1,4 @@
-import {
-  enableAutoUnmount,
-  flushPromises,
-  mount,
-} from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConcertApiItem } from '../types/concerts';
 import ConcertDetailPage from './ConcertDetailPage.vue';
@@ -92,7 +88,9 @@ describe('ConcertDetailPage', () => {
     // Venue & Google Maps Directions
     const venueSection = wrapper.get('[data-testid="venue-section"]');
     expect(venueSection.text()).toContain('Lincoln Theatre');
-    expect(venueSection.text()).toContain('126 E Cabarrus St, Raleigh, NC 27601');
+    expect(venueSection.text()).toContain(
+      '126 E Cabarrus St, Raleigh, NC 27601',
+    );
     expect(venueSection.text()).toContain('Capacity: 750');
 
     const mapsLink = wrapper.get('[data-testid="google-maps-link"]');
@@ -127,7 +125,9 @@ describe('ConcertDetailPage', () => {
     });
     await flushPromises();
 
-    expect(wrapper.find('[data-testid="poster-lightbox"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="poster-lightbox"]').exists()).toBe(
+      false,
+    );
     await wrapper.get('.concert-detail__poster').trigger('click');
     expect(wrapper.find('[data-testid="poster-lightbox"]').exists()).toBe(true);
   });
@@ -267,11 +267,59 @@ describe('ConcertDetailPage', () => {
     expect(document.getElementById('nido-event-jsonld')).toBeNull();
     expect(document.title).toBe('EZ Vibes Concerts');
   });
+
+  it('prioritizes clean concert.title over stale JamBase-polluted lineup band names in h1 and document title', async () => {
+    api.fetchConcertById.mockResolvedValue(
+      buildConcert({
+        title: 'Yarn',
+        lineup: [
+          {
+            performanceRole: 'headliner',
+            performanceOrder: 0,
+            band: {
+              id: 'band-polluted',
+              name: 'Yarn at Lincoln Theatre (Dec 19, 2026)',
+              slug: 'yarn-at-lincoln-theatre-dec-19-2026',
+            },
+          },
+        ],
+      }),
+    );
+
+    const wrapper = mount(ConcertDetailPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.get('.concert-detail__artist').text()).toBe('Yarn');
+    expect(wrapper.find('.concert-detail__subtitle').exists()).toBe(false);
+    expect(document.title).toBe('Yarn at Lincoln Theatre | EZ Vibes Concerts');
+  });
+
+  it('prioritizes concert.title when editorialLockedAt is set', async () => {
+    api.fetchConcertById.mockResolvedValue(
+      buildConcert({
+        title: 'Yarn & Friends Holiday Show',
+        editorialLockedAt: '2026-10-01T12:00:00.000Z',
+      }),
+    );
+
+    const wrapper = mount(ConcertDetailPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.get('.concert-detail__artist').text()).toBe(
+      'Yarn & Friends Holiday Show',
+    );
+    expect(wrapper.find('.concert-detail__subtitle').exists()).toBe(false);
+    expect(document.title).toBe(
+      'Yarn & Friends Holiday Show at Lincoln Theatre | EZ Vibes Concerts',
+    );
+  });
 });
 
-function buildConcert(
-  overrides: Partial<ConcertApiItem> = {},
-): ConcertApiItem {
+function buildConcert(overrides: Partial<ConcertApiItem> = {}): ConcertApiItem {
   return {
     id: 'concert-101',
     title: 'Raleigh Electronic Night',

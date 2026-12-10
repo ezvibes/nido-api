@@ -124,7 +124,7 @@ describe('AdminConcertController HTTP contract', () => {
     });
   });
 
-  it('trims admin text fields before passing them to the service', async () => {
+  it('trims admin text fields and lineupArtistNames before passing them to the service', async () => {
     concertService.updateAdmin.mockResolvedValue({
       id: 'concert-1',
       version: 4,
@@ -137,6 +137,7 @@ describe('AdminConcertController HTTP contract', () => {
         expectedVersion: 3,
         title: '  Updated title  ',
         genre: '  Rock  ',
+        lineupArtistNames: ['  Yarn  ', '  Dune Dogs  '],
       })
       .expect(200);
 
@@ -144,6 +145,7 @@ describe('AdminConcertController HTTP contract', () => {
       expectedVersion: 3,
       title: 'Updated title',
       genre: 'Rock',
+      lineupArtistNames: ['Yarn', 'Dune Dogs'],
     });
   });
 
@@ -165,6 +167,20 @@ describe('AdminConcertController HTTP contract', () => {
     [
       'null sync-resume command',
       { expectedVersion: 3, resumeSyncUpdates: null },
+    ],
+    [
+      'whitespace-only lineup artist name',
+      { expectedVersion: 3, lineupArtistNames: ['Yarn', '   '] },
+    ],
+    [
+      'more than 20 lineup artists',
+      {
+        expectedVersion: 3,
+        lineupArtistNames: Array.from(
+          { length: 21 },
+          (_, idx) => `Band ${idx}`,
+        ),
+      },
     ],
   ])('rejects %s before calling the service', async (_caseName, payload) => {
     await request(app.getHttpServer())

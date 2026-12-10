@@ -22,6 +22,7 @@ import {
   type VenueListItem,
 } from '../composables/useApi';
 import { evaluateConcertCompleteness } from '../utils/concert-completeness';
+import { extractOrderedArtistNames } from '../utils/concert-presentation';
 import { resolvePosterUrl, type ConcertApiItem } from '../types/concerts';
 
 const { user } = useAuth();
@@ -53,12 +54,14 @@ const archiveCandidate = ref<ConcertApiItem | null>(null);
 const closeEditorButton = ref<HTMLButtonElement | null>(null);
 const archiveCancelButton = ref<HTMLButtonElement | null>(null);
 const editPosterFile = ref<File | null>(null);
+const editPosterInput = ref<HTMLInputElement | null>(null);
 
 // Create Concert Modal State
 const isCreating = ref(false);
 const closeCreateButton = ref<HTMLButtonElement | null>(null);
 const isSavingNew = ref(false);
 const createPosterFile = ref<File | null>(null);
+const createPosterInput = ref<HTMLInputElement | null>(null);
 const createForm = reactive({
   title: '',
   genre: '',
@@ -72,9 +75,11 @@ let editorTrigger: HTMLElement | null = null;
 let createTrigger: HTMLElement | null = null;
 let archiveTrigger: HTMLElement | null = null;
 let latestLoadRequest = 0;
+let initialEditLineup = '';
 
 const form = reactive({
   title: '',
+  lineup: '',
   genre: '',
   startsAt: '',
   endsAt: '',
@@ -304,6 +309,20 @@ async function loadReferences() {
   }
 }
 
+function resetCreatePosterInput() {
+  createPosterFile.value = null;
+  if (createPosterInput.value) {
+    createPosterInput.value.value = '';
+  }
+}
+
+function resetEditPosterInput() {
+  editPosterFile.value = null;
+  if (editPosterInput.value) {
+    editPosterInput.value.value = '';
+  }
+}
+
 function openCreateModal() {
   createTrigger = document.activeElement as HTMLElement | null;
   createForm.title = '';
@@ -312,14 +331,14 @@ function openCreateModal() {
   createForm.endsAt = '';
   createForm.venueId = venues.value[0]?.id || '';
   createForm.description = '';
-  createPosterFile.value = null;
+  resetCreatePosterInput();
   isCreating.value = true;
   void nextTick(() => closeCreateButton.value?.focus());
 }
 
 function closeCreateModal() {
   isCreating.value = false;
-  createPosterFile.value = null;
+  resetCreatePosterInput();
   void nextTick(() => createTrigger?.focus());
 }
 
@@ -401,8 +420,10 @@ async function saveCreateConcert() {
 function openEditor(concert: ConcertApiItem) {
   editorTrigger = document.activeElement as HTMLElement | null;
   editing.value = concert;
-  editPosterFile.value = null;
+  resetEditPosterInput();
   form.title = concert.title;
+  initialEditLineup = extractOrderedArtistNames(concert.lineup).join(', ');
+  form.lineup = initialEditLineup;
   form.genre = concert.genre;
   form.startsAt = toEasternInput(concert.startsAt);
   form.endsAt = toEasternInput(concert.endsAt);
@@ -414,7 +435,7 @@ function openEditor(concert: ConcertApiItem) {
 
 function closeEditor() {
   editing.value = null;
-  editPosterFile.value = null;
+  resetEditPosterInput();
   void nextTick(() => editorTrigger?.focus());
 }
 
@@ -535,6 +556,13 @@ async function saveEditor() {
     return;
   }
 
+  const parsedLineup = form.lineup
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const lineupChanged = form.lineup.trim() !== initialEditLineup;
+  const pendingPosterFile = editPosterFile.value;
+
   const updated = await update(
     editing.value,
     {
@@ -551,18 +579,19 @@ async function saveEditor() {
       venueId: form.venueId || null,
       description: form.description.trim() || null,
       ticketUrl: form.ticketUrl.trim() || null,
+      ...(lineupChanged ? { lineupArtistNames: parsedLineup } : {}),
     },
     `Saved changes to ${form.title.trim()}.`,
   );
 
   if (updated) {
-    if (editPosterFile.value) {
+    if (pendingPosterFile) {
       try {
         const authToken = await token();
         await uploadConcertPoster(
           authToken,
           currentConcertId,
-          editPosterFile.value,
+          pendingPosterFile,
         );
         notice.value = `Saved changes and uploaded new poster for ${form.title.trim()}.`;
         await load();
@@ -573,6 +602,7 @@ async function saveEditor() {
         );
       }
     }
+    resetEditPosterInput();
     closeEditor();
   }
 }
@@ -1000,6 +1030,7 @@ onMounted(async () => {
               <p class="poster-hint">Selected artwork for this new concert.</p>
             </div>
             <input
+              ref="createPosterInput"
               type="file"
               accept="image/*"
               @change="handleCreatePosterSelect"
@@ -1065,6 +1096,13 @@ onMounted(async () => {
           <label class="field field--wide"
             ><span>Title</span><input v-model="form.title" required
           /></label>
+          <label class="field field--wide"
+            ><span>Lineup / Artists</span
+            ><input
+              v-model="form.lineup"
+              data-testid="edit-lineup-input"
+              placeholder="e.g. Yarn, Dune Dogs (comma-separated)"
+          /></label>
           <GenreCombobox
             v-model="form.genre"
             :options="genres"
@@ -1105,8 +1143,10 @@ onMounted(async () => {
               </p>
             </div>
             <input
+              ref="editPosterInput"
               type="file"
               accept="image/*"
+              data-testid="edit-poster-input"
               @change="handleEditPosterSelect"
             />
             <p v-if="editPosterFile" class="file-selected-name">
@@ -1531,16 +1571,17 @@ textarea {
 }
 .dialog-backdrop {
   position: fixed;
-  z-index: 30;
+  z-index: 100;
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 1rem;
+  overflow-y: auto;
+  padding: 1.5rem 1rem;
   background: rgba(20, 25, 30, 0.55);
 }
 .editor {
   width: min(42rem, 100%);
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 3rem);
   overflow-y: auto;
   border-radius: 6px;
   background: white;
