@@ -1,4 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { FirebaseAuthGuard } from '../../auth/firebase-auth/firebase-auth.guard';
@@ -9,11 +12,13 @@ import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
 import { AgentSupervisorController } from './agent-supervisor.controller';
 import { AgentSupervisorService } from './agent-supervisor.service';
 import { WorkflowRunnerService } from './workflow-runner.service';
+import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.service';
 
 describe('AgentSupervisorController', () => {
   let controller: AgentSupervisorController;
   let userService: { syncFromToken: jest.Mock };
   let workflowRunnerService: { replayRun: jest.Mock };
+  let dispatcher: { assertConfigured: jest.Mock; dispatchRun: jest.Mock };
   let agentOpsPersistence: {
     listRuns: jest.Mock;
     listApprovalRequests: jest.Mock;
@@ -27,6 +32,7 @@ describe('AgentSupervisorController', () => {
     workflowRunnerService = {
       replayRun: jest.fn(),
     };
+    dispatcher = { assertConfigured: jest.fn(), dispatchRun: jest.fn() };
     agentOpsPersistence = {
       listRuns: jest.fn().mockResolvedValue([]),
       listApprovalRequests: jest.fn().mockResolvedValue([]),
@@ -52,6 +58,7 @@ describe('AgentSupervisorController', () => {
           provide: WorkflowRunnerService,
           useValue: workflowRunnerService,
         },
+        { provide: WorkflowTasksDispatcherService, useValue: dispatcher },
       ],
     })
       .overrideGuard(FirebaseAuthGuard)
@@ -74,7 +81,7 @@ describe('AgentSupervisorController', () => {
       email: 'evan@ezvibes.io',
     } as DecodedIdToken;
 
-    it('validates body and delegates replay to WorkflowRunnerService', async () => {
+    it('dispatches the child before returning a successful replay', async () => {
       const childRun = {
         id: '9f96ce70-4e5a-4b95-a2f0-5197825d1e2f',
         parentRunId: parentId,
@@ -95,7 +102,30 @@ describe('AgentSupervisorController', () => {
         initiatedByUserId: 42,
         initiatedByPrincipal: 'evan@ezvibes.io',
       });
+      expect(dispatcher.dispatchRun).toHaveBeenCalledWith(childRun.id);
       expect(result).toBe(childRun);
+    });
+
+    it('does not persist a replay when dispatch is unconfigured', async () => {
+      dispatcher.assertConfigured.mockImplementation(() => {
+        throw new ServiceUnavailableException();
+      });
+
+      await expect(
+        controller.replayOpsRun(parentId, {}, adminToken),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(workflowRunnerService.replayRun).not.toHaveBeenCalled();
+    });
+
+    it('does not report success if enqueue fails', async () => {
+      workflowRunnerService.replayRun.mockResolvedValue({ id: 'child-run' });
+      dispatcher.dispatchRun.mockRejectedValue(
+        new ServiceUnavailableException(),
+      );
+      await expect(
+        controller.replayOpsRun(parentId, {}, adminToken),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(dispatcher.dispatchRun).toHaveBeenCalledWith('child-run');
     });
 
     it('rejects strict-schema violations with BadRequestException', async () => {

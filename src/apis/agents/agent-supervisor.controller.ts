@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  ServiceUnavailableException,
   Sse,
   UseGuards,
 } from '@nestjs/common';
@@ -29,6 +30,7 @@ import { UserService } from '../users/user.service';
 import { AgentSupervisorService } from './agent-supervisor.service';
 import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
 import { WorkflowRunnerService } from './workflow-runner.service';
+import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.service';
 import {
   AgentApprovalStatusSchema,
   AgentRunStatusSchema,
@@ -57,6 +59,8 @@ export class AgentSupervisorController {
     private readonly agentOpsPersistence?: AgentOpsPersistenceService,
     @Optional()
     private readonly workflowRunnerService?: WorkflowRunnerService,
+    @Optional()
+    private readonly workflowTasksDispatcher?: WorkflowTasksDispatcherService,
   ) {}
 
   @Get('status')
@@ -286,7 +290,7 @@ export class AgentSupervisorController {
   @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
   @ApiOperation({
     summary:
-      'Create a queued child replay run from a prior agent_run, preserving succeeded checkpoints before fromStepKey',
+      'Queue a child replay run from a prior agent_run, preserving succeeded checkpoints before fromStepKey',
   })
   @ApiParam({ name: 'id', description: 'Parent AgentRun UUID' })
   async replayOpsRun(
@@ -305,13 +309,21 @@ export class AgentSupervisorController {
       );
     }
 
+    if (!this.workflowTasksDispatcher) {
+      throw new ServiceUnavailableException(
+        'Workflow task dispatch unavailable.',
+      );
+    }
+    this.workflowTasksDispatcher.assertConfigured();
     const profile = await this.userService.syncFromToken(user);
-    return this.workflowRunnerService.replayRun(id, {
+    const childRun = await this.workflowRunnerService.replayRun(id, {
       fromStepKey: parsed.data.fromStepKey,
       dryRun: parsed.data.dryRun,
       initiatedByUserId: profile.id,
       initiatedByPrincipal: user?.email ?? user?.uid ?? null,
     });
+    await this.workflowTasksDispatcher.dispatchRun(childRun.id);
+    return childRun;
   }
 
   @Sse('stream')

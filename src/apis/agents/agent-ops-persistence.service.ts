@@ -3,9 +3,10 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, Repository } from 'typeorm';
+import { FindOptionsWhere, Repository, UpdateQueryBuilder } from 'typeorm';
 import {
   AgentApprovalOutputType,
   AgentApprovalOutputTypeSchema,
@@ -28,6 +29,12 @@ import {
 import { AgentApprovalRequest } from './entities/agent-approval-request.entity';
 import { AgentRunEvent } from './entities/agent-run-event.entity';
 import { AgentRun } from './entities/agent-run.entity';
+
+export class WorkflowLeaseLostError extends ServiceUnavailableException {
+  constructor(runId: string) {
+    super(`Workflow run ${runId} is no longer leased by this worker.`);
+  }
+}
 
 const REDACTED_VALUE = '[REDACTED]';
 
@@ -395,6 +402,47 @@ export class AgentOpsPersistenceService {
     }
 
     return this.runRepo.save(run);
+  }
+
+  async updateLeasedWorkflowRun(
+    runId: string,
+    leaseOwner: string,
+    patch: Pick<
+      UpdateAgentRunInput,
+      | 'currentStepKey'
+      | 'stepCheckpoints'
+      | 'aiInvoked'
+      | 'usageTotals'
+      | 'leaseOwner'
+      | 'leaseExpiresAt'
+      | 'outputSummary'
+      | 'terminalErrorCategory'
+    > & { status?: 'succeeded' | 'failed'; completedAt?: Date },
+  ): Promise<void> {
+    const values = { ...patch };
+    if (patch.stepCheckpoints !== undefined) {
+      values.stepCheckpoints = sanitizeStepCheckpoints(patch.stepCheckpoints);
+    }
+    if (patch.usageTotals !== undefined && patch.usageTotals !== null) {
+      values.usageTotals = AgentUsageTotalsSchema.parse(patch.usageTotals);
+    }
+    if (patch.outputSummary !== undefined && patch.outputSummary !== null) {
+      values.outputSummary = sanitizeAgentMetadata(patch.outputSummary);
+    }
+    const result = await this.runRepo
+      .createQueryBuilder()
+      .update(AgentRun)
+      // TypeORM binds these sanitized JSONB values as parameters, but its
+      // recursive partial type cannot represent arbitrary JSON object keys.
+      .set(values as Parameters<UpdateQueryBuilder<AgentRun>['set']>[0])
+      .where('id = :id', { id: runId })
+      .andWhere("status = 'running'")
+      .andWhere('lease_owner = :leaseOwner', { leaseOwner })
+      .andWhere('lease_expires_at > NOW()')
+      .execute();
+    if (result.affected !== 1) {
+      throw new WorkflowLeaseLostError(runId);
+    }
   }
 
   async transitionRunStatus(

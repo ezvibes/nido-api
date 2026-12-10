@@ -17,6 +17,7 @@ import { AgentSupervisorController } from './agent-supervisor.controller';
 import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
 import { WorkflowRunnerService } from './workflow-runner.service';
 import { WorkflowWorkerController } from './workflow-worker.controller';
+import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.service';
 
 @Global()
 @Module({
@@ -41,6 +42,7 @@ import { WorkflowWorkerController } from './workflow-worker.controller';
     AgentSupervisorService,
     AgentOpsPersistenceService,
     WorkflowRunnerService,
+    WorkflowTasksDispatcherService,
   ],
   exports: [
     AgentSupervisorService,

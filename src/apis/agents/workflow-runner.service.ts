@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   Injectable,
@@ -24,7 +25,10 @@ import {
   createZeroAgentUsageTotals,
   mergeAgentUsageTotals,
 } from '../../common/ai/gemini-usage.util';
-import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
+import {
+  AgentOpsPersistenceService,
+  WorkflowLeaseLostError,
+} from './agent-ops-persistence.service';
 import { AgentRun } from './entities/agent-run.entity';
 
 const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000; // 10 minutes
@@ -266,9 +270,9 @@ export class WorkflowRunnerService {
     runId: string,
     options: ClaimAndExecuteOptions = {},
   ): Promise<WorkflowExecutionResult> {
-    const leaseOwner =
-      options.workerId?.trim() ||
-      `workflow-worker-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    const workerLabel =
+      options.workerId?.trim() || `workflow-worker-${process.pid}`;
+    const leaseOwner = `${workerLabel.slice(0, 90)}:${randomUUID()}`;
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + DEFAULT_LEASE_DURATION_MS);
 
@@ -284,7 +288,7 @@ export class WorkflowRunnerService {
       })
       .where('id = :id', { id: runId })
       .andWhere(`status IN ('queued', 'running')`)
-      .andWhere('(lease_expires_at IS NULL OR lease_expires_at < NOW())')
+      .andWhere('(lease_expires_at IS NULL OR lease_expires_at <= NOW())')
       .execute();
 
     if ((claimResult.affected ?? 0) === 0) {
@@ -320,6 +324,9 @@ export class WorkflowRunnerService {
     if (!run) {
       throw new NotFoundException(`AgentRun ${runId} not found after claim`);
     }
+    if (run.leaseOwner !== leaseOwner) {
+      throw new WorkflowLeaseLostError(runId);
+    }
 
     const workflow = run.workflowId
       ? this.getWorkflow(run.workflowId)
@@ -327,6 +334,7 @@ export class WorkflowRunnerService {
     if (!workflow) {
       return this.finalizeTerminalFailure(
         run,
+        leaseOwner,
         run.workflowId ?? 'unknown',
         null,
         'invariant_violation',
@@ -347,9 +355,13 @@ export class WorkflowRunnerService {
       const customLeaseExpiresAt = new Date(
         Date.now() + workflow.leaseDurationMs,
       );
-      await this.agentOpsPersistence.updateRun(run.id, {
-        leaseExpiresAt: customLeaseExpiresAt,
-      });
+      await this.agentOpsPersistence.updateLeasedWorkflowRun(
+        run.id,
+        leaseOwner,
+        {
+          leaseExpiresAt: customLeaseExpiresAt,
+        },
+      );
       run.leaseExpiresAt = customLeaseExpiresAt;
     }
 
@@ -389,6 +401,7 @@ export class WorkflowRunnerService {
       if (forceRunFromIndex === -1) {
         return this.finalizeTerminalFailure(
           run,
+          leaseOwner,
           workflow.workflowId,
           options.fromStepKey,
           'invariant_violation',
@@ -427,9 +440,13 @@ export class WorkflowRunnerService {
         activeStepAiInvoked = step.executorType === 'agent';
         activeStepFallbackUsed = false;
 
-        await this.agentOpsPersistence.updateRun(run.id, {
-          currentStepKey: step.stepKey,
-        });
+        await this.agentOpsPersistence.updateLeasedWorkflowRun(
+          run.id,
+          leaseOwner,
+          {
+            currentStepKey: step.stepKey,
+          },
+        );
 
         const parsedInput = step.inputSchema.safeParse(currentInput);
         if (!parsedInput.success) {
@@ -517,12 +534,16 @@ export class WorkflowRunnerService {
         const persistedUsageTotals =
           usageTotals ?? (!aiInvoked ? createZeroAgentUsageTotals() : null);
 
-        await this.agentOpsPersistence.updateRun(run.id, {
-          currentStepKey: step.stepKey,
-          stepCheckpoints: checkpoints,
-          aiInvoked,
-          usageTotals: persistedUsageTotals,
-        });
+        await this.agentOpsPersistence.updateLeasedWorkflowRun(
+          run.id,
+          leaseOwner,
+          {
+            currentStepKey: step.stepKey,
+            stepCheckpoints: checkpoints,
+            aiInvoked,
+            usageTotals: persistedUsageTotals,
+          },
+        );
 
         await this.agentOpsPersistence.appendEvent({
           runId: run.id,
@@ -544,23 +565,23 @@ export class WorkflowRunnerService {
         usageTotals ?? (!aiInvoked ? createZeroAgentUsageTotals() : null);
       const outputSummary = normalizeOutputSummary(currentInput);
 
-      await this.agentOpsPersistence.updateRun(run.id, {
-        currentStepKey: null,
-        stepCheckpoints: checkpoints,
-        aiInvoked,
-        usageTotals: finalUsageTotals,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-      });
-
-      const finalRun = await this.agentOpsPersistence.transitionRunStatus(
+      await this.agentOpsPersistence.updateLeasedWorkflowRun(
         run.id,
-        'succeeded',
+        leaseOwner,
         {
+          status: 'succeeded',
+          completedAt: new Date(),
           outputSummary,
+          currentStepKey: null,
+          stepCheckpoints: checkpoints,
+          aiInvoked,
           usageTotals: finalUsageTotals,
+          leaseOwner: null,
+          leaseExpiresAt: null,
         },
       );
+
+      const finalRun = await this.runRepo.findOneByOrFail({ id: run.id });
 
       await this.agentOpsPersistence.appendEvent({
         runId: run.id,
@@ -580,6 +601,7 @@ export class WorkflowRunnerService {
         stepsSkipped,
       };
     } catch (error) {
+      if (error instanceof WorkflowLeaseLostError) throw error;
       const category = classifyStepError(error);
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -597,13 +619,17 @@ export class WorkflowRunnerService {
 
       const retryable = isRetryableErrorCategory(category);
       if (retryable && run.attemptCount < run.maxAttempts) {
-        await this.agentOpsPersistence.updateRun(run.id, {
-          stepCheckpoints: checkpoints,
-          aiInvoked,
-          usageTotals,
-          leaseOwner: null,
-          leaseExpiresAt: null,
-        });
+        await this.agentOpsPersistence.updateLeasedWorkflowRun(
+          run.id,
+          leaseOwner,
+          {
+            stepCheckpoints: checkpoints,
+            aiInvoked,
+            usageTotals,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          },
+        );
 
         this.logger.warn(
           `Retryable workflow failure in "${workflow.workflowId}" (run=${run.id}, step=${activeStepKey ?? 'unknown'}, category=${category}, attempt=${run.attemptCount}/${run.maxAttempts}): ${errorMessage}`,
@@ -614,6 +640,7 @@ export class WorkflowRunnerService {
 
       return this.finalizeTerminalFailure(
         run,
+        leaseOwner,
         workflow.workflowId,
         activeStepKey,
         category,
@@ -757,6 +784,7 @@ export class WorkflowRunnerService {
 
   private async finalizeTerminalFailure(
     run: AgentRun,
+    leaseOwner: string,
     workflowId: string,
     failedStepKey: string | null,
     category: WorkflowErrorCategory,
@@ -770,7 +798,10 @@ export class WorkflowRunnerService {
     const finalUsageTotals =
       usageTotals ?? (!aiInvoked ? createZeroAgentUsageTotals() : null);
 
-    await this.agentOpsPersistence.updateRun(run.id, {
+    await this.agentOpsPersistence.updateLeasedWorkflowRun(run.id, leaseOwner, {
+      status: 'failed',
+      completedAt: new Date(),
+      terminalErrorCategory: category,
       stepCheckpoints: checkpoints,
       aiInvoked,
       usageTotals: finalUsageTotals,
@@ -778,14 +809,7 @@ export class WorkflowRunnerService {
       leaseExpiresAt: null,
     });
 
-    const failedRun = await this.agentOpsPersistence.transitionRunStatus(
-      run.id,
-      'failed',
-      {
-        terminalErrorCategory: category,
-        usageTotals: finalUsageTotals,
-      },
-    );
+    const failedRun = await this.runRepo.findOneByOrFail({ id: run.id });
 
     await this.agentOpsPersistence.appendEvent({
       runId: run.id,

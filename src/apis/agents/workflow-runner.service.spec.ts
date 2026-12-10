@@ -34,6 +34,7 @@ describe('WorkflowRunnerService', () => {
     create: jest.Mock;
     save: jest.Mock;
     findOne: jest.Mock;
+    findOneByOrFail: jest.Mock;
     find: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
@@ -85,9 +86,15 @@ describe('WorkflowRunnerService', () => {
         }
         return Promise.resolve(null);
       }),
+      findOneByOrFail: jest.fn(async ({ id }: { id: string }) => {
+        const run = runsStore.get(id);
+        if (!run) throw new Error('Missing run');
+        return { ...run };
+      }),
       find: jest.fn(() => Promise.resolve(Array.from(runsStore.values()))),
       createQueryBuilder: jest.fn(() => {
         let targetId: string | undefined;
+        let expectedLeaseOwner: string | undefined;
         let setValues: Record<string, unknown> = {};
         const qb: {
           update: jest.Mock;
@@ -105,11 +112,27 @@ describe('WorkflowRunnerService', () => {
             const existing = runsStore.get(targetId);
             if (!existing) return Promise.resolve({ affected: 0 });
             const now = new Date();
+            if (expectedLeaseOwner !== undefined) {
+              if (
+                existing.status !== 'running' ||
+                existing.leaseOwner !== expectedLeaseOwner ||
+                !existing.leaseExpiresAt ||
+                existing.leaseExpiresAt <= now
+              ) {
+                return Promise.resolve({ affected: 0 });
+              }
+              runsStore.set(targetId, {
+                ...existing,
+                ...setValues,
+                updatedAt: now,
+              });
+              return Promise.resolve({ affected: 1 });
+            }
             const statusEligible =
               existing.status === 'queued' || existing.status === 'running';
             const leaseEligible =
               !existing.leaseExpiresAt ||
-              existing.leaseExpiresAt.getTime() < now.getTime();
+              existing.leaseExpiresAt.getTime() <= now.getTime();
             if (!statusEligible || !leaseEligible) {
               return Promise.resolve({ affected: 0 });
             }
@@ -137,7 +160,14 @@ describe('WorkflowRunnerService', () => {
             return qb;
           },
         );
-        qb.andWhere.mockReturnValue(qb);
+        qb.andWhere.mockImplementation(
+          (clause: string, params?: { leaseOwner?: string }) => {
+            if (clause === 'lease_owner = :leaseOwner') {
+              expectedLeaseOwner = params?.leaseOwner;
+            }
+            return qb;
+          },
+        );
         return qb;
       }),
     };
@@ -303,6 +333,40 @@ describe('WorkflowRunnerService', () => {
   });
 
   describe('claimAndExecuteRun', () => {
+    it('rejects a stale checkpoint without overwriting the replacement lease or emitting failure', async () => {
+      const workflow = buildSampleWorkflow();
+      const step = workflow.steps[0];
+      service.registerWorkflow(workflow);
+      const { run } = await service.startOrDeduplicateRun({
+        workflowId: workflow.workflowId,
+        inputSummary: { venueSlug: 'pour-house' },
+      });
+      const replacement = 'replacement-worker';
+      step.execute = async () => {
+        const current = runsStore.get(run.id)!;
+        runsStore.set(run.id, {
+          ...current,
+          leaseOwner: replacement,
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          attemptCount: current.attemptCount + 1,
+        });
+        return { items: ['stale-output'] };
+      };
+
+      await expect(service.claimAndExecuteRun(run.id)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(runsStore.get(run.id)).toMatchObject({
+        status: 'running',
+        leaseOwner: replacement,
+        stepCheckpoints: {},
+      });
+      expect(eventsStore.map(({ eventType }) => eventType)).toEqual([
+        'run_queued',
+        'run_started',
+      ]);
+    });
+
     it('executes deterministic steps sequentially, records checkpoints, events, and zero usage totals', async () => {
       service.registerWorkflow(buildSampleWorkflow());
       const { run } = await service.startOrDeduplicateRun({
