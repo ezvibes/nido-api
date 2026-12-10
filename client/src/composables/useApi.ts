@@ -160,6 +160,7 @@ export interface UpdateAdminConcertPayload {
   catalogStatus?: AdminConcertCatalogStatus;
   isFeatured?: boolean;
   resumeSyncUpdates?: boolean;
+  lineupArtistNames?: string[];
 }
 
 export async function fetchAdminConcerts(

@@ -1,11 +1,28 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  CONCERT_TIME_ZONE,
+  parseDateOnlyInTimeZone,
+} from '../../common/concert-time';
+import { inferTimezoneFromLocation } from '../../ingestion/utils/timezone-lookup.util';
 import type {
   ConcertExtractionResult,
   ExtractedArtist as Artist,
   ExtractedVenue as Venue,
 } from '../interfaces/concert-extraction.interface';
-import type { GoogleCalendarEvent } from '../interfaces/google-calendar-event.interface';
+import type {
+  GoogleCalendarEvent,
+  GoogleCalendarEventDateTime,
+} from '../interfaces/google-calendar-event.interface';
+
+const TRAILING_DATE_PAREN_RE =
+  /\s*\((?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{2,4})?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{2}-\d{2})\)\s*$/i;
+
+const VENUE_SUFFIX_KEYWORD_RE =
+  /\b(?:theatre|theater|ballroom|hall|club|tavern|brewery|brewyard|amphitheatre|amphitheater|arena|stadium|pavilion|center|centre|house|lounge|bar|pub|saloon|stage|room|garden|gardens|park|auditorium|opera|conservatory|museum|winery|cidery|distillery|taproom|alley|cradle|motorco|ritz|dpac|orange peel|evening muse|visulite|fillmore|caverns|bowl|live|venue)\b/i;
+
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MIDNIGHT_UTC_RE = /^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z$/i;
 
 interface ExtractionContext {
   customPrompt?: string;
@@ -269,8 +286,13 @@ export class GeminiConcertExtractorService {
     const policy = this.getExtractionPolicy();
     const fallback = this.buildHeuristicExtraction(fallbackEvent);
 
-    const artists = this.normalizeArtists(payload.artists, fallback.artists);
     const venues = this.normalizeVenues(payload.venues, fallback.venues);
+    const venueNames = venues.map((venue) => venue.name).filter(Boolean);
+    const artists = this.normalizeArtists(
+      payload.artists,
+      fallback.artists,
+      venueNames,
+    );
     const guidanceQuestions = Array.isArray(payload.guidanceQuestions)
       ? payload.guidanceQuestions
           .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -292,17 +314,34 @@ export class GeminiConcertExtractorService {
       (policy.requireVenue && venues.length === 0) ||
       confidence < policy.minimumConfidence;
 
+    const rawTitle = this.normalizeText(payload.title);
+    const title =
+      (rawTitle
+        ? this.sanitizeConcertTitle(rawTitle, venueNames)
+        : undefined) || fallback.title;
     const genre = this.normalizeGenre(
       this.normalizeText(payload.genre) || fallback.genre,
       policy.allowedGenres,
     );
+    const timeZone = this.resolveEventTimeZone(fallbackEvent, venues);
 
     return {
-      title: this.normalizeText(payload.title) || fallback.title,
+      title,
       genre,
-      startsAt: this.normalizeIso(payload.startsAt) || fallback.startsAt,
+      startsAt:
+        this.normalizeExtractionDate(
+          payload.startsAt,
+          fallbackEvent.start,
+          timeZone,
+        ) || fallback.startsAt,
       endsAt:
-        this.normalizeNullableIso(payload.endsAt) ?? fallback.endsAt ?? null,
+        this.normalizeExtractionNullableDate(
+          payload.endsAt,
+          fallbackEvent.end,
+          timeZone,
+        ) ??
+        fallback.endsAt ??
+        null,
       description: this.trimDescription(
         this.normalizeOptionalText(payload.description) ??
           fallback.description ??
@@ -331,13 +370,16 @@ export class GeminiConcertExtractorService {
     > = {},
   ): ConcertExtractionResult {
     const policy = this.getExtractionPolicy();
-    const title = (event.summary || 'Untitled concert').trim();
-    const startsAt = this.resolveStartDate(event);
-    const endsAt = this.resolveEndDate(event);
-
+    const rawTitle = (event.summary || 'Untitled concert').trim();
     const venue = this.parseVenueFromLocation(event.location);
-    const artists = this.extractArtistsFromTitle(title);
     const venues: Venue[] = venue ? [venue] : [];
+    const venueNames = venues.map((entry) => entry.name).filter(Boolean);
+    const title = this.sanitizeConcertTitle(rawTitle, venueNames) || rawTitle;
+    const timeZone = this.resolveEventTimeZone(event, venues);
+    const startsAt = this.resolveStartDate(event, timeZone);
+    const endsAt = this.resolveEndDate(event, timeZone);
+
+    const artists = this.extractArtistsFromTitle(rawTitle, venueNames);
 
     const genre = this.deriveGenre(
       title,
@@ -406,20 +448,127 @@ export class GeminiConcertExtractorService {
     return body.slice(0, 500);
   }
 
-  private extractArtistsFromTitle(title: string): Artist[] {
-    const match = title.match(
-      /(?:with|feat\.?|featuring|headliner:?|lineup:?)[\s:]+([^|@]+)/i,
-    );
-
-    if (!match?.[1]) {
-      return title.trim() ? [{ name: title.trim() }] : [];
+  private extractArtistsFromTitle(
+    title: string,
+    venueNames: string[] = [],
+  ): Artist[] {
+    const sanitized = this.sanitizeConcertTitle(title, venueNames);
+    if (!sanitized) {
+      return [];
     }
 
-    return match[1]
-      .split(/,|&|\+/)
+    const parts = this.splitArtistNames(sanitized);
+    return parts.map((name) => ({ name }));
+  }
+
+  private sanitizeConcertTitle(raw: string, venueNames: string[] = []): string {
+    const { stripped, hadTrailingDate } = this.stripTrailingDateSuffix(raw);
+    const withoutVenue = this.stripTrailingVenueSuffix(
+      stripped,
+      venueNames,
+      hadTrailingDate,
+    );
+    return this.normalizeCoBillSeparators(withoutVenue);
+  }
+
+  private stripTrailingDateSuffix(value: string): {
+    stripped: string;
+    hadTrailingDate: boolean;
+  } {
+    let current = value.trim();
+    let hadTrailingDate = false;
+    while (TRAILING_DATE_PAREN_RE.test(current)) {
+      const next = current.replace(TRAILING_DATE_PAREN_RE, '').trim();
+      if (!next || next === current) break;
+      current = next;
+      hadTrailingDate = true;
+    }
+    return { stripped: current, hadTrailingDate };
+  }
+
+  private stripTrailingVenueSuffix(
+    value: string,
+    venueNames: string[],
+    hadTrailingDate: boolean,
+  ): string {
+    let current = value.trim();
+    if (!current) return current;
+
+    const cleanedVenues = venueNames
       .map((name) => name.trim())
-      .filter(Boolean)
-      .map((name) => ({ name }));
+      .filter((name) => name.length > 0);
+
+    for (const venueName of cleanedVenues) {
+      const escaped = this.escapeRegExp(venueName);
+      const exactVenueRe = new RegExp(
+        `^(.+?)\\s*(?:\\s+(?:at|@)\\s+|@\\s*)${escaped}(?:\\s*[-–—|,].*)?$`,
+        'i',
+      );
+      const match = current.match(exactVenueRe);
+      if (match?.[1]?.trim()) {
+        return match[1].trim();
+      }
+    }
+
+    const atSymbolMatch = current.match(/^(.+?)\s+@\s+(.+)$/);
+    if (atSymbolMatch?.[1]?.trim()) {
+      return atSymbolMatch[1].trim();
+    }
+
+    const atWordMatch = current.match(/^(.+)\s+at\s+([^@]+)$/i);
+    if (atWordMatch?.[1]?.trim() && atWordMatch?.[2]?.trim()) {
+      const prefix = atWordMatch[1].trim();
+      const suffix = atWordMatch[2].trim();
+      const suffixLower = suffix.toLowerCase();
+      const overlapsResolvedVenue =
+        suffixLower.length >= 4 &&
+        cleanedVenues.some((venueName) => {
+          const venueLower = venueName.toLowerCase();
+          return (
+            venueLower.includes(suffixLower) || suffixLower.includes(venueLower)
+          );
+        });
+
+      if (
+        hadTrailingDate ||
+        overlapsResolvedVenue ||
+        VENUE_SUFFIX_KEYWORD_RE.test(suffix)
+      ) {
+        current = prefix;
+      }
+    }
+
+    return current;
+  }
+
+  private normalizeCoBillSeparators(value: string): string {
+    return value
+      .replace(/\s+(?:w\/|with)\s+/gi, ', ')
+      .replace(/\s*,\s*/g, ', ')
+      .replace(/,\s*,+/g, ', ')
+      .replace(/^,\s*|,\s*$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+
+  private splitArtistNames(sanitizedValue: string): string[] {
+    const seen = new Set<string>();
+    const names: string[] = [];
+
+    for (const rawPart of sanitizedValue.split(',')) {
+      const cleaned = rawPart.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(cleaned);
+    }
+
+    return names;
+  }
+
+  private escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
   private deriveGenre(
@@ -485,6 +634,9 @@ export class GeminiConcertExtractorService {
       'Rules:',
       '- Extract only from provided event payload and context.',
       '- Never invent private personal data.',
+      '- Strip trailing parenthesized dates (e.g. "(Dec 19, 2026)", "(12/19/2026)") and redundant "at <Venue>" / "@ <Venue>" suffixes from both title and every artists[].name.',
+      '- Normalize "w/" and "with" co-bill separators into comma-separated title and separate artists entries (e.g. "Yarn w/ Dune Dogs at Lincoln Theatre (Dec 19, 2026)" -> title: "Yarn, Dune Dogs", artists: [{"name":"Yarn"},{"name":"Dune Dogs"}]). Never split normal band names containing "&".',
+      '- For date-only all-day events (start.date without start.dateTime), preserve the exact local calendar date in America/New_York (never shift to the previous day via midnight UTC).',
       `- If unknown genre, set genre to "${this.normalizeGenre('Live', policy.allowedGenres)}".`,
       '- If end time is unknown, set endsAt to null.',
       `- Set needsGuidance=true when confidence is below ${policy.minimumConfidence.toFixed(2)}.`,
@@ -509,24 +661,39 @@ export class GeminiConcertExtractorService {
     return Math.min(Math.max(Math.trunc(parsed), min), max);
   }
 
-  private normalizeArtists(value: unknown, fallback: Artist[]): Artist[] {
+  private normalizeArtists(
+    value: unknown,
+    fallback: Artist[],
+    venueNames: string[] = [],
+  ): Artist[] {
     if (!Array.isArray(value)) {
       return fallback;
     }
 
-    const artists = value
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object') return undefined;
-        const record = entry as Record<string, unknown>;
-        const name = this.normalizeText(record.name);
-        if (!name) return undefined;
-        return {
-          name,
-          role: this.normalizeOptionalText(record.role) ?? undefined,
-          genre: this.normalizeOptionalText(record.genre) ?? undefined,
-        };
-      })
-      .filter(Boolean) as Artist[];
+    const seen = new Set<string>();
+    const artists: Artist[] = [];
+
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object') continue;
+      const record = entry as Record<string, unknown>;
+      const rawName = this.normalizeText(record.name);
+      if (!rawName) continue;
+
+      const sanitized = this.sanitizeConcertTitle(rawName, venueNames);
+      const role = this.normalizeOptionalText(record.role) ?? undefined;
+      const genre = this.normalizeOptionalText(record.genre) ?? undefined;
+
+      for (const artistName of this.splitArtistNames(sanitized)) {
+        const key = artistName.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        artists.push({
+          name: artistName,
+          role,
+          genre,
+        });
+      }
+    }
 
     return artists.length ? artists : fallback;
   }
@@ -599,14 +766,94 @@ export class GeminiConcertExtractorService {
     return venue;
   }
 
-  private resolveStartDate(event: GoogleCalendarEvent): string {
-    const value = event.start?.dateTime || event.start?.date || event.created;
-    return this.normalizeIso(value) || new Date().toISOString();
+  private resolveEventTimeZone(
+    event: GoogleCalendarEvent,
+    venues: Venue[] = [],
+  ): string {
+    const eventTimeZone =
+      event.start?.timeZone?.trim() || event.end?.timeZone?.trim();
+    if (eventTimeZone) {
+      return eventTimeZone;
+    }
+
+    const primaryVenue = venues[0];
+    if (primaryVenue) {
+      const inferred = inferTimezoneFromLocation(
+        primaryVenue.state,
+        primaryVenue.city,
+      );
+      if (inferred) {
+        return inferred;
+      }
+    }
+
+    return CONCERT_TIME_ZONE;
   }
 
-  private resolveEndDate(event: GoogleCalendarEvent): string | null {
+  private resolveStartDate(
+    event: GoogleCalendarEvent,
+    timeZone: string = CONCERT_TIME_ZONE,
+  ): string {
+    if (event.start?.dateTime) {
+      return (
+        this.normalizeIso(event.start.dateTime, timeZone) ||
+        new Date().toISOString()
+      );
+    }
+    if (event.start?.date) {
+      return (
+        this.normalizeIso(event.start.date, timeZone) ||
+        new Date().toISOString()
+      );
+    }
     return (
-      this.normalizeNullableIso(event.end?.dateTime || event.end?.date) ?? null
+      this.normalizeIso(event.created, timeZone) || new Date().toISOString()
+    );
+  }
+
+  private resolveEndDate(
+    event: GoogleCalendarEvent,
+    timeZone: string = CONCERT_TIME_ZONE,
+  ): string | null {
+    const value = event.end?.dateTime || event.end?.date;
+    return this.normalizeNullableIso(value, timeZone) ?? null;
+  }
+
+  private normalizeExtractionDate(
+    value: unknown,
+    sourceEventDate: GoogleCalendarEventDateTime | undefined,
+    timeZone: string,
+  ): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+
+    if (DATE_ONLY_RE.test(trimmed)) {
+      return parseDateOnlyInTimeZone(trimmed, timeZone)?.toISOString();
+    }
+
+    if (sourceEventDate?.date && !sourceEventDate?.dateTime) {
+      const midnightMatch = trimmed.match(MIDNIGHT_UTC_RE);
+      if (midnightMatch?.[1]) {
+        return parseDateOnlyInTimeZone(
+          midnightMatch[1],
+          timeZone,
+        )?.toISOString();
+      }
+    }
+
+    return this.normalizeIso(trimmed, timeZone);
+  }
+
+  private normalizeExtractionNullableDate(
+    value: unknown,
+    sourceEventDate: GoogleCalendarEventDateTime | undefined,
+    timeZone: string,
+  ): string | null | undefined {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    return (
+      this.normalizeExtractionDate(value, sourceEventDate, timeZone) ?? null
     );
   }
 
@@ -625,16 +872,29 @@ export class GeminiConcertExtractorService {
     return trimmed.length ? trimmed : null;
   }
 
-  private normalizeIso(value: unknown): string | undefined {
+  private normalizeIso(
+    value: unknown,
+    timeZone: string = CONCERT_TIME_ZONE,
+  ): string | undefined {
     if (typeof value !== 'string') return undefined;
-    const parsed = new Date(value);
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+
+    if (DATE_ONLY_RE.test(trimmed)) {
+      return parseDateOnlyInTimeZone(trimmed, timeZone)?.toISOString();
+    }
+
+    const parsed = new Date(trimmed);
     if (Number.isNaN(parsed.getTime())) return undefined;
     return parsed.toISOString();
   }
 
-  private normalizeNullableIso(value: unknown): string | null | undefined {
+  private normalizeNullableIso(
+    value: unknown,
+    timeZone: string = CONCERT_TIME_ZONE,
+  ): string | null | undefined {
     if (value === undefined) return undefined;
     if (value === null) return null;
-    return this.normalizeIso(value) ?? null;
+    return this.normalizeIso(value, timeZone) ?? null;
   }
 }

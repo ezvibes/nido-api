@@ -139,8 +139,7 @@ import { trackDiscoveryEvent } from '../../utils/analytics';
 import {
   buildOutboundTicketUrl,
   computeArtistInitials,
-  extractOrderedArtistNames,
-  resolveDistinctEventTitle,
+  resolveConcertHeadline,
   resolveGenreThemeVariant,
 } from '../../utils/concert-presentation';
 
@@ -212,19 +211,11 @@ const cardTags = computed(() => {
   });
 });
 
-const artistNames = computed(() =>
-  extractOrderedArtistNames(props.concert.lineup),
-);
+const headlineInfo = computed(() => resolveConcertHeadline(props.concert));
 
-const artistLabel = computed(() =>
-  artistNames.value.length
-    ? artistNames.value.join(' · ')
-    : props.concert.title,
-);
+const artistLabel = computed(() => headlineInfo.value.headline);
 
-const eventLabel = computed(() =>
-  resolveDistinctEventTitle(props.concert.title, artistNames.value),
-);
+const eventLabel = computed(() => headlineInfo.value.distinctTitle);
 
 const primaryVenueName = computed(
   () => primaryVenue.value?.name ?? 'Venue TBD',

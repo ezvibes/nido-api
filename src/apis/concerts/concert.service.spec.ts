@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { ConcertService } from './concert.service';
 import { Concert, ConcertCatalogStatus } from './entities/concert.entity';
+import {
+  ConcertBandLineup,
+  PerformanceRole,
+} from './entities/concert-band-lineup.entity';
 import { ConcertUpvote } from './entities/concert-upvote.entity';
 import { User } from '../users/entities/user.entity';
 import {
@@ -74,6 +78,9 @@ describe('ConcertService', () => {
   const configService = {
     get: jest.fn(),
   };
+  const bandService = {
+    findOrCreateManyByName: jest.fn(),
+  };
 
   let service: ConcertService;
   const owner = { id: 3 } as User;
@@ -81,6 +88,7 @@ describe('ConcertService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     configService.get.mockReturnValue(undefined);
+    bandService.findOrCreateManyByName.mockResolvedValue([]);
     concertRepository.manager.transaction.mockImplementation(
       async (
         callback: (manager: typeof concertRepository.manager) => unknown,
@@ -91,6 +99,7 @@ describe('ConcertService', () => {
       concertUpvoteRepository as any,
       genreRepository as any,
       configService as any,
+      bandService as any,
     );
   });
 
@@ -382,9 +391,8 @@ describe('ConcertService', () => {
       editorialLockedAt: null,
     } as Concert;
     concertRepository.findOne.mockResolvedValue(concert);
-    concertRepository.createQueryBuilder
-      .mockReturnValueOnce(updateQb)
-      .mockReturnValueOnce(responseQb);
+    concertRepository.manager.createQueryBuilder.mockReturnValueOnce(updateQb);
+    concertRepository.createQueryBuilder.mockReturnValueOnce(responseQb);
     updateQb.execute.mockResolvedValue({ affected: 1 });
     responseQb.getCount.mockResolvedValue(1);
     responseQb.getRawAndEntities.mockResolvedValue({
@@ -452,6 +460,71 @@ describe('ConcertService', () => {
         isFeatured: true,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('resolves and replaces ConcertBandLineup when lineupArtistNames is provided to updateAdmin', async () => {
+    const updateQb = createQueryBuilderMock();
+    const responseQb = createQueryBuilderMock();
+    const concert = {
+      id: 'concert-1',
+      title: 'Yarn',
+      genre: 'Americana',
+      version: 3,
+      catalogStatus: ConcertCatalogStatus.ACTIVE,
+      isFeatured: false,
+      editorialLockedAt: null,
+    } as Concert;
+    concertRepository.findOne.mockResolvedValue(concert);
+    bandService.findOrCreateManyByName.mockResolvedValue([
+      { id: 'band-1', name: 'Yarn', slug: 'yarn' },
+      { id: 'band-2', name: 'Dune Dogs', slug: 'dune-dogs' },
+    ]);
+    concertRepository.manager.createQueryBuilder.mockReturnValueOnce(updateQb);
+    concertRepository.createQueryBuilder.mockReturnValueOnce(responseQb);
+    updateQb.execute.mockResolvedValue({ affected: 1 });
+    responseQb.getCount.mockResolvedValue(1);
+    responseQb.getRawAndEntities.mockResolvedValue({
+      entities: [
+        {
+          ...concert,
+          version: 4,
+          editorialLockedAt: new Date(),
+        },
+      ],
+      raw: [{ concert_id: 'concert-1' }],
+    });
+
+    await service.updateAdmin('concert-1', {
+      expectedVersion: 3,
+      title: 'Yarn, Dune Dogs',
+      lineupArtistNames: ['Yarn', 'Dune Dogs', 'yarn'],
+    });
+
+    expect(bandService.findOrCreateManyByName).toHaveBeenCalledWith([
+      'Yarn',
+      'Dune Dogs',
+    ]);
+    expect(concertRepository.manager.delete).toHaveBeenCalledWith(
+      ConcertBandLineup,
+      { concertId: 'concert-1' },
+    );
+    expect(concertRepository.manager.save).toHaveBeenCalledWith(
+      ConcertBandLineup,
+      [
+        expect.objectContaining({
+          concertId: 'concert-1',
+          bandId: 'band-1',
+          performanceOrder: 0,
+          performanceRole: PerformanceRole.HEADLINER,
+        }),
+        expect.objectContaining({
+          concertId: 'concert-1',
+          bandId: 'band-2',
+          performanceOrder: 1,
+          performanceRole: PerformanceRole.SUPPORT,
+        }),
+      ],
+    );
   });
 
   it('creates a concert with empty engagement state', async () => {

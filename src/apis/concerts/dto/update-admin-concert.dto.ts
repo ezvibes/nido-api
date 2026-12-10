@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -123,4 +125,23 @@ export class UpdateAdminConcertDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsBoolean()
   resumeSyncUpdates?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Ordered artist/band names for the concert lineup (first entry is headliner, subsequent entries are support). Replaces existing lineup when provided.',
+    example: ['Yarn', 'Dune Dogs'],
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @Transform(({ value }) =>
+    Array.isArray(value)
+      ? value.map((entry) => (typeof entry === 'string' ? entry.trim() : entry))
+      : value,
+  )
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  @MaxLength(255, { each: true })
+  lineupArtistNames?: string[];
 }

@@ -4,12 +4,10 @@ import { Concert } from './entities/concert.entity';
 import { ConcertUpvote } from './entities/concert-upvote.entity';
 import { Genre } from './entities/genre.entity';
 import { ConcertService } from './concert.service';
-import {
-  ConcertController,
-  SitemapController,
-} from './concert.controller';
+import { ConcertController, SitemapController } from './concert.controller';
 import { AdminConcertController } from './admin-concert.controller';
 import { AuthModule } from '../../auth/auth.module';
+import { BandModule } from '../bands/band.module';
 import { UserModule } from '../users/user.module';
 
 import { ConcertBandLineup } from './entities/concert-band-lineup.entity';
@@ -26,14 +24,11 @@ import { IngestionModule } from '../../ingestion/ingestion.module';
       Genre,
     ]),
     AuthModule,
+    BandModule,
     UserModule,
     IngestionModule,
   ],
-  controllers: [
-    ConcertController,
-    SitemapController,
-    AdminConcertController,
-  ],
+  controllers: [ConcertController, SitemapController, AdminConcertController],
   providers: [ConcertService],
 })
 export class ConcertModule {}
