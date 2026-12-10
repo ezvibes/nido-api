@@ -161,6 +161,69 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
     });
   });
 
+  describe('delivery reliability', () => {
+    it.each([undefined, {}, { dateTime: 'invalid' }, { date: 'not-a-date' }])(
+      'rejects missing or malformed start data: %j',
+      async (start) => {
+        mockProposalRepository.findOne.mockResolvedValue(null);
+        await expect(
+          service.stagePendingAdditionFromFeed({
+            ...fixtureContent,
+            event: { ...fixtureContent.event, start },
+          }),
+        ).rejects.toThrow('valid start');
+        expect(mockProposalRepository.save).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refreshes a pending proposal when only its fallback ticket link changes', async () => {
+      const original = {
+        ...fixtureContent.event,
+        description: '',
+        htmlLink: 'https://example.com/old',
+      };
+      mockProposalRepository.findOne.mockResolvedValue({
+        id: 'existing',
+        status: 'pending',
+        sourceFingerprint: service.computeSourceFingerprint(original),
+      });
+      const result = await service.stagePendingAdditionFromFeed({
+        ...fixtureContent,
+        event: { ...original, htmlLink: 'https://example.com/new' },
+      });
+      expect(result.isDuplicate).toBe(false);
+      expect(result.proposal.proposedPatch.ticketUrl).toBe(
+        'https://example.com/new',
+      );
+    });
+
+    it('returns the winning proposal after concurrent duplicate insertion', async () => {
+      const winner = { id: 'winner', status: 'pending' };
+      mockProposalRepository.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(winner);
+      mockProposalRepository.save.mockRejectedValue({
+        code: '23505',
+        constraint: 'UQ_catalog_change_proposals_source_event',
+      });
+      await expect(
+        service.stagePendingAdditionFromFeed(fixtureContent),
+      ).resolves.toEqual({
+        proposal: winner,
+        isDuplicate: true,
+      });
+    });
+
+    it('does not hide unrelated database errors', async () => {
+      mockProposalRepository.findOne.mockResolvedValue(null);
+      const failure = { code: '23505', constraint: 'another_constraint' };
+      mockProposalRepository.save.mockRejectedValue(failure);
+      await expect(
+        service.stagePendingAdditionFromFeed(fixtureContent),
+      ).rejects.toBe(failure);
+    });
+  });
+
   describe('WorkflowStepContract compliance', () => {
     it('exposes a compliant deterministic step contract', async () => {
       mockProposalRepository.findOne.mockResolvedValue(null);

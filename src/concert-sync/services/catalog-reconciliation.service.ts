@@ -109,7 +109,27 @@ export class CatalogReconciliationService {
       provenance,
     });
 
-    const saved = await this.proposalRepository.save(proposal);
+    let saved: CatalogChangeProposal;
+    try {
+      saved = await this.proposalRepository.save(proposal);
+    } catch (error) {
+      const failure = error as { code?: string; constraint?: string };
+      if (
+        failure.code !== '23505' ||
+        failure.constraint !== 'UQ_catalog_change_proposals_source_event'
+      ) {
+        throw error;
+      }
+      // Another delivery inserted this source event first; return its proposal.
+      const winner = await this.proposalRepository.findOne({
+        where: {
+          sourceId: input.source.sourceId,
+          sourceEventId: input.event.id,
+        },
+      });
+      if (!winner) throw error;
+      return { proposal: winner, isDuplicate: true };
+    }
     this.logger.log(
       `Staged pending addition proposal ${saved.id} for source ${input.source.sourceId}:${input.event.id}`,
     );
@@ -182,6 +202,7 @@ export class CatalogReconciliationService {
       start: event.start ?? null,
       end: event.end ?? null,
       description: event.description?.trim() ?? '',
+      htmlLink: event.htmlLink?.trim() ?? '',
       status: event.status?.trim() ?? '',
     });
 
@@ -353,7 +374,7 @@ export class CatalogReconciliationService {
       }
     }
 
-    return new Date().toISOString();
+    throw new Error('Feed event requires a valid start date or dateTime');
   }
 
   private resolveEndDate(event: FeedEventInput): string | null {
