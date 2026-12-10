@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Concert } from '../apis/concerts/entities/concert.entity';
+import { CatalogChangeProposal } from '../apis/concerts/entities/catalog-change-proposal.entity';
 import { User } from '../apis/users/entities/user.entity';
 import { UserModule } from '../apis/users/user.module';
 import { AuthModule } from '../auth/auth.module';
@@ -14,10 +15,17 @@ import { GeminiConcertExtractorService } from './services/gemini-concert-extract
 import { GoogleCalendarClientService } from './services/google-calendar-client.service';
 import { IcalCalendarClientService } from './services/ical-calendar-client.service';
 import { ConcertSyncSchedulerService } from './services/concert-sync-scheduler.service';
+import { CatalogReconciliationService } from './services/catalog-reconciliation.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Concert, ConcertSyncEvent, ConcertSyncJob, User]),
+    TypeOrmModule.forFeature([
+      Concert,
+      ConcertSyncEvent,
+      ConcertSyncJob,
+      User,
+      CatalogChangeProposal,
+    ]),
     AuthModule,
     UserModule,
     VenueModule,
@@ -30,7 +38,8 @@ import { ConcertSyncSchedulerService } from './services/concert-sync-scheduler.s
     IcalCalendarClientService,
     GeminiConcertExtractorService,
     ConcertSyncSchedulerService,
+    CatalogReconciliationService,
   ],
-  exports: [ConcertSyncService],
+  exports: [ConcertSyncService, CatalogReconciliationService],
 })
 export class ConcertSyncModule {}

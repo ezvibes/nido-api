@@ -23,6 +23,15 @@ import {
   StepCheckpointSchema,
   WorkflowWorkerPayloadSchema,
   ReplayWorkflowRunBodySchema,
+  CatalogChangeTypeSchema,
+  CatalogProposalStatusSchema,
+  FeedSourceIdentitySchema,
+  ProposalProvenanceSchema,
+  ProposedConcertPatchSchema,
+  ProposedVenuePatchSchema,
+  FeedEventInputSchema,
+  ReconciliationAdditionInputSchema,
+  ReconciliationSummarySchema,
 } from '../../src/contracts';
 
 describe('Centralized Runtime Contract Matrix', () => {
@@ -656,6 +665,103 @@ describe('Centralized Runtime Contract Matrix', () => {
         ReplayWorkflowRunBodySchema.parse({
           fromStepKey: 'stage_draft',
           extra: 'rejected',
+        }),
+      ).toThrow(z.ZodError);
+    });
+  });
+
+  describe('Catalog Change Proposal Contract Schemas', () => {
+    it('validates CatalogChangeType and CatalogProposalStatus enums', () => {
+      expect(CatalogChangeTypeSchema.parse('addition')).toBe('addition');
+      expect(CatalogChangeTypeSchema.parse('update')).toBe('update');
+      expect(CatalogChangeTypeSchema.parse('cancellation')).toBe(
+        'cancellation',
+      );
+      expect(() => CatalogChangeTypeSchema.parse('deletion')).toThrow(
+        z.ZodError,
+      );
+
+      expect(CatalogProposalStatusSchema.parse('pending')).toBe('pending');
+      expect(CatalogProposalStatusSchema.parse('approved')).toBe('approved');
+      expect(CatalogProposalStatusSchema.parse('rejected')).toBe('rejected');
+      expect(() => CatalogProposalStatusSchema.parse('draft')).toThrow(
+        z.ZodError,
+      );
+    });
+
+    it('strictly validates FeedSourceIdentitySchema and ProposalProvenanceSchema', () => {
+      const source = FeedSourceIdentitySchema.parse({
+        sourceId: 'cats-cradle-feed',
+        sourceType: 'ical',
+        sourceUrl: 'https://catscradle.com/feed.ics',
+        sourceName: "Cat's Cradle Feed",
+      });
+      expect(source.sourceId).toBe('cats-cradle-feed');
+
+      expect(() =>
+        FeedSourceIdentitySchema.parse({
+          sourceId: 'src',
+          sourceUrl: 'not-a-valid-url',
+        }),
+      ).toThrow(z.ZodError);
+
+      const provenance = ProposalProvenanceSchema.parse({
+        sourceId: 'cats-cradle-feed',
+        sourceType: 'ical',
+        sourceEventId: 'event-12345',
+        retrievedAt: '2026-10-01T12:00:00.000Z',
+        rawEvent: { id: 'event-12345', summary: 'Show' },
+        extractionMethod: 'deterministic',
+        confidence: 1.0,
+      });
+      expect(provenance.extractionMethod).toBe('deterministic');
+    });
+
+    it('strictly validates ProposedConcertPatchSchema', () => {
+      const patch = ProposedConcertPatchSchema.parse({
+        title: 'Wednesday with Truth Club',
+        startsAt: '2026-10-15T20:00:00.000Z',
+        endsAt: '2026-10-15T23:00:00.000Z',
+        venue: {
+          name: "Cat's Cradle",
+          city: 'Carrboro',
+          state: 'NC',
+        },
+        artistNames: ['Wednesday', 'Truth Club'],
+        ticketUrl: 'https://catscradle.com/event/123',
+        ageRestriction: 'All Ages',
+      });
+      expect(patch.artistNames).toEqual(['Wednesday', 'Truth Club']);
+      expect(patch.venue?.name).toBe("Cat's Cradle");
+
+      // Rejects patch without startsAt or title
+      expect(() =>
+        ProposedConcertPatchSchema.parse({
+          title: '',
+          startsAt: '2026-10-15T20:00:00.000Z',
+        }),
+      ).toThrow(z.ZodError);
+    });
+
+    it('strictly validates ReconciliationSummarySchema', () => {
+      const summary = ReconciliationSummarySchema.parse({
+        proposalId: '8f96ce70-4e5a-4b95-a2f0-5197825d1e2e',
+        sourceId: 'jambase-nc',
+        sourceEventId: 'jb-9988',
+        changeType: 'addition',
+        status: 'pending',
+        isDuplicate: false,
+      });
+      expect(summary.isDuplicate).toBe(false);
+
+      expect(() =>
+        ReconciliationSummarySchema.parse({
+          proposalId: 'not-a-uuid',
+          sourceId: 'jambase-nc',
+          sourceEventId: 'jb-9988',
+          changeType: 'addition',
+          status: 'pending',
+          isDuplicate: false,
         }),
       ).toThrow(z.ZodError);
     });
