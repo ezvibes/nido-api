@@ -130,6 +130,67 @@ export function normalizeDisplayText(value: string): string {
     .trim();
 }
 
+const POLLUTED_DATE_SUFFIX_RE =
+  /\((?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{2,4})?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{2}-\d{2})\)\s*$/i;
+
+export function isPollutedLineupName(
+  name: string,
+  venueName?: string | null,
+): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  if (POLLUTED_DATE_SUFFIX_RE.test(trimmed)) {
+    return true;
+  }
+  const cleanVenue = venueName?.trim();
+  if (cleanVenue) {
+    const escapedVenue = cleanVenue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      new RegExp(`(?:\\s+(?:at|@)\\s+|@\\s*)${escapedVenue}\\b`, 'i').test(
+        trimmed,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveConcertHeadline(
+  concert: Pick<
+    ConcertApiItem,
+    'title' | 'lineup' | 'editorialLockedAt' | 'venue'
+  >,
+): {
+  headline: string;
+  distinctTitle: string;
+} {
+  const cleanTitle = concert.title?.trim() || '';
+  const artistNames = extractOrderedArtistNames(concert.lineup);
+  const venueName = concert.venue?.name;
+  const hasPollutedLineup = artistNames.some((name) =>
+    isPollutedLineupName(name, venueName),
+  );
+  const titleLooksClean =
+    Boolean(cleanTitle) && !isPollutedLineupName(cleanTitle, venueName);
+
+  if (
+    (Boolean(concert.editorialLockedAt) && Boolean(cleanTitle)) ||
+    (hasPollutedLineup && titleLooksClean) ||
+    artistNames.length === 0
+  ) {
+    return {
+      headline: cleanTitle || artistNames.join(' · '),
+      distinctTitle: '',
+    };
+  }
+
+  return {
+    headline: artistNames.join(' · '),
+    distinctTitle: resolveDistinctEventTitle(cleanTitle, artistNames),
+  };
+}
+
 export function resolveDistinctEventTitle(
   title: string,
   artistNames: string[],
@@ -247,9 +308,7 @@ export function buildConcertMetaSummary(concert: ConcertApiItem): {
   title: string;
   description: string;
 } {
-  const artistNames = extractOrderedArtistNames(concert.lineup);
-  const artistHeadline =
-    artistNames.length > 0 ? artistNames.join(' · ') : concert.title;
+  const artistHeadline = resolveConcertHeadline(concert).headline;
   const venueName = concert.venue?.name?.trim();
   const cityState = [concert.venue?.city, concert.venue?.region]
     .filter(Boolean)

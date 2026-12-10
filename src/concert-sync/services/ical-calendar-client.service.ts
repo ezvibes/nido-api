@@ -16,6 +16,10 @@ import {
   type PublicDestination,
   validatePublicDestination,
 } from '../../common/security/public-url-validator';
+import {
+  CONCERT_TIME_ZONE,
+  parseDateOnlyInTimeZone,
+} from '../../common/concert-time';
 import type {
   GoogleCalendarEvent,
   GoogleCalendarEventsPage,
@@ -59,13 +63,14 @@ export class IcalCalendarClientService {
     };
 
     const text = await this.fetchCalendarTextWithRedirects(params.url, headers);
+    const timeZone = this.extractCalendarTimezone(text);
     const items = this.parseEvents(text).filter((event) =>
-      this.isWithinRange(event, params.timeMin, params.timeMax),
+      this.isWithinRange(event, params.timeMin, params.timeMax, timeZone),
     );
 
     return {
       items,
-      timeZone: this.extractCalendarTimezone(text),
+      timeZone,
     };
   }
 
@@ -454,11 +459,19 @@ export class IcalCalendarClientService {
     event: GoogleCalendarEvent,
     timeMin?: string,
     timeMax?: string,
+    calendarTimeZone?: string,
   ) {
-    const startValue = event.start?.dateTime || event.start?.date;
-    if (!startValue) return false;
+    const startDate = event.start?.dateTime
+      ? new Date(event.start.dateTime)
+      : event.start?.date
+        ? parseDateOnlyInTimeZone(
+            event.start.date,
+            event.start.timeZone || calendarTimeZone || CONCERT_TIME_ZONE,
+          )
+        : null;
+    if (!startDate) return false;
 
-    const startTime = new Date(startValue).getTime();
+    const startTime = startDate.getTime();
     if (Number.isNaN(startTime)) return false;
     if (timeMin && startTime < new Date(timeMin).getTime()) return false;
     if (timeMax && startTime > new Date(timeMax).getTime()) return false;
