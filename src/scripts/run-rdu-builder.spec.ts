@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import {
   parseRduCliOptions,
   formatStaffArchitectReview,
@@ -12,9 +13,58 @@ import {
   executeVerificationMatrix,
   saveMissionEvidenceReceipt,
   MissionEvidenceReceipt,
+  normalizeRduWhitespace,
 } from './run-rdu-builder';
 
 describe('RDU Builder Runner (Issue #181)', () => {
+  describe('Deterministic whitespace recovery', () => {
+    let root: string;
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'rdu-whitespace-'));
+    });
+    afterEach(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it('repairs trailing whitespace and extra EOF lines, preserving untouched files', () => {
+      fs.writeFileSync(
+        path.join(root, 'changed.ts'),
+        'export const x = 1;  \n\n',
+      );
+      fs.writeFileSync(path.join(root, 'untouched.ts'), 'keep  \n\n');
+      normalizeRduWhitespace(root, ['changed.ts', 'deleted.ts']);
+      expect(fs.readFileSync(path.join(root, 'changed.ts'), 'utf8')).toBe(
+        'export const x = 1;\n',
+      );
+      expect(fs.readFileSync(path.join(root, 'untouched.ts'), 'utf8')).toBe(
+        'keep  \n\n',
+      );
+      normalizeRduWhitespace(root, ['changed.ts']);
+      expect(fs.readFileSync(path.join(root, 'changed.ts'), 'utf8')).toBe(
+        'export const x = 1;\n',
+      );
+    });
+
+    it('skips binary files, directories, and symlinks outside the checkout', () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rdu-outside-'));
+      try {
+        fs.writeFileSync(path.join(outside, 'external.ts'), 'keep  \n\n');
+        fs.symlinkSync(
+          path.join(outside, 'external.ts'),
+          path.join(root, 'link.ts'),
+        );
+        const bytes = Buffer.from([0, 255, 32, 10, 10]);
+        fs.writeFileSync(path.join(root, 'image.png'), bytes);
+        normalizeRduWhitespace(root, ['link.ts', 'image.png', '.']);
+        expect(fs.readFileSync(path.join(outside, 'external.ts'), 'utf8')).toBe(
+          'keep  \n\n',
+        );
+        expect(fs.readFileSync(path.join(root, 'image.png'))).toEqual(bytes);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  });
   describe('CLI Options Parser', () => {
     it('parses --issue flag correctly', () => {
       const opts = parseRduCliOptions(['--issue', '181', '--dry-run']);

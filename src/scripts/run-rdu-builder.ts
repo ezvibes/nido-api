@@ -390,7 +390,7 @@ export function executeVerificationGate(
  */
 export function detectTouchedBoundaries(rootPath = process.cwd()): TouchedBoundaries {
   try {
-    const raw = execSync('git status -s', { cwd: rootPath, encoding: 'utf8' }).trim();
+    const raw = execSync('git status -s --untracked-files=all', { cwd: rootPath, encoding: 'utf8' }).trim();
     if (!raw) {
       return {
         hasBackendChanges: true,
@@ -443,8 +443,44 @@ export function detectTouchedBoundaries(rootPath = process.cwd()): TouchedBounda
 }
 
 /**
- * Executes a dynamic full-stack verification matrix matching touched boundaries.
+ * Normalizes whitespace only in the current mission's changed text files.
  */
+export function normalizeRduWhitespace(
+  rootPath: string,
+  files: string[],
+): void {
+  const root = fs.realpathSync(rootPath);
+  const textExtensions = new Set([
+    '.ts',
+    '.js',
+    '.mjs',
+    '.json',
+    '.md',
+    '.vue',
+    '.yml',
+    '.yaml',
+    '.css',
+    '.scss',
+    '.html',
+    '.sql',
+    '.sh',
+    '.txt',
+  ]);
+  for (const file of files) {
+    if (!textExtensions.has(path.extname(file))) continue;
+    const candidate = path.resolve(root, file);
+    if (!fs.existsSync(candidate)) continue;
+    const resolved = fs.realpathSync(candidate);
+    const relative = path.relative(root, resolved);
+    if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    if (!fs.statSync(resolved).isFile()) continue;
+    const original = fs.readFileSync(resolved, 'utf8');
+    const normalized = original.replace(/[ \t]+$/gm, '').trimEnd();
+    const result = normalized ? `${normalized}\n` : '';
+    if (result !== original) fs.writeFileSync(resolved, result, 'utf8');
+  }
+}
+
 export function executeVerificationMatrix(
   boundaries: TouchedBoundaries,
   rootPath = process.cwd(),
@@ -1077,6 +1113,8 @@ Please inspect the relevant files, implement the solution, run the verification 
       `\n🛡️ Running Closed-Loop Verification Matrix (Iteration ${currentIteration})...`,
     );
     const boundaries = detectTouchedBoundaries(process.cwd());
+    // Repair mechanical whitespace before spending another model iteration.
+    normalizeRduWhitespace(process.cwd(), boundaries.changedFiles);
     latestMatrixResult = executeVerificationMatrix(boundaries, process.cwd());
 
     if (!latestMatrixResult.allPassed) {
