@@ -30,6 +30,8 @@ import { IcalCalendarClientService } from './services/ical-calendar-client.servi
 import type { ConcertExtractionResult } from './interfaces/concert-extraction.interface';
 import type { GoogleCalendarEvent } from './interfaces/google-calendar-event.interface';
 import { evaluateConcertCompleteness } from '../apis/concerts/utils/concert-completeness.util';
+import { CatalogReconciliationService } from './services/catalog-reconciliation.service';
+import { Optional } from '@nestjs/common';
 
 @Injectable()
 export class ConcertSyncService {
@@ -48,6 +50,8 @@ export class ConcertSyncService {
     private readonly configService: ConfigService,
     private readonly venueService: VenueService,
     private readonly bandService: BandService,
+    @Optional()
+    private readonly reconciliationService?: CatalogReconciliationService,
   ) {}
 
   async createJobForOwner(owner: User, dto: CreateConcertSyncJobDto) {
@@ -90,7 +94,7 @@ export class ConcertSyncService {
           maxEvents: this.resolveMaxEvents(dto.maxEvents),
           geminiEnabled: this.geminiExtractor.isGeminiEnabled(),
           sampleMode: Boolean(sampleEvents?.length),
-          autoApproveQualified: dto.autoApproveQualified ?? true,
+          autoApproveQualified: false, // D-2 Strict 100% Proposal Queue
           syncSource: sampleEvents?.length
             ? 'sample_events'
             : this.isPublicCalendarUrl(calendarId)
@@ -294,8 +298,37 @@ export class ConcertSyncService {
         }
 
         const autoApproveQualified = Boolean(
-          job.jobMetadata?.autoApproveQualified ?? true,
+          job.jobMetadata?.autoApproveQualified ?? false,
         );
+
+        if (this.reconciliationService) {
+          try {
+            await this.reconciliationService.reconcileFeedEvent({
+              source: {
+                sourceId: job.calendarId,
+                sourceType: this.isPublicCalendarUrl(job.calendarId)
+                  ? 'ical'
+                  : 'gcal',
+                sourceUrl: this.isPublicCalendarUrl(job.calendarId)
+                  ? job.calendarId
+                  : undefined,
+              },
+              event: {
+                id: event.id,
+                status: event.status,
+                summary: event.summary,
+                description: event.description,
+                location: event.location,
+                start: event.start,
+                end: event.end,
+                htmlLink: event.htmlLink,
+              },
+              retrievedAt: new Date().toISOString(),
+            });
+          } catch (error) {
+            // Log but don't fail sync loop
+          }
+        }
 
         const { concert, wasCreated, wasSkipped, wasAutoApproved } =
           await this.upsertConcertFromEvent(

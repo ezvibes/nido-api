@@ -9,6 +9,8 @@ export enum AdminConcertCatalogFilter {
   ACTIVE = ConcertCatalogStatus.ACTIVE,
   HIDDEN = ConcertCatalogStatus.HIDDEN,
   ARCHIVED = ConcertCatalogStatus.ARCHIVED,
+  CANCELLED = ConcertCatalogStatus.CANCELLED,
+  POSTPONED = ConcertCatalogStatus.POSTPONED,
 }
 
 export enum AdminConcertApprovalFilter {

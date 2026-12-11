@@ -8,15 +8,20 @@ import {
 import GenreCombobox from '../components/GenreCombobox.vue';
 import { useAuth } from '../composables/useAuth';
 import {
+  approveAdminProposal,
+  batchApproveProposals,
   createConcert,
   fetchAdminConcerts,
+  fetchAdminProposals,
   fetchConcertGenres,
   fetchVenues,
+  rejectAdminProposal,
   setBulkConcertApproval,
   setConcertApproval,
   updateAdminConcert,
   uploadConcertPoster,
   type AdminConcertCatalogStatus,
+  type CatalogProposalItem,
   type CreateConcertPayload,
   type UpdateAdminConcertPayload,
   type VenueListItem,
@@ -173,6 +178,147 @@ async function applyBulkApproval(approved = true) {
     error.value = getMessage(reason, 'Unable to complete bulk approval.');
   } finally {
     isBulkSaving.value = false;
+  }
+}
+
+// Proposal Queue State (OPS-3)
+const activeView = ref<'catalog' | 'proposals'>('catalog');
+const proposals = ref<CatalogProposalItem[]>([]);
+const proposalsLoading = ref(false);
+const proposalStatus = ref<'pending' | 'approved' | 'rejected' | 'all'>(
+  'pending',
+);
+const proposalChangeType = ref<'all' | 'addition' | 'update' | 'cancellation'>(
+  'all',
+);
+const selectedProposalIds = ref<string[]>([]);
+const isBatchApproving = ref(false);
+const proposalCounts = reactive({
+  pending: 0,
+  cancellation: 0,
+  update: 0,
+  addition: 0,
+  total: 0,
+});
+
+const isAllProposalsSelected = computed(() => {
+  return (
+    proposals.value.length > 0 &&
+    proposals.value.every((p) => selectedProposalIds.value.includes(p.id))
+  );
+});
+
+const completenessPassingProposalIds = computed(() => {
+  return proposals.value
+    .filter((p) => p.completenessPassed && p.status === 'pending')
+    .map((p) => p.id);
+});
+
+async function loadProposals() {
+  proposalsLoading.value = true;
+  error.value = '';
+  try {
+    const authToken = await token();
+    const res = await fetchAdminProposals(authToken, {
+      status: proposalStatus.value,
+      changeType:
+        proposalChangeType.value !== 'all'
+          ? proposalChangeType.value
+          : undefined,
+    });
+    proposals.value = res?.items || [];
+    proposalCounts.pending = res?.pendingCount || 0;
+    proposalCounts.cancellation = res?.cancellationCount || 0;
+    proposalCounts.update = res?.updateCount || 0;
+    proposalCounts.addition = res?.additionCount || 0;
+    proposalCounts.total = res?.total || 0;
+  } catch (reason) {
+    error.value = getMessage(reason, 'Unable to load catalog proposals.');
+  } finally {
+    proposalsLoading.value = false;
+  }
+}
+
+function openProposalsView() {
+  activeView.value = 'proposals';
+  void loadProposals();
+}
+
+function toggleProposalSelection(id: string) {
+  if (selectedProposalIds.value.includes(id)) {
+    selectedProposalIds.value = selectedProposalIds.value.filter(
+      (i) => i !== id,
+    );
+  } else {
+    selectedProposalIds.value = [...selectedProposalIds.value, id];
+  }
+}
+
+function toggleSelectAllProposals() {
+  if (isAllProposalsSelected.value) {
+    selectedProposalIds.value = [];
+  } else {
+    selectedProposalIds.value = proposals.value.map((p) => p.id);
+  }
+}
+
+function selectCompletenessPassingProposals() {
+  selectedProposalIds.value = [...completenessPassingProposalIds.value];
+}
+
+async function runBatchApprove() {
+  if (selectedProposalIds.value.length === 0) return;
+  isBatchApproving.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const authToken = await token();
+    const result = await batchApproveProposals(
+      authToken,
+      selectedProposalIds.value,
+    );
+    notice.value = `Batch approved ${result.approvedCount} proposal(s).`;
+    selectedProposalIds.value = [];
+    await loadProposals();
+    await load();
+  } catch (reason) {
+    error.value = getMessage(reason, 'Unable to batch approve proposals.');
+  } finally {
+    isBatchApproving.value = false;
+  }
+}
+
+async function approveSingleProposal(id: string) {
+  savingId.value = id;
+  error.value = '';
+  notice.value = '';
+  try {
+    const authToken = await token();
+    await approveAdminProposal(authToken, id);
+    notice.value = 'Proposal approved successfully.';
+    await loadProposals();
+    await load();
+  } catch (reason) {
+    error.value = getMessage(reason, 'Unable to approve proposal.');
+  } finally {
+    savingId.value = null;
+  }
+}
+
+async function rejectSingleProposal(id: string) {
+  const note = prompt('Reason for rejecting proposal (optional):');
+  savingId.value = id;
+  error.value = '';
+  notice.value = '';
+  try {
+    const authToken = await token();
+    await rejectAdminProposal(authToken, id, note || undefined);
+    notice.value = 'Proposal rejected.';
+    await loadProposals();
+  } catch (reason) {
+    error.value = getMessage(reason, 'Unable to reject proposal.');
+  } finally {
+    savingId.value = null;
   }
 }
 
@@ -687,272 +833,498 @@ onMounted(async () => {
       </div>
     </header>
 
-    <form
-      class="catalog-admin__toolbar"
-      role="search"
-      @submit.prevent="applyFilters"
-    >
-      <label class="search-field">
-        <span>Search catalog</span>
-        <input
-          v-model="search"
-          type="search"
-          placeholder="Title, artist, venue, or description"
-        />
-      </label>
-      <label class="select-filter">
-        <span>Date Window</span>
-        <select v-model="dateRange" @change="applyFilters">
-          <option value="all">All Time</option>
-          <option value="week">Next 7 Days</option>
-          <option value="month">Next 30 Days</option>
-          <option value="past_month">Past 30 Days</option>
-        </select>
-      </label>
-      <label class="select-filter">
-        <span>Sort By</span>
-        <select v-model="sortOption" @change="applyFilters">
-          <option value="soonest">Date (Soonest)</option>
-          <option value="latest">Date (Latest)</option>
-          <option value="recently_added">Recently Added</option>
-          <option value="featured">Featured</option>
-          <option value="top_picks">Top Picks</option>
-        </select>
-      </label>
-      <label class="featured-filter">
-        <input v-model="featuredOnly" type="checkbox" @change="applyFilters" />
-        Featured only
-      </label>
-      <button type="submit" class="button">Search</button>
-    </form>
-
-    <div class="filter-bars">
-      <div class="status-tabs" aria-label="Catalog status filter">
-        <button
-          v-for="option in statusOptions"
-          :key="option.value"
-          type="button"
-          :class="{ active: catalogStatus === option.value }"
-          :aria-pressed="catalogStatus === option.value"
-          @click="selectStatus(option.value)"
-        >
-          {{ option.label }}
-        </button>
-      </div>
-
-      <div
-        class="status-tabs approval-tabs"
-        aria-label="Approval status filter"
+    <div class="catalog-admin__tabs">
+      <button
+        type="button"
+        class="tab-btn"
+        :class="{ 'tab-btn--active': activeView === 'catalog' }"
+        @click="activeView = 'catalog'"
       >
-        <button
-          v-for="option in approvalOptions"
-          :key="option.value"
-          type="button"
-          :class="{ active: approvalStatus === option.value }"
-          :aria-pressed="approvalStatus === option.value"
-          @click="selectApproval(option.value)"
+        Approved Catalog
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        :class="{ 'tab-btn--active': activeView === 'proposals' }"
+        @click="openProposalsView"
+      >
+        Proposal Queue (OPS-3)
+        <span v-if="proposalCounts.pending > 0" class="tab-badge">
+          {{ proposalCounts.pending }}
+        </span>
+      </button>
+    </div>
+
+    <div v-show="activeView === 'catalog'">
+      <form
+        class="catalog-admin__toolbar"
+        role="search"
+        @submit.prevent="applyFilters"
+      >
+        <label class="search-field">
+          <span>Search catalog</span>
+          <input
+            v-model="search"
+            type="search"
+            placeholder="Title, artist, venue, or description"
+          />
+        </label>
+        <label class="select-filter">
+          <span>Date Window</span>
+          <select v-model="dateRange" @change="applyFilters">
+            <option value="all">All Time</option>
+            <option value="week">Next 7 Days</option>
+            <option value="month">Next 30 Days</option>
+            <option value="past_month">Past 30 Days</option>
+          </select>
+        </label>
+        <label class="select-filter">
+          <span>Sort By</span>
+          <select v-model="sortOption" @change="applyFilters">
+            <option value="soonest">Date (Soonest)</option>
+            <option value="latest">Date (Latest)</option>
+            <option value="recently_added">Recently Added</option>
+            <option value="featured">Featured</option>
+            <option value="top_picks">Top Picks</option>
+          </select>
+        </label>
+        <label class="featured-filter">
+          <input
+            v-model="featuredOnly"
+            type="checkbox"
+            @change="applyFilters"
+          />
+          Featured only
+        </label>
+        <button type="submit" class="button">Search</button>
+      </form>
+
+      <div class="filter-bars">
+        <div class="status-tabs" aria-label="Catalog status filter">
+          <button
+            v-for="option in statusOptions"
+            :key="option.value"
+            type="button"
+            :class="{ active: catalogStatus === option.value }"
+            :aria-pressed="catalogStatus === option.value"
+            @click="selectStatus(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+
+        <div
+          class="status-tabs approval-tabs"
+          aria-label="Approval status filter"
         >
-          {{ option.label }}
-        </button>
+          <button
+            v-for="option in approvalOptions"
+            :key="option.value"
+            type="button"
+            :class="{ active: approvalStatus === option.value }"
+            :aria-pressed="approvalStatus === option.value"
+            @click="selectApproval(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
       </div>
-    </div>
 
-    <p v-if="error" class="message message--error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="message message--success" role="status">
-      {{ notice }}
-    </p>
+      <p v-if="error" class="message message--error" role="alert">
+        {{ error }}
+      </p>
+      <p v-if="notice" class="message message--success" role="status">
+        {{ notice }}
+      </p>
 
-    <div class="catalog-admin__result-heading">
-      <strong>{{ resultSummary }}</strong>
-      <span v-if="loading">Loading latest catalog...</span>
-    </div>
+      <div class="catalog-admin__result-heading">
+        <strong>{{ resultSummary }}</strong>
+        <span v-if="loading">Loading latest catalog...</span>
+      </div>
 
-    <div v-if="concerts.length" class="bulk-toolbar">
-      <label class="bulk-toolbar__checkbox">
-        <input
-          type="checkbox"
-          :checked="isAllSelected"
-          @change="toggleSelectAll"
-        />
-        <span>Select page ({{ selectedConcertIds.length }} selected)</span>
-      </label>
-      <div class="bulk-toolbar__actions">
+      <div v-if="concerts.length" class="bulk-toolbar">
+        <label class="bulk-toolbar__checkbox">
+          <input
+            type="checkbox"
+            :checked="isAllSelected"
+            @change="toggleSelectAll"
+          />
+          <span>Select page ({{ selectedConcertIds.length }} selected)</span>
+        </label>
+        <div class="bulk-toolbar__actions">
+          <button
+            type="button"
+            class="button button--secondary"
+            :disabled="isBulkSaving || readyToApproveIds.length === 0"
+            @click="selectReadyOnly"
+          >
+            Select Ready ({{ readyToApproveIds.length }})
+          </button>
+          <button
+            type="button"
+            class="button button--primary"
+            :disabled="isBulkSaving || selectedConcertIds.length === 0"
+            @click="applyBulkApproval(true)"
+          >
+            {{
+              isBulkSaving
+                ? 'Approving...'
+                : `Approve Selected (${selectedConcertIds.length})`
+            }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!loading && !concerts.length" class="empty-state">
+        No concerts match these filters.
+      </div>
+
+      <div v-else class="concert-table">
+        <article
+          v-for="concert in concerts"
+          :key="concert.id"
+          class="concert-row"
+        >
+          <label
+            class="concert-row__select"
+            :aria-label="`Select ${concert.title}`"
+          >
+            <input
+              type="checkbox"
+              :checked="selectedConcertIds.includes(concert.id)"
+              @change="toggleConcertSelection(concert.id)"
+            />
+          </label>
+          <div class="concert-row__date">
+            <strong>{{
+              new Date(concert.startsAt).toLocaleDateString(undefined, {
+                timeZone: CONCERT_TIME_ZONE,
+                month: 'short',
+                day: 'numeric',
+              })
+            }}</strong>
+            <span>{{
+              new Date(concert.startsAt).toLocaleDateString(undefined, {
+                timeZone: CONCERT_TIME_ZONE,
+                year: 'numeric',
+              })
+            }}</span>
+          </div>
+          <div class="concert-row__main">
+            <div class="concert-row__title-line">
+              <h3>{{ concert.title }}</h3>
+              <span
+                class="status"
+                :class="`status--${concert.catalogStatus || 'active'}`"
+              >
+                {{ concert.catalogStatus || 'active' }}
+              </span>
+              <span v-if="concert.isFeatured" class="status status--featured"
+                >Featured</span
+              >
+              <span
+                v-if="concert.isAdminApproved"
+                class="status status--approved"
+                title="Approved for public discovery and Top Picks eligibility"
+              >
+                Approved
+              </span>
+              <span
+                v-else
+                :class="[
+                  'status',
+                  isConcertComplete(concert)
+                    ? 'status--ready'
+                    : 'status--incomplete',
+                ]"
+                :title="completenessTitle(concert)"
+              >
+                {{ isConcertComplete(concert) ? 'Ready' : 'Incomplete' }}
+              </span>
+              <span
+                v-if="concert.syncSource"
+                class="status status--synced"
+                title="Ingested via Sync Doctor / Calendar feed"
+              >
+                Synced
+              </span>
+            </div>
+            <p>
+              {{ formatDate(concert.startsAt) }} |
+              {{ concert.venue?.name || 'Venue not set' }} | {{ concert.genre }}
+            </p>
+          </div>
+          <div class="concert-row__actions">
+            <button
+              type="button"
+              class="button button--secondary"
+              :disabled="savingId === concert.id"
+              @click="toggleApproval(concert)"
+            >
+              {{
+                concert.isAdminApproved ? 'Revoke approval' : 'Approve listing'
+              }}
+            </button>
+            <button
+              type="button"
+              class="button button--secondary"
+              @click="openEditor(concert)"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              class="button button--secondary"
+              :disabled="savingId === concert.id"
+              @click="
+                setStatus(
+                  concert,
+                  concert.catalogStatus === 'hidden' ? 'active' : 'hidden',
+                )
+              "
+            >
+              {{ concert.catalogStatus === 'hidden' ? 'Restore' : 'Hide' }}
+            </button>
+            <button
+              type="button"
+              class="button button--secondary"
+              :disabled="savingId === concert.id"
+              @click="toggleFeatured(concert)"
+            >
+              {{ concert.isFeatured ? 'Unfeature' : 'Feature' }}
+            </button>
+            <button
+              type="button"
+              class="button button--danger"
+              :disabled="savingId === concert.id"
+              @click="openArchiveDialog(concert)"
+            >
+              Archive
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <nav
+        v-if="totalPages > 1"
+        class="catalog-pagination"
+        aria-label="Concert catalog pages"
+      >
         <button
           type="button"
           class="button button--secondary"
-          :disabled="isBulkSaving || readyToApproveIds.length === 0"
-          @click="selectReadyOnly"
+          :disabled="loading || page === 1"
+          @click="changePage(page - 1)"
         >
-          Select Ready ({{ readyToApproveIds.length }})
+          Previous
         </button>
+        <span aria-live="polite">Page {{ page }} of {{ totalPages }}</span>
         <button
           type="button"
-          class="button button--primary"
-          :disabled="isBulkSaving || selectedConcertIds.length === 0"
-          @click="applyBulkApproval(true)"
+          class="button button--secondary"
+          :disabled="loading || page === totalPages"
+          @click="changePage(page + 1)"
         >
-          {{
-            isBulkSaving
-              ? 'Approving...'
-              : `Approve Selected (${selectedConcertIds.length})`
-          }}
+          Next
         </button>
-      </div>
+      </nav>
     </div>
 
-    <div v-if="!loading && !concerts.length" class="empty-state">
-      No concerts match these filters.
-    </div>
+    <!-- Proposals View (OPS-3) -->
+    <div v-show="activeView === 'proposals'" class="proposals-container">
+      <div class="proposals-toolbar">
+        <div class="proposals-filters">
+          <label class="select-filter">
+            <span>Status</span>
+            <select v-model="proposalStatus" @change="loadProposals">
+              <option value="pending">
+                Pending Review ({{ proposalCounts.pending }})
+              </option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <label class="select-filter">
+            <span>Change Type</span>
+            <select v-model="proposalChangeType" @change="loadProposals">
+              <option value="all">All Types</option>
+              <option value="addition">
+                Additions ({{ proposalCounts.addition }})
+              </option>
+              <option value="update">
+                Updates ({{ proposalCounts.update }})
+              </option>
+              <option value="cancellation">
+                Cancellations ({{ proposalCounts.cancellation }})
+              </option>
+            </select>
+          </label>
+        </div>
 
-    <div v-else class="concert-table">
-      <article
-        v-for="concert in concerts"
-        :key="concert.id"
-        class="concert-row"
-      >
-        <label
-          class="concert-row__select"
-          :aria-label="`Select ${concert.title}`"
-        >
-          <input
-            type="checkbox"
-            :checked="selectedConcertIds.includes(concert.id)"
-            @change="toggleConcertSelection(concert.id)"
-          />
-        </label>
-        <div class="concert-row__date">
-          <strong>{{
-            new Date(concert.startsAt).toLocaleDateString(undefined, {
-              timeZone: CONCERT_TIME_ZONE,
-              month: 'short',
-              day: 'numeric',
-            })
-          }}</strong>
-          <span>{{
-            new Date(concert.startsAt).toLocaleDateString(undefined, {
-              timeZone: CONCERT_TIME_ZONE,
-              year: 'numeric',
-            })
-          }}</span>
-        </div>
-        <div class="concert-row__main">
-          <div class="concert-row__title-line">
-            <h3>{{ concert.title }}</h3>
-            <span
-              class="status"
-              :class="`status--${concert.catalogStatus || 'active'}`"
-            >
-              {{ concert.catalogStatus || 'active' }}
-            </span>
-            <span v-if="concert.isFeatured" class="status status--featured"
-              >Featured</span
-            >
-            <span
-              v-if="concert.isAdminApproved"
-              class="status status--approved"
-              title="Approved for public discovery and Top Picks eligibility"
-            >
-              Approved
-            </span>
-            <span
-              v-else
-              :class="[
-                'status',
-                isConcertComplete(concert)
-                  ? 'status--ready'
-                  : 'status--incomplete',
-              ]"
-              :title="completenessTitle(concert)"
-            >
-              {{ isConcertComplete(concert) ? 'Ready' : 'Incomplete' }}
-            </span>
-            <span
-              v-if="concert.syncSource"
-              class="status status--synced"
-              title="Ingested via Sync Doctor / Calendar feed"
-            >
-              Synced
-            </span>
-          </div>
-          <p>
-            {{ formatDate(concert.startsAt) }} |
-            {{ concert.venue?.name || 'Venue not set' }} | {{ concert.genre }}
-          </p>
-        </div>
-        <div class="concert-row__actions">
+        <div class="proposals-actions">
           <button
             type="button"
             class="button button--secondary"
-            :disabled="savingId === concert.id"
-            @click="toggleApproval(concert)"
+            :disabled="proposals.length === 0"
+            @click="toggleSelectAllProposals"
+          >
+            {{ isAllProposalsSelected ? 'Deselect All' : 'Select All' }}
+          </button>
+          <button
+            type="button"
+            class="button button--secondary"
+            :disabled="completenessPassingProposalIds.length === 0"
+            @click="selectCompletenessPassingProposals"
+          >
+            Select Completeness Passing ({{
+              completenessPassingProposalIds.length
+            }})
+          </button>
+          <button
+            type="button"
+            class="button button--primary"
+            :disabled="selectedProposalIds.length === 0 || isBatchApproving"
+            @click="runBatchApprove"
           >
             {{
-              concert.isAdminApproved ? 'Revoke approval' : 'Approve listing'
+              isBatchApproving
+                ? 'Approving…'
+                : `1-Click Batch Approve (${selectedProposalIds.length})`
             }}
           </button>
-          <button
-            type="button"
-            class="button button--secondary"
-            @click="openEditor(concert)"
-          >
-            Edit
-          </button>
-          <button
-            type="button"
-            class="button button--secondary"
-            :disabled="savingId === concert.id"
-            @click="
-              setStatus(
-                concert,
-                concert.catalogStatus === 'hidden' ? 'active' : 'hidden',
-              )
-            "
-          >
-            {{ concert.catalogStatus === 'hidden' ? 'Restore' : 'Hide' }}
-          </button>
-          <button
-            type="button"
-            class="button button--secondary"
-            :disabled="savingId === concert.id"
-            @click="toggleFeatured(concert)"
-          >
-            {{ concert.isFeatured ? 'Unfeature' : 'Feature' }}
-          </button>
-          <button
-            type="button"
-            class="button button--danger"
-            :disabled="savingId === concert.id"
-            @click="openArchiveDialog(concert)"
-          >
-            Archive
-          </button>
         </div>
-      </article>
-    </div>
+      </div>
 
-    <nav
-      v-if="totalPages > 1"
-      class="catalog-pagination"
-      aria-label="Concert catalog pages"
-    >
-      <button
-        type="button"
-        class="button button--secondary"
-        :disabled="loading || page === 1"
-        @click="changePage(page - 1)"
-      >
-        Previous
-      </button>
-      <span aria-live="polite">Page {{ page }} of {{ totalPages }}</span>
-      <button
-        type="button"
-        class="button button--secondary"
-        :disabled="loading || page === totalPages"
-        @click="changePage(page + 1)"
-      >
-        Next
-      </button>
-    </nav>
+      <div v-if="proposalsLoading" class="proposals-loading">
+        <p>Loading proposals…</p>
+      </div>
+      <div v-else-if="proposals.length === 0" class="proposals-empty">
+        <p>No proposals found matching criteria.</p>
+      </div>
+      <div v-else class="proposals-list">
+        <div
+          v-for="proposal in proposals"
+          :key="proposal.id"
+          class="proposal-card"
+          :class="{
+            'proposal-card--selected': selectedProposalIds.includes(
+              proposal.id,
+            ),
+            'proposal-card--cancellation':
+              proposal.changeType === 'cancellation',
+            'proposal-card--update': proposal.changeType === 'update',
+          }"
+        >
+          <div class="proposal-card__header">
+            <label class="proposal-card__checkbox">
+              <input
+                type="checkbox"
+                :checked="selectedProposalIds.includes(proposal.id)"
+                @change="toggleProposalSelection(proposal.id)"
+              />
+              <span
+                class="change-badge"
+                :class="`change-badge--${proposal.changeType}`"
+              >
+                {{ proposal.changeType.toUpperCase() }}
+              </span>
+            </label>
+            <div class="proposal-card__badges">
+              <span
+                class="completeness-badge"
+                :class="
+                  proposal.completenessPassed
+                    ? 'completeness-badge--pass'
+                    : 'completeness-badge--incomplete'
+                "
+              >
+                {{
+                  proposal.completenessPassed
+                    ? 'Completeness: Pass'
+                    : 'Completeness: Incomplete'
+                }}
+              </span>
+              <span class="verification-badge">
+                {{ proposal.verificationMode }}
+              </span>
+            </div>
+          </div>
+
+          <div class="proposal-card__body">
+            <h4>{{ proposal.proposedPatch.title || 'Untitled Show' }}</h4>
+            <p class="proposal-card__meta">
+              <span>{{
+                proposal.proposedPatch.venue?.name || 'Unknown Venue'
+              }}</span>
+              <span v-if="proposal.proposedPatch.startsAt">
+                • {{ formatDate(proposal.proposedPatch.startsAt) }}
+              </span>
+            </p>
+
+            <div
+              v-if="
+                proposal.fieldDiffs &&
+                Object.keys(proposal.fieldDiffs).length > 0
+              "
+              class="proposal-diffs"
+            >
+              <p class="diffs-heading">Field Differences:</p>
+              <div
+                v-for="(diff, field) in proposal.fieldDiffs"
+                :key="field"
+                class="diff-item"
+              >
+                <span class="diff-field">{{ field }}:</span>
+                <span class="diff-old">{{
+                  String(diff.oldValue ?? '(none)')
+                }}</span>
+                <span class="diff-arrow">&rarr;</span>
+                <span class="diff-new">{{
+                  String(diff.newValue ?? '(none)')
+                }}</span>
+              </div>
+            </div>
+
+            <div class="proposal-provenance">
+              <small
+                >Source: {{ proposal.sourceId }} | Retrieved:
+                {{
+                  formatDate(proposal.retrievedAt || proposal.createdAt)
+                }}</small
+              >
+            </div>
+          </div>
+
+          <div
+            v-if="proposal.status === 'pending'"
+            class="proposal-card__actions"
+          >
+            <button
+              type="button"
+              class="button button--secondary button--sm"
+              :disabled="savingId === proposal.id"
+              @click="rejectSingleProposal(proposal.id)"
+            >
+              Reject
+            </button>
+            <button
+              type="button"
+              class="button button--primary button--sm"
+              :disabled="savingId === proposal.id"
+              @click="approveSingleProposal(proposal.id)"
+            >
+              Approve
+            </button>
+          </div>
+          <div v-else class="proposal-card__decided">
+            <span class="status-tag" :class="`status-tag--${proposal.status}`">
+              {{ proposal.status }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Add Concert Modal -->
     <div
@@ -1688,5 +2060,166 @@ textarea {
   .field--wide {
     grid-column: auto;
   }
+}
+
+.catalog-admin__tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 2px solid var(--border);
+  padding-bottom: 0.25rem;
+}
+.tab-btn {
+  background: none;
+  border: none;
+  padding: 0.5rem 1rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text-muted);
+  border-radius: 4px;
+}
+.tab-btn--active {
+  color: var(--primary, #3b82f6);
+  background: #eff6ff;
+}
+.tab-badge {
+  background: #ef4444;
+  color: white;
+  border-radius: 9999px;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.75rem;
+  margin-left: 0.35rem;
+}
+.proposals-container {
+  padding: 1rem 0;
+}
+.proposals-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+.proposals-filters {
+  display: flex;
+  gap: 1rem;
+}
+.proposals-actions {
+  display: flex;
+  gap: 0.75rem;
+}
+.proposals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.proposal-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1.25rem;
+  background: white;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.proposal-card--selected {
+  border-color: #3b82f6;
+  background: #f8fafc;
+}
+.proposal-card--cancellation {
+  border-left: 4px solid #ef4444;
+}
+.proposal-card--update {
+  border-left: 4px solid #3b82f6;
+}
+.proposal-card__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.proposal-card__checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.change-badge {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+}
+.change-badge--addition {
+  background: #dcfce7;
+  color: #166534;
+}
+.change-badge--update {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.change-badge--cancellation {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.change-badge--duplicate {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+.completeness-badge {
+  font-size: 0.75rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.completeness-badge--pass {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+.completeness-badge--incomplete {
+  background: #fef3c7;
+  color: #92400e;
+}
+.verification-badge {
+  font-size: 0.75rem;
+  padding: 0.2rem 0.4rem;
+  color: var(--text-muted);
+}
+.proposal-diffs {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  background: #f1f5f9;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+.diffs-heading {
+  font-weight: 700;
+  margin: 0 0 0.25rem;
+}
+.diff-item {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.diff-field {
+  font-weight: 600;
+}
+.diff-old {
+  text-decoration: line-through;
+  color: #dc2626;
+}
+.diff-new {
+  color: #16a34a;
+  font-weight: 600;
+}
+.proposal-card__actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+.button--sm {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.85rem;
 }
 </style>

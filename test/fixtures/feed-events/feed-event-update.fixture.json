@@ -1,0 +1,25 @@
+{
+  "source": {
+    "sourceId": "jambase-nc-ical",
+    "sourceType": "ical",
+    "sourceUrl": "https://www.jambase.com/concerts/us/north-carolina/feed",
+    "sourceName": "JamBase NC iCal"
+  },
+  "event": {
+    "id": "event-jb-2026-11-20-update",
+    "status": "confirmed",
+    "summary": "The Mountain Goats with Julien Baker at Haw River Ballroom",
+    "description": "Doors 8:00 PM, Show 9:00 PM. New showtime and tickets: https://hawriverballroom.com/tickets/tmg-2026. All Ages.",
+    "location": "Haw River Ballroom, 171 Saxapahaw-Bethlehem Church Rd, Saxapahaw, NC 27340",
+    "start": {
+      "dateTime": "2026-11-20T21:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "end": {
+      "dateTime": "2026-11-20T23:30:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "htmlLink": "https://hawriverballroom.com/tickets/tmg-2026"
+  },
+  "retrievedAt": "2026-11-01T15:00:00.000Z"
+}

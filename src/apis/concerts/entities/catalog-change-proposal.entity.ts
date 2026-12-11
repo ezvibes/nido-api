@@ -14,6 +14,7 @@ import type {
   CatalogProposalStatus,
   ProposalProvenance,
   ProposedConcertPatch,
+  VerificationMode,
 } from '../../../contracts';
 import { Concert } from './concert.entity';
 import { User } from '../../users/entities/user.entity';
@@ -63,6 +64,50 @@ export class CatalogChangeProposal {
     default: () => "'{}'::jsonb",
   })
   proposedPatch: ProposedConcertPatch;
+
+  /**
+   * Alias for proposedPatch to conform to proposed_payload requirement.
+   */
+  get proposedPayload(): ProposedConcertPatch {
+    return this.proposedPatch;
+  }
+
+  @Column({
+    name: 'field_diffs',
+    type: 'jsonb',
+    default: () => "'{}'::jsonb",
+  })
+  fieldDiffs: Record<string, { oldValue: unknown; newValue: unknown }>;
+
+  @Column({
+    name: 'completeness_passed',
+    type: 'boolean',
+    default: false,
+  })
+  completenessPassed: boolean;
+
+  @Column({
+    name: 'verification_mode',
+    type: 'varchar',
+    length: 32,
+    default: 'deterministic',
+  })
+  verificationMode: VerificationMode;
+
+  @Column({
+    name: 'source_url',
+    type: 'varchar',
+    length: 2048,
+    nullable: true,
+  })
+  sourceUrl: string | null;
+
+  @Column({
+    name: 'retrieved_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  retrievedAt: Date | null;
 
   @Column({
     name: 'provenance',

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Patch,
   Post,
@@ -41,6 +42,17 @@ import {
 } from './dto/concert-response.dto';
 import { ListAdminConcertsDto } from './dto/list-admin-concerts.dto';
 import { UpdateAdminConcertDto } from './dto/update-admin-concert.dto';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { CatalogChangeProposal } from './entities/catalog-change-proposal.entity';
+import { CatalogSource } from './entities/catalog-source.entity';
+import { CatalogReconciliationService } from '../../concert-sync/services/catalog-reconciliation.service';
+import { BatchProposalApprovalDto } from './dto/batch-proposal-approval.dto';
+import {
+  ListProposalsDto,
+  ProposalChangeTypeFilter,
+  ProposalStatusFilter,
+} from './dto/list-proposals.dto';
 
 @Controller('admin/concerts')
 @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
@@ -51,6 +63,14 @@ export class AdminConcertController {
     private readonly concertService: ConcertService,
     private readonly userService: UserService,
     private readonly ingestionService: IngestionService,
+    @Optional()
+    @InjectRepository(CatalogChangeProposal)
+    private readonly proposalRepository?: Repository<CatalogChangeProposal>,
+    @Optional()
+    @InjectRepository(CatalogSource)
+    private readonly sourceRepository?: Repository<CatalogSource>,
+    @Optional()
+    private readonly reconciliationService?: CatalogReconciliationService,
   ) {}
 
   @Get()
@@ -62,6 +82,129 @@ export class AdminConcertController {
   @ApiOkResponse({ type: AdminConcertListResponseDto })
   async list(@Query() query: ListAdminConcertsDto) {
     return this.concertService.findAllAdmin(query);
+  }
+
+  @Get('proposals')
+  @ApiOperation({
+    summary: 'List staged catalog proposals for Monday human review',
+  })
+  async listProposals(@Query() query: ListProposalsDto) {
+    if (!this.proposalRepository) {
+      return {
+        items: [],
+        total: 0,
+        pendingCount: 0,
+        cancellationCount: 0,
+        updateCount: 0,
+        additionCount: 0,
+      };
+    }
+    const qb = this.proposalRepository
+      .createQueryBuilder('proposal')
+      .leftJoinAndSelect('proposal.targetConcert', 'targetConcert')
+      .leftJoinAndSelect('proposal.decidedByUser', 'decidedByUser')
+      .orderBy('proposal.createdAt', 'DESC');
+
+    if (query.status && query.status !== ProposalStatusFilter.ALL) {
+      qb.andWhere('proposal.status = :status', { status: query.status });
+    }
+    if (query.changeType && query.changeType !== ProposalChangeTypeFilter.ALL) {
+      qb.andWhere('proposal.changeType = :changeType', {
+        changeType: query.changeType,
+      });
+    }
+    if (query.completenessPassed !== undefined) {
+      qb.andWhere('proposal.completenessPassed = :completenessPassed', {
+        completenessPassed: query.completenessPassed,
+      });
+    }
+
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 50;
+    qb.skip((page - 1) * pageSize).take(pageSize);
+
+    const [items, total] = await qb.getManyAndCount();
+    const pendingCount = await this.proposalRepository.count({
+      where: { status: 'pending' },
+    });
+    const cancellationCount = await this.proposalRepository.count({
+      where: { status: 'pending', changeType: 'cancellation' },
+    });
+    const updateCount = await this.proposalRepository.count({
+      where: { status: 'pending', changeType: 'update' },
+    });
+    const additionCount = await this.proposalRepository.count({
+      where: { status: 'pending', changeType: 'addition' },
+    });
+
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      pendingCount,
+      cancellationCount,
+      updateCount,
+      additionCount,
+    };
+  }
+
+  @Post('proposals/batch-approve')
+  @ApiOperation({
+    summary: '1-click batch approval of selected catalog change proposals',
+  })
+  async batchApproveProposals(
+    @Body() body: BatchProposalApprovalDto,
+    @CurrentUser() user: DecodedIdToken,
+  ) {
+    const reviewer = await this.userService.syncFromToken(user);
+    if (!this.reconciliationService) {
+      throw new Error('ReconciliationService not available');
+    }
+    return this.reconciliationService.batchApproveProposals(
+      body.proposalIds,
+      reviewer,
+    );
+  }
+
+  @Post('proposals/:id/approve')
+  @ApiOperation({ summary: 'Approve a single proposal' })
+  async approveProposal(
+    @Param('id') id: string,
+    @CurrentUser() user: DecodedIdToken,
+  ) {
+    const reviewer = await this.userService.syncFromToken(user);
+    if (!this.reconciliationService) {
+      throw new Error('ReconciliationService not available');
+    }
+    return this.reconciliationService.batchApproveProposals([id], reviewer);
+  }
+
+  @Post('proposals/:id/reject')
+  @ApiOperation({ summary: 'Reject a single proposal' })
+  async rejectProposal(
+    @Param('id') id: string,
+    @Body() body: { decisionNote?: string },
+    @CurrentUser() user: DecodedIdToken,
+  ) {
+    const reviewer = await this.userService.syncFromToken(user);
+    if (!this.reconciliationService) {
+      throw new Error('ReconciliationService not available');
+    }
+    return this.reconciliationService.rejectProposal(
+      id,
+      reviewer,
+      body?.decisionNote,
+    );
+  }
+
+  @Get('sources')
+  @ApiOperation({ summary: 'List catalog feed sources' })
+  async listSources() {
+    if (!this.reconciliationService) {
+      return [];
+    }
+    return this.reconciliationService.listSources();
   }
 
   @Get(':id')
