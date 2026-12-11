@@ -77,11 +77,18 @@ describe('ConcertSyncService', () => {
       .fn()
       .mockResolvedValue([{ id: 'band-uuid', name: 'Mock Band' }]),
   };
+  const reconciliationService = {
+    reconcileFeedEvent: jest.fn(),
+  };
 
   let service: ConcertSyncService;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    reconciliationService.reconcileFeedEvent.mockResolvedValue({
+      isDuplicate: false,
+      proposal: { changeType: 'update' },
+    });
     concertRepository.manager.transaction.mockImplementation(
       async (
         callback: (manager: typeof concertRepository.manager) => unknown,
@@ -97,10 +104,87 @@ describe('ConcertSyncService', () => {
       configService as any,
       venueService as any,
       bandService as any,
+      reconciliationService as any,
     );
     configService.get.mockReturnValue(undefined);
     geminiExtractor.isGeminiEnabled.mockReturnValue(true);
     concertRepository.find.mockResolvedValue([]);
+  });
+
+  it.each(['confirmed', 'cancelled'])(
+    'stages %s events from approved mappings without canonical writes',
+    async (status) => {
+      const concert = {
+        id: 'approved-concert',
+        isAdminApproved: true,
+        editorialLockedAt: new Date(),
+      };
+      const job = {
+        id: 'proposal-job',
+        owner: { id: 7 },
+        calendarId: 'primary',
+        refreshTopPicks: false,
+        jobMetadata: { autoApproveQualified: true },
+        status: 'queued',
+      };
+      const event = {
+        id: 'source-event',
+        status,
+        summary: 'Changed Show',
+        ...(status === 'cancelled'
+          ? {}
+          : { start: { dateTime: '2027-03-12T23:00:00Z' } }),
+      };
+      jobRepository.findOne.mockResolvedValue(job);
+      jobRepository.save.mockImplementation(async (value) => value);
+      syncEventRepository.find.mockResolvedValue([
+        { calendarEventId: event.id, concert, eventFingerprint: 'old' },
+      ]);
+      await (service as any).runJob(job.id, {
+        sampleEvents: [event],
+        maxEvents: 10,
+      });
+      expect(job.status).toBe('completed');
+      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: expect.objectContaining({ status }),
+          targetConcertId: concert.id,
+        }),
+      );
+      expect(concertRepository.save).not.toHaveBeenCalled();
+      expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
+      expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+    },
+  );
+
+  it('marks a sync job failed when proposal staging fails, without canonical fallthrough', async () => {
+    const job = {
+      id: 'failed-proposal-job',
+      owner: { id: 7 },
+      calendarId: 'primary',
+      refreshTopPicks: false,
+      jobMetadata: {},
+      status: 'queued',
+    };
+    jobRepository.findOne.mockResolvedValue(job);
+    jobRepository.save.mockImplementation(async (value) => value);
+    syncEventRepository.find.mockResolvedValue([]);
+    reconciliationService.reconcileFeedEvent.mockRejectedValueOnce(
+      new Error('Proposal persistence unavailable'),
+    );
+    await (service as any).runJob(job.id, {
+      maxEvents: 10,
+      sampleEvents: [{ id: 'failed-event', start: { date: '2027-03-12' } }],
+    });
+    expect(jobRepository.update).toHaveBeenCalledWith(
+      job.id,
+      expect.objectContaining({
+        status: 'failed',
+        errorMessage: 'Proposal persistence unavailable',
+      }),
+    );
+    expect(concertRepository.save).not.toHaveBeenCalled();
+    expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
   });
 
   it('ranks all approved candidates before limiting top picks', async () => {
@@ -296,7 +380,7 @@ describe('ConcertSyncService', () => {
     expect(job.totalEventsFetched).toBe(1);
   });
 
-  it('records fallback reasons in job metadata', async () => {
+  it('stages proposals without the legacy extraction or canonical write path', async () => {
     const job = {
       id: 'job-2',
       owner: { id: 7 },
@@ -352,12 +436,13 @@ describe('ConcertSyncService', () => {
     expect(job.jobMetadata).toEqual(
       expect.objectContaining({
         geminiExtractions: 0,
-        heuristicExtractions: 1,
-        fallbackReasons: {
-          gemini_billing_or_quota_exhausted: 1,
-        },
+        heuristicExtractions: 0,
+        fallbackReasons: {},
       }),
     );
+    expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+    expect(concertRepository.save).not.toHaveBeenCalled();
+    expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
   });
 
   it('updates a likely duplicate manual concert instead of creating another concert', async () => {
@@ -582,8 +667,11 @@ describe('ConcertSyncService', () => {
 
     expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
     expect(mapping.eventFingerprint).toBe('previous-fingerprint');
-    expect(job.eventsSkipped).toBe(1);
-    expect(job.eventsUpdated).toBe(0);
+    expect(job.eventsSkipped).toBe(0);
+    expect(job.eventsUpdated).toBe(1);
+    expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ targetConcertId: mapping.concert.id }),
+    );
   });
 
   it('skips archived mapped concerts before model extraction', async () => {
@@ -629,8 +717,9 @@ describe('ConcertSyncService', () => {
 
     expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
     expect(mapping.eventFingerprint).toBe('previous-fingerprint');
-    expect(job.eventsSkipped).toBe(1);
-    expect(job.eventsUpdated).toBe(0);
+    expect(job.eventsSkipped).toBe(0);
+    expect(job.eventsUpdated).toBe(1);
+    expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalled();
   });
 
   it('auto-approves a new concert when minimum data criteria are satisfied and autoApproveQualified is true', async () => {

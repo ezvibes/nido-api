@@ -23,6 +23,7 @@ import { User } from '../../users/entities/user.entity';
 @Unique('UQ_catalog_change_proposals_source_event', [
   'sourceId',
   'sourceEventId',
+  'sourceFingerprint',
 ])
 @Index('IDX_catalog_change_proposals_status_created_at', [
   'status',

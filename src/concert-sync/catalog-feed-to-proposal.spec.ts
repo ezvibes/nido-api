@@ -140,6 +140,16 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
         proposalsTable.set(entity.id, entity);
         return entity;
       }),
+      update: jest.fn().mockImplementation(async (where, patch) => {
+        const proposal = proposalsTable.get(where.id);
+        if (
+          !proposal ||
+          Object.entries(where).some(([key, value]) => proposal[key] !== value)
+        )
+          return { affected: 0 };
+        Object.assign(proposal, patch);
+        return { affected: 1 };
+      }),
       count: jest.fn().mockImplementation(async () => proposalsTable.size),
     };
 
@@ -165,6 +175,12 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
       save: jest.fn().mockImplementation(async (c) => {
         concertsTable.set(c.id, c);
         return c;
+      }),
+      update: jest.fn().mockImplementation(async (where, patch) => {
+        const concert = concertsTable.get(where.id);
+        if (!concert) return { affected: 0 };
+        Object.assign(concert, patch);
+        return { affected: 1 };
       }),
       manager: {
         save: jest.fn().mockImplementation(async (_cls, entities) => entities),
@@ -192,6 +208,20 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
         return all;
       }),
     };
+    const manager = Object.assign(mockConcertRepo.manager, {
+      getRepository: (entity: unknown) =>
+        entity === CatalogChangeProposal
+          ? mockProposalRepo
+          : entity === Concert
+            ? mockConcertRepo
+            : mockSourceRepo,
+    });
+    Object.assign(mockProposalRepo, {
+      manager: {
+        transaction: async (callback: (manager: unknown) => unknown) =>
+          callback(manager),
+      },
+    });
 
     geminiExtractorSpy = jest.fn();
     isGeminiEnabledSpy = jest.fn().mockReturnValue(false);
@@ -224,7 +254,14 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CatalogReconciliationService,
-        TicketUrlVerificationService,
+        {
+          provide: TicketUrlVerificationService,
+          useValue: {
+            verifyTicketUrl: jest.fn(async (url: string) => ({
+              isValid: !/127\.0\.0\.1|localhost|169\.254/.test(url),
+            })),
+          },
+        },
         {
           provide: getRepositoryToken(CatalogChangeProposal),
           useValue: mockProposalRepo,

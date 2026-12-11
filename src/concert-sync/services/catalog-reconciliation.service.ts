@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -10,6 +11,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Repository } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import {
   CONCERT_TIME_ZONE,
   parseDateOnlyInTimeZone,
@@ -130,7 +132,25 @@ export class CatalogReconciliationService {
         sourceId: input.source.sourceId,
         sourceEventId: input.event.id,
       },
+      order: { createdAt: 'DESC', id: 'DESC' },
     });
+
+    const targetConcert = await this.findMatchingConcert(
+      input.targetConcertId || existingProposal?.targetConcertId || undefined,
+      input.event,
+    );
+    const originalFingerprint = existingProposal?.sourceFingerprint;
+    if (existingProposal && originalFingerprint !== fingerprint) {
+      const replay = await this.proposalRepository.findOne({
+        where: {
+          sourceId: input.source.sourceId,
+          sourceEventId: input.event.id,
+          sourceFingerprint: fingerprint,
+        },
+      });
+      if (replay?.sourceFingerprint === fingerprint)
+        return { proposal: replay, isDuplicate: true };
+    }
 
     if (existingProposal) {
       if (existingProposal.sourceFingerprint === fingerprint) {
@@ -141,9 +161,13 @@ export class CatalogReconciliationService {
       }
 
       // If pending proposal exists with updated event content, update patch and provenance
-      if (existingProposal.status === 'pending') {
+      if (
+        existingProposal.status === 'pending' &&
+        !this.isCancelledEvent(input.event)
+      ) {
         const patch = await this.buildProposedPatchWithVerification(
           input.event,
+          targetConcert,
         );
         const provenance = this.buildProvenance(
           input.source,
@@ -158,18 +182,38 @@ export class CatalogReconciliationService {
         existingProposal.verificationMode = patch.verificationMode;
         existingProposal.provenance = provenance;
         existingProposal.sourceFingerprint = fingerprint;
-        const saved = await this.proposalRepository.save(existingProposal);
-        return { proposal: saved, isDuplicate: false };
+        existingProposal.changeType = patch.changeType;
+        existingProposal.targetConcertId = targetConcert?.id || null;
+        existingProposal.sourceUrl = input.source.sourceUrl || null;
+        existingProposal.retrievedAt = input.retrievedAt
+          ? new Date(input.retrievedAt)
+          : new Date();
+        const result = await this.proposalRepository.update(
+          {
+            id: existingProposal.id,
+            status: 'pending',
+            sourceFingerprint: originalFingerprint,
+          },
+          {
+            proposedPatch: existingProposal.proposedPatch,
+            fieldDiffs: existingProposal.fieldDiffs,
+            completenessPassed: existingProposal.completenessPassed,
+            verificationMode: existingProposal.verificationMode,
+            provenance: existingProposal.provenance,
+            sourceFingerprint: fingerprint,
+            changeType: existingProposal.changeType,
+            targetConcertId: existingProposal.targetConcertId,
+            sourceUrl: existingProposal.sourceUrl,
+            retrievedAt: existingProposal.retrievedAt,
+          } as QueryDeepPartialEntity<CatalogChangeProposal>,
+        );
+        if (!result.affected)
+          throw new ConflictException(
+            'Proposal changed during reconciliation; retry the event.',
+          );
+        return { proposal: existingProposal, isDuplicate: false };
       }
-
-      return { proposal: existingProposal, isDuplicate: true };
     }
-
-    // Check if matching concert exists (for updates or cancellations)
-    const targetConcert = await this.findMatchingConcert(
-      input.targetConcertId,
-      input.event,
-    );
 
     const isCancelled = this.isCancelledEvent(input.event);
 
@@ -178,6 +222,7 @@ export class CatalogReconciliationService {
         input,
         targetConcert,
         fingerprint,
+        existingProposal?.status === 'pending' ? existingProposal : undefined,
       );
       return cancellationResult;
     }
@@ -231,6 +276,7 @@ export class CatalogReconciliationService {
         where: {
           sourceId: input.source.sourceId,
           sourceEventId: input.event.id,
+          sourceFingerprint: fingerprint,
         },
       });
       if (!winner) throw error;
@@ -282,56 +328,91 @@ export class CatalogReconciliationService {
       throw new BadRequestException('proposalIds must not be empty.');
     }
 
-    const proposals = await this.proposalRepository.find({
-      where: proposalIds.map((id) => ({ id })),
-      relations: ['targetConcert'],
+    return this.proposalRepository.manager.transaction(async (manager) => {
+      const proposalsRepo = manager.getRepository(CatalogChangeProposal);
+      const worker = new CatalogReconciliationService(
+        proposalsRepo,
+        manager.getRepository(Concert),
+        manager.getRepository(CatalogSource),
+        this.ticketUrlVerifier,
+        this.geminiExtractor,
+        this.venueService,
+        this.bandService,
+      );
+      const proposals = await proposalsRepo.find({
+        where: proposalIds.map((id) => ({ id })),
+        relations: ['targetConcert'],
+        order: { id: 'ASC' },
+      });
+      if (proposals.length !== new Set(proposalIds).size)
+        throw new NotFoundException('One or more proposals no longer exist.');
+
+      const approvedIds: string[] = [];
+      const rejectedCount = 0;
+
+      for (const proposal of proposals) {
+        if (proposal.status !== 'pending') {
+          continue;
+        }
+        if (!proposal.completenessPassed)
+          throw new BadRequestException(
+            'Incomplete proposals cannot be approved.',
+          );
+        const claim = await proposalsRepo.update(
+          {
+            id: proposal.id,
+            status: 'pending',
+            sourceFingerprint: proposal.sourceFingerprint,
+          },
+          {
+            status: 'approved',
+            decidedAt: new Date(),
+            decidedByUserId: reviewer.id,
+          },
+        );
+        if (!claim.affected) continue;
+
+        if (proposal.changeType === 'addition') {
+          const concert = await worker.approveAdditionProposal(
+            proposal,
+            reviewer,
+          );
+          proposal.status = 'approved';
+          proposal.targetConcertId = concert.id;
+          proposal.decidedAt = new Date();
+          proposal.decidedByUserId = reviewer.id;
+          await proposalsRepo.save(proposal);
+          approvedIds.push(proposal.id);
+        } else if (proposal.changeType === 'update') {
+          await worker.approveUpdateProposal(proposal, reviewer);
+          proposal.status = 'approved';
+          proposal.decidedAt = new Date();
+          proposal.decidedByUserId = reviewer.id;
+          await proposalsRepo.save(proposal);
+          approvedIds.push(proposal.id);
+        } else if (proposal.changeType === 'cancellation') {
+          await worker.approveCancellationProposal(proposal, reviewer);
+          proposal.status = 'approved';
+          proposal.decidedAt = new Date();
+          proposal.decidedByUserId = reviewer.id;
+          await proposalsRepo.save(proposal);
+          approvedIds.push(proposal.id);
+        } else if (proposal.changeType === 'duplicate') {
+          proposal.status = 'approved';
+          proposal.decidedAt = new Date();
+          proposal.decidedByUserId = reviewer.id;
+          await proposalsRepo.save(proposal);
+          approvedIds.push(proposal.id);
+        }
+      }
+
+      return {
+        totalRequested: proposalIds.length,
+        approvedCount: approvedIds.length,
+        rejectedCount,
+        approvedIds,
+      };
     });
-
-    const approvedIds: string[] = [];
-    const rejectedCount = 0;
-
-    for (const proposal of proposals) {
-      if (proposal.status !== 'pending') {
-        continue;
-      }
-
-      if (proposal.changeType === 'addition') {
-        const concert = await this.approveAdditionProposal(proposal, reviewer);
-        proposal.status = 'approved';
-        proposal.targetConcertId = concert.id;
-        proposal.decidedAt = new Date();
-        proposal.decidedByUserId = reviewer.id;
-        await this.proposalRepository.save(proposal);
-        approvedIds.push(proposal.id);
-      } else if (proposal.changeType === 'update') {
-        await this.approveUpdateProposal(proposal, reviewer);
-        proposal.status = 'approved';
-        proposal.decidedAt = new Date();
-        proposal.decidedByUserId = reviewer.id;
-        await this.proposalRepository.save(proposal);
-        approvedIds.push(proposal.id);
-      } else if (proposal.changeType === 'cancellation') {
-        await this.approveCancellationProposal(proposal, reviewer);
-        proposal.status = 'approved';
-        proposal.decidedAt = new Date();
-        proposal.decidedByUserId = reviewer.id;
-        await this.proposalRepository.save(proposal);
-        approvedIds.push(proposal.id);
-      } else if (proposal.changeType === 'duplicate') {
-        proposal.status = 'approved';
-        proposal.decidedAt = new Date();
-        proposal.decidedByUserId = reviewer.id;
-        await this.proposalRepository.save(proposal);
-        approvedIds.push(proposal.id);
-      }
-    }
-
-    return {
-      totalRequested: proposalIds.length,
-      approvedCount: approvedIds.length,
-      rejectedCount,
-      approvedIds,
-    };
   }
 
   /**
@@ -349,12 +430,29 @@ export class CatalogReconciliationService {
       throw new NotFoundException(`Proposal ${proposalId} not found.`);
     }
 
+    if (proposal.status !== 'pending')
+      throw new ConflictException('Only pending proposals can be rejected.');
     proposal.status = 'rejected';
     proposal.decisionNote = decisionNote || null;
     proposal.decidedAt = new Date();
     proposal.decidedByUserId = reviewer.id;
 
-    return this.proposalRepository.save(proposal);
+    const rejected = await this.proposalRepository.update(
+      {
+        id: proposalId,
+        status: 'pending',
+        sourceFingerprint: proposal.sourceFingerprint,
+      },
+      {
+        status: 'rejected',
+        decisionNote: proposal.decisionNote,
+        decidedAt: proposal.decidedAt,
+        decidedByUserId: reviewer.id,
+      },
+    );
+    if (!rejected.affected)
+      throw new ConflictException('Proposal was already decided.');
+    return proposal;
   }
 
   /**
@@ -415,6 +513,7 @@ export class CatalogReconciliationService {
       description: event.description?.trim() ?? '',
       htmlLink: event.htmlLink?.trim() ?? '',
       status: event.status?.trim() ?? '',
+      updated: event.updated ?? '',
     });
 
     return createHash('sha256').update(payload).digest('hex');
@@ -436,8 +535,16 @@ export class CatalogReconciliationService {
     input: ReconciliationAdditionInput,
     targetConcert: Concert | null,
     fingerprint: string,
+    pending?: CatalogChangeProposal,
   ): Promise<{ proposal: CatalogChangeProposal; isDuplicate: boolean }> {
-    const startsAt = this.resolveStartDate(input.event);
+    const startsAt = input.event.start
+      ? this.resolveStartDate(input.event)
+      : targetConcert?.startsAt.toISOString() ||
+        pending?.proposedPatch.startsAt;
+    if (!startsAt)
+      throw new BadRequestException(
+        'Cancellation requires a known concert or valid start date.',
+      );
     const endsAt = this.resolveEndDate(input.event);
     const venue = this.parseVenueFromLocation(input.event.location);
 
@@ -479,7 +586,7 @@ export class CatalogReconciliationService {
       status: 'pending',
       proposedPatch: patch,
       fieldDiffs,
-      completenessPassed: true,
+      completenessPassed: Boolean(targetConcert),
       verificationMode: 'deterministic',
       sourceUrl: input.source.sourceUrl || null,
       retrievedAt: input.retrievedAt ? new Date(input.retrievedAt) : new Date(),
@@ -487,7 +594,55 @@ export class CatalogReconciliationService {
       targetConcertId: targetConcert?.id || undefined,
     });
 
-    const saved = await this.proposalRepository.save(proposal);
+    if (pending) {
+      const result = await this.proposalRepository.update(
+        {
+          id: pending.id,
+          status: 'pending',
+          sourceFingerprint: pending.sourceFingerprint,
+        },
+        {
+          changeType: proposal.changeType,
+          proposedPatch: proposal.proposedPatch,
+          fieldDiffs: proposal.fieldDiffs,
+          completenessPassed: proposal.completenessPassed,
+          verificationMode: proposal.verificationMode,
+          sourceUrl: proposal.sourceUrl,
+          retrievedAt: proposal.retrievedAt,
+          provenance: proposal.provenance,
+          targetConcertId: proposal.targetConcertId || null,
+          sourceFingerprint: fingerprint,
+        } as QueryDeepPartialEntity<CatalogChangeProposal>,
+      );
+      if (!result.affected)
+        throw new ConflictException(
+          'Proposal changed during reconciliation; retry the event.',
+        );
+      return {
+        proposal: Object.assign(pending, proposal, { id: pending.id }),
+        isDuplicate: false,
+      };
+    }
+    let saved: CatalogChangeProposal;
+    try {
+      saved = await this.proposalRepository.save(proposal);
+    } catch (error) {
+      const failure = error as { code?: string; constraint?: string };
+      if (
+        failure.code !== '23505' ||
+        failure.constraint !== 'UQ_catalog_change_proposals_source_event'
+      )
+        throw error;
+      const winner = await this.proposalRepository.findOne({
+        where: {
+          sourceId: input.source.sourceId,
+          sourceEventId: input.event.id,
+          sourceFingerprint: fingerprint,
+        },
+      });
+      if (!winner) throw error;
+      return { proposal: winner, isDuplicate: true };
+    }
     return { proposal: saved, isDuplicate: false };
   }
 
@@ -609,7 +764,13 @@ export class CatalogReconciliationService {
       title,
       genre: 'Live Music',
       startsAt: new Date(startsAt),
-      venue: venue as any,
+      venue: venue
+        ? ({
+            name: venue.name,
+            city: venue.city || '',
+            region: venue.state || '',
+          } as any)
+        : null,
     });
 
     const patch: ProposedConcertPatch = {
@@ -809,6 +970,7 @@ export class CatalogReconciliationService {
         patch.venue.name,
         patch.venue.city || undefined,
         patch.venue.state || undefined,
+        this.concertRepository.manager,
       );
     }
 
@@ -818,8 +980,15 @@ export class CatalogReconciliationService {
       : [patch.title];
     let bandEntities: any[] = [];
     if (this.bandService) {
-      bandEntities = await this.bandService.findOrCreateManyByName(artistNames);
+      bandEntities = await this.bandService.findOrCreateManyByName(
+        artistNames,
+        this.concertRepository.manager,
+      );
     }
+    if (!venueEntity || !bandEntities.length)
+      throw new BadRequestException(
+        'Approval requires a resolved venue and lineup.',
+      );
 
     const concert = this.concertRepository.create({
       owner: reviewer,
@@ -857,35 +1026,40 @@ export class CatalogReconciliationService {
     proposal: CatalogChangeProposal,
     reviewer: User,
   ): Promise<void> {
-    if (!this.concertRepository || !proposal.targetConcertId) return;
+    if (!this.concertRepository || !proposal.targetConcertId)
+      throw new NotFoundException('Proposal target concert is missing.');
 
     const concert = await this.concertRepository.findOne({
       where: { id: proposal.targetConcertId },
       relations: ['venue', 'lineup', 'lineup.band'],
     });
-    if (!concert) return;
+    if (!concert)
+      throw new NotFoundException('Proposal target concert is missing.');
+
+    this.assertCurrentDiffs(proposal, concert);
 
     const patch = proposal.proposedPatch;
-    if (patch.title) concert.title = patch.title;
-    if (patch.startsAt) concert.startsAt = new Date(patch.startsAt);
-    if (patch.endsAt) concert.endsAt = new Date(patch.endsAt);
-    if (patch.description !== undefined)
-      concert.description = patch.description;
-    if (patch.ticketUrl !== undefined) concert.ticketUrl = patch.ticketUrl;
+    const changes: Partial<Concert> = { version: concert.version + 1 };
+    const changed = (field: string) =>
+      Object.prototype.hasOwnProperty.call(proposal.fieldDiffs, field);
+    if (changed('title')) changes.title = patch.title;
+    if (changed('startsAt')) changes.startsAt = new Date(patch.startsAt);
+    if (changed('ticketUrl')) changes.ticketUrl = patch.ticketUrl;
 
-    if (patch.venue?.name && this.venueService) {
+    if (changed('venue') && patch.venue?.name && this.venueService) {
       const venue = await this.venueService.findOrCreateByName(
         patch.venue.name,
         patch.venue.city || undefined,
         patch.venue.state || undefined,
+        this.concertRepository.manager,
       );
-      concert.venue = venue;
-      concert.venueId = venue.id;
+      changes.venueId = venue.id;
     }
 
-    if (patch.artistNames?.length && this.bandService) {
+    if (changed('lineup') && patch.artistNames?.length && this.bandService) {
       const bands = await this.bandService.findOrCreateManyByName(
         patch.artistNames,
+        this.concertRepository.manager,
       );
       await this.concertRepository.manager.delete(ConcertBandLineup, {
         concertId: concert.id,
@@ -901,22 +1075,62 @@ export class CatalogReconciliationService {
       await this.concertRepository.manager.save(ConcertBandLineup, lineups);
     }
 
-    await this.concertRepository.save(concert);
+    const updated = await this.concertRepository.update(
+      { id: concert.id, version: concert.version },
+      changes,
+    );
+    if (!updated.affected)
+      throw new ConflictException(
+        'Concert changed during approval; review the latest details.',
+      );
   }
 
   private async approveCancellationProposal(
     proposal: CatalogChangeProposal,
     reviewer: User,
   ): Promise<void> {
-    if (!this.concertRepository || !proposal.targetConcertId) return;
+    if (!this.concertRepository || !proposal.targetConcertId)
+      throw new NotFoundException('Proposal target concert is missing.');
 
     const concert = await this.concertRepository.findOne({
       where: { id: proposal.targetConcertId },
     });
-    if (!concert) return;
+    if (!concert)
+      throw new NotFoundException('Proposal target concert is missing.');
+    this.assertCurrentDiffs(proposal, concert);
+    const updated = await this.concertRepository.update(
+      { id: concert.id, version: concert.version },
+      {
+        catalogStatus: ConcertCatalogStatus.CANCELLED,
+      },
+    );
+    if (!updated.affected)
+      throw new ConflictException(
+        'Concert changed during approval; review the latest details.',
+      );
+  }
 
-    concert.catalogStatus = ConcertCatalogStatus.CANCELLED;
-    await this.concertRepository.save(concert);
+  private assertCurrentDiffs(
+    proposal: CatalogChangeProposal,
+    concert: Concert,
+  ): void {
+    const current: Record<string, unknown> = {
+      title: concert.title,
+      startsAt: concert.startsAt.toISOString(),
+      venue: concert.venue?.name || null,
+      ticketUrl: concert.ticketUrl || null,
+      lineup: (concert.lineup || [])
+        .map((entry) => entry.band?.name)
+        .filter(Boolean),
+      catalogStatus: concert.catalogStatus,
+    };
+    for (const [field, diff] of Object.entries(proposal.fieldDiffs)) {
+      if (JSON.stringify(current[field]) !== JSON.stringify(diff.oldValue)) {
+        throw new ConflictException(
+          `Concert ${field} changed since proposal creation; review again.`,
+        );
+      }
+    }
   }
 
   private buildProvenance(

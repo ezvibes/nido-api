@@ -12,6 +12,7 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
     findOne: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
+    update: jest.Mock;
   };
 
   const fixturePath = path.resolve(
@@ -31,6 +32,7 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
   beforeEach(async () => {
     mockProposalRepository = {
       findOne: jest.fn(),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       create: jest.fn().mockImplementation((dto) => ({
         id: 'mock-proposal-uuid-001',
         createdAt: new Date(),
@@ -154,7 +156,7 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
 
       expect(result.isDuplicate).toBe(false);
       expect(result.proposal.id).toBe('existing-proposal-uuid');
-      expect(mockProposalRepository.save).toHaveBeenCalledTimes(1);
+      expect(mockProposalRepository.update).toHaveBeenCalledTimes(1);
       expect(result.proposal.proposedPatch.title).toBe(
         'Wednesday with Truth Club',
       );

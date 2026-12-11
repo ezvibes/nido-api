@@ -257,119 +257,32 @@ export class ConcertSyncService {
       let heuristicExtractions = 0;
 
       for (const event of liveEvents) {
-        const eventFingerprint = this.buildEventFingerprint(event);
-        const existingMapping = mappingByEventId.get(event.id);
-
-        if (existingMapping?.eventFingerprint === eventFingerprint) {
-          skipped += 1;
-          processed += 1;
-          existingMapping.lastJob = job;
-          existingMapping.lastSyncedAt = new Date();
-          await this.syncEventRepository.save(existingMapping);
-          continue;
+        if (!this.reconciliationService) {
+          throw new Error(
+            'Catalog reconciliation is required for feed imports.',
+          );
         }
-
-        if (
-          existingMapping &&
-          this.isProtectedFromSync(existingMapping.concert)
-        ) {
-          skipped += 1;
-          processed += 1;
-          existingMapping.lastJob = job;
-          existingMapping.lastSyncedAt = new Date();
-          await this.syncEventRepository.save(existingMapping);
-          continue;
-        }
-
-        const extraction = await this.geminiExtractor.extractConcert(event, {
-          customPrompt: options.customPrompt,
-          customContext: options.customContext,
+        const result = await this.reconciliationService.reconcileFeedEvent({
+          source: {
+            sourceId: job.calendarId,
+            sourceType: this.isPublicCalendarUrl(job.calendarId)
+              ? 'ical'
+              : 'gcal',
+            sourceUrl: this.isPublicCalendarUrl(job.calendarId)
+              ? job.calendarId
+              : undefined,
+          },
+          event: { ...event },
+          targetConcertId: mappingByEventId.get(event.id)?.concert?.id,
+          retrievedAt: new Date().toISOString(),
         });
-        if (extraction.extractionSource === 'gemini') {
-          geminiExtractions += 1;
-        } else {
-          heuristicExtractions += 1;
-          if (extraction.fallbackReason) {
-            fallbackReasons.set(
-              extraction.fallbackReason,
-              (fallbackReasons.get(extraction.fallbackReason) ?? 0) + 1,
-            );
-          }
-        }
-
-        const autoApproveQualified = Boolean(
-          job.jobMetadata?.autoApproveQualified ?? false,
-        );
-
-        if (this.reconciliationService) {
-          try {
-            await this.reconciliationService.reconcileFeedEvent({
-              source: {
-                sourceId: job.calendarId,
-                sourceType: this.isPublicCalendarUrl(job.calendarId)
-                  ? 'ical'
-                  : 'gcal',
-                sourceUrl: this.isPublicCalendarUrl(job.calendarId)
-                  ? job.calendarId
-                  : undefined,
-              },
-              event: {
-                id: event.id,
-                status: event.status,
-                summary: event.summary,
-                description: event.description,
-                location: event.location,
-                start: event.start,
-                end: event.end,
-                htmlLink: event.htmlLink,
-              },
-              retrievedAt: new Date().toISOString(),
-            });
-          } catch (error) {
-            // Log but don't fail sync loop
-          }
-        }
-
-        const { concert, wasCreated, wasSkipped, wasAutoApproved } =
-          await this.upsertConcertFromEvent(
-            job.owner,
-            extraction,
-            existingMapping?.concert?.id,
-            autoApproveQualified,
-          );
-
-        if (!wasSkipped) {
-          if (wasAutoApproved) {
-            autoApproved += 1;
-          } else {
-            needsReview += 1;
-          }
-
-          await this.upsertSyncMapping({
-            owner: job.owner,
-            job,
-            event,
-            eventFingerprint,
-            extraction,
-            concert,
-            mapping: existingMapping,
-          });
-        }
-
-        if (extraction.needsGuidance) {
-          extraction.guidanceQuestions.forEach((question) =>
-            extractionWarnings.add(question),
-          );
-        }
-
-        if (wasSkipped) {
-          skipped += 1;
-        } else if (wasCreated) {
-          created += 1;
-        } else {
-          updated += 1;
-        }
         processed += 1;
+        if (result.isDuplicate) skipped += 1;
+        else {
+          needsReview += 1;
+          if (result.proposal.changeType === 'addition') created += 1;
+          else updated += 1;
+        }
       }
 
       job.eventsCreated = created;
@@ -905,7 +818,8 @@ export class ConcertSyncService {
 
   private isProcessableEvent(event: GoogleCalendarEvent) {
     if (!event?.id) return false;
-    if (event.status === 'cancelled') return false;
+    if (event.status === 'cancelled' || event.status === 'canceled')
+      return true;
 
     const start = event.start?.dateTime || event.start?.date;
     if (!start) return false;
