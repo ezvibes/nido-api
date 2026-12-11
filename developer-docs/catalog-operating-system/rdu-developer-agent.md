@@ -77,3 +77,12 @@ Frankfurt invokes RDU as an `@google/adk` subagent to execute an approved implem
 4. **Self-Healing Hygiene:** Run `node scripts/check-hygiene.mjs --fix` to automatically clean whitespace and linting before triggering verification gates.
 5. **Universal Gate Gatekeeper:** Universal gate `npm run agent:gate` must pass with exit code 0 before PR creation.
 6. **Preserve Human Authority:** Never merge pull requests or deploy production without explicit maintainer approval.
+
+### Verification Recovery
+
+Before each verification matrix, RDU removes trailing whitespace and extra EOF
+blank lines from changed text files, including new files. This deterministic
+repair uses no model calls and does not bypass the hygiene or test gates.
+Unchanged files, binary files, and symlinks outside the checkout are not modified.
+Failed GitHub runners do not currently retain their working tree: a failed run
+without a pushed branch or artifact cannot be resumed from its generated edits.
