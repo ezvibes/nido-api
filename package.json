@@ -7,7 +7,8 @@
   "license": "SEE LICENSE IN LICENSE.md",
   "scripts": {
     "build": "nest build",
-    "agent:gate": "npm-run-all --print-label agent:gate:hygiene test:contracts agent:gate:api-test test:newsletter:harness test:terraform-config agent:gate:client-test build agent:gate:client-build",
+    "agent:gate": "npm-run-all --print-label agent:gate:hygiene test:rdu-dispatch test:contracts agent:gate:api-test test:newsletter:harness test:terraform-config agent:gate:client-test build agent:gate:client-build",
+    "test:rdu-dispatch": "node --test .github/scripts/run-rdu-mission.test.mjs",
     "agent:gate:hygiene": "node scripts/check-hygiene.mjs",
     "agent:gate:api-test": "jest --runInBand",
     "agent:gate:client-test": "npm test --prefix client",
