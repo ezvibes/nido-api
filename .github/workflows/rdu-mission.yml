@@ -62,9 +62,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ISSUE_NUM="${{ github.event.issue.number || inputs.issue_number }}"
-          TASK_FLAG="${{ (inputs.task_prompt && format('--task "{0}"', inputs.task_prompt)) || '' }}"
-          DRY_RUN_FLAG="${{ (inputs.dry_run && '--dry-run') || '' }}"
-          echo "Executing RDU Builder Mission for Issue #${ISSUE_NUM}..."
-          npm run dev:rdu -- --issue "${ISSUE_NUM}" ${TASK_FLAG} ${DRY_RUN_FLAG}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+          TASK_PROMPT: ${{ inputs.task_prompt || '' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: bash .github/scripts/run-rdu-mission.sh
