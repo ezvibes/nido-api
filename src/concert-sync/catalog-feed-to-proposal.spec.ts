@@ -154,9 +154,50 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
     };
 
     const mockConcertRepo = {
-      find: jest
-        .fn()
-        .mockImplementation(async () => Array.from(concertsTable.values())),
+      find: jest.fn().mockImplementation(async (options) => {
+        let all = Array.from(concertsTable.values());
+        if (options?.where?.id) {
+          const idCondition = options.where.id;
+          const vals = Array.isArray(idCondition?.value)
+            ? idCondition.value
+            : Array.isArray(idCondition)
+              ? idCondition
+              : typeof idCondition === 'string'
+                ? [idCondition]
+                : undefined;
+          if (vals) {
+            all = all.filter((c) => vals.includes(c.id));
+          }
+        }
+        return all;
+      }),
+      createQueryBuilder: jest.fn().mockImplementation(() => {
+        let windowStart: Date | undefined;
+        let windowEnd: Date | undefined;
+        const qb: any = {
+          select: jest.fn().mockReturnThis(),
+          where: jest
+            .fn()
+            .mockImplementation(
+              (clause: string, params: Record<string, any>) => {
+                if (params?.windowStart)
+                  windowStart = new Date(params.windowStart);
+                if (params?.windowEnd) windowEnd = new Date(params.windowEnd);
+                return qb;
+              },
+            ),
+          getMany: jest.fn().mockImplementation(async () => {
+            let all = Array.from(concertsTable.values());
+            if (windowStart && windowEnd) {
+              all = all.filter(
+                (c) => c.startsAt >= windowStart! && c.startsAt <= windowEnd!,
+              );
+            }
+            return all;
+          }),
+        };
+        return qb;
+      }),
       findOne: jest.fn().mockImplementation(async ({ where }) => {
         for (const c of concertsTable.values()) {
           if (where.id && c.id === where.id) return c;

@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { CatalogReconciliationService } from './catalog-reconciliation.service';
 import { CatalogChangeProposal } from '../../apis/concerts/entities/catalog-change-proposal.entity';
+import { Concert } from '../../apis/concerts/entities/concert.entity';
+import { In } from 'typeorm';
 import type { ReconciliationAdditionInput } from '../../contracts';
 
 describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)', () => {
@@ -13,6 +15,11 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
     create: jest.Mock;
     save: jest.Mock;
     update: jest.Mock;
+  };
+  let mockConcertRepository: {
+    findOne: jest.Mock;
+    find: jest.Mock;
+    createQueryBuilder: jest.Mock;
   };
 
   const fixturePath = path.resolve(
@@ -45,12 +52,27 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
       })),
     };
 
+    const defaultQb = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([]),
+    };
+    mockConcertRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
+      find: jest.fn().mockResolvedValue([]),
+      createQueryBuilder: jest.fn().mockReturnValue(defaultQb),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CatalogReconciliationService,
         {
           provide: getRepositoryToken(CatalogChangeProposal),
           useValue: mockProposalRepository,
+        },
+        {
+          provide: getRepositoryToken(Concert),
+          useValue: mockConcertRepository,
         },
       ],
     }).compile();
@@ -271,6 +293,100 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
 
       // 3. Extraction method is strictly deterministic (0% Gemini / LLM)
       expect(proposal.provenance.extractionMethod).toBe('deterministic');
+    });
+  });
+
+  describe('Bound concert matching in PostgreSQL: candidate window and explicit IDs', () => {
+    it('resolves target concert directly by explicit targetConcertId without running candidate window query', async () => {
+      const explicitConcert = {
+        id: 'a0000000-0000-4000-8000-000000000001',
+        title: 'Wednesday with Truth Club',
+        startsAt: new Date('2026-10-16T00:00:00.000Z'),
+        venue: { name: "Cat's Cradle" },
+        lineup: [],
+      } as unknown as Concert;
+
+      mockConcertRepository.findOne.mockResolvedValueOnce(explicitConcert);
+
+      const result = await service.reconcileFeedEvent({
+        ...fixtureContent,
+        targetConcertId: 'a0000000-0000-4000-8000-000000000001',
+      });
+
+      expect(mockConcertRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 'a0000000-0000-4000-8000-000000000001' },
+        relations: ['venue', 'lineup', 'lineup.band'],
+      });
+      expect(mockConcertRepository.createQueryBuilder).not.toHaveBeenCalled();
+      expect(result.proposal.targetConcertId).toBe(
+        'a0000000-0000-4000-8000-000000000001',
+      );
+    });
+
+    it('bounds candidate matching in SQL before loading relations and returns null when zero candidates match window', async () => {
+      const qb: any = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      };
+      mockConcertRepository.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.reconcileFeedEvent(fixtureContent);
+
+      // Verify SQL window bounds were applied in SQL query builder
+      expect(mockConcertRepository.createQueryBuilder).toHaveBeenCalledWith(
+        'concert',
+      );
+      expect(qb.select).toHaveBeenCalledWith([
+        'concert.id',
+        'concert.startsAt',
+        'concert.title',
+      ]);
+      expect(qb.where).toHaveBeenCalledWith(
+        'concert.startsAt >= :windowStart AND concert.startsAt <= :windowEnd',
+        expect.objectContaining({
+          windowStart: expect.any(Date),
+          windowEnd: expect.any(Date),
+        }),
+      );
+      // Because getMany returned [], relations must NOT have been loaded
+      expect(mockConcertRepository.find).not.toHaveBeenCalled();
+      // No match found -> stages as addition
+      expect(result.proposal.changeType).toBe('addition');
+      expect(result.proposal.targetConcertId).toBeUndefined();
+    });
+
+    it('loads relations only for matching candidate IDs when candidate window rows exist', async () => {
+      const candidateConcert = {
+        id: '22222222-2222-2222-2222-222222222222',
+        title: 'Wednesday with Truth Club',
+        startsAt: new Date('2026-10-16T00:00:00.000Z'),
+        venue: { name: "Cat's Cradle" },
+        lineup: [],
+      } as unknown as Concert;
+
+      const qb: any = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: '22222222-2222-2222-2222-222222222222',
+            startsAt: new Date('2026-10-16T00:00:00.000Z'),
+          },
+        ]),
+      };
+      mockConcertRepository.createQueryBuilder.mockReturnValue(qb);
+      mockConcertRepository.find.mockResolvedValueOnce([candidateConcert]);
+
+      const result = await service.reconcileFeedEvent(fixtureContent);
+
+      expect(mockConcertRepository.find).toHaveBeenCalledWith({
+        where: { id: In(['22222222-2222-2222-2222-222222222222']) },
+        relations: ['venue', 'lineup', 'lineup.band'],
+      });
+      expect(result.proposal.targetConcertId).toBe(
+        '22222222-2222-2222-2222-222222222222',
+      );
     });
   });
 });

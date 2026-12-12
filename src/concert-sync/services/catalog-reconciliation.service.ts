@@ -10,7 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Repository } from 'typeorm';
+import { Between, In, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import {
   CONCERT_TIME_ZONE,
@@ -908,9 +908,31 @@ export class CatalogReconciliationService {
     const windowStart = new Date(startsAt.getTime() - 36 * 60 * 60 * 1000);
     const windowEnd = new Date(startsAt.getTime() + 36 * 60 * 60 * 1000);
 
-    const candidates = await this.concertRepository.find({
-      relations: ['venue', 'lineup', 'lineup.band'],
-    });
+    let candidates: Concert[];
+    if (typeof this.concertRepository.createQueryBuilder === 'function') {
+      const candidateRows = await this.concertRepository
+        .createQueryBuilder('concert')
+        .select(['concert.id', 'concert.startsAt', 'concert.title'])
+        .where(
+          'concert.startsAt >= :windowStart AND concert.startsAt <= :windowEnd',
+          { windowStart, windowEnd },
+        )
+        .getMany();
+
+      if (!candidateRows.length) {
+        return null;
+      }
+
+      candidates = await this.concertRepository.find({
+        where: { id: In(candidateRows.map((c) => c.id)) },
+        relations: ['venue', 'lineup', 'lineup.band'],
+      });
+    } else {
+      candidates = await this.concertRepository.find({
+        where: { startsAt: Between(windowStart, windowEnd) },
+        relations: ['venue', 'lineup', 'lineup.band'],
+      });
+    }
 
     const eventVenueName = (event.location || '')
       .split(',')[0]

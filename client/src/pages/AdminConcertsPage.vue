@@ -201,6 +201,33 @@ const proposalCounts = reactive({
   total: 0,
 });
 
+const proposalPage = ref(1);
+const proposalPageSize = 25;
+const proposalTotal = ref(0);
+const proposalError = ref('');
+const proposalNotice = ref('');
+
+const rejectCandidate = ref<CatalogProposalItem | null>(null);
+const rejectReason = ref('');
+const isRejecting = ref(false);
+const rejectError = ref('');
+const rejectCancelButton = ref<HTMLButtonElement | null>(null);
+let rejectTrigger: HTMLElement | null = null;
+
+const proposalTotalPages = computed(() =>
+  Math.max(1, Math.ceil(proposalTotal.value / proposalPageSize)),
+);
+
+const proposalResultSummary = computed(() => {
+  if (!proposalTotal.value) return '0 proposals';
+  const first = (proposalPage.value - 1) * proposalPageSize + 1;
+  const last = Math.min(
+    first + proposals.value.length - 1,
+    proposalTotal.value,
+  );
+  return `${first}-${last} of ${proposalTotal.value} proposals`;
+});
+
 const isAllProposalsSelected = computed(() => {
   return (
     proposals.value.length > 0 &&
@@ -216,7 +243,7 @@ const completenessPassingProposalIds = computed(() => {
 
 async function loadProposals() {
   proposalsLoading.value = true;
-  error.value = '';
+  proposalError.value = '';
   try {
     const authToken = await token();
     const res = await fetchAdminProposals(authToken, {
@@ -225,15 +252,20 @@ async function loadProposals() {
         proposalChangeType.value !== 'all'
           ? proposalChangeType.value
           : undefined,
+      page: proposalPage.value,
+      pageSize: proposalPageSize,
     });
     proposals.value = res?.items || [];
+    proposalTotal.value = res?.total || 0;
     proposalCounts.pending = res?.pendingCount || 0;
     proposalCounts.cancellation = res?.cancellationCount || 0;
     proposalCounts.update = res?.updateCount || 0;
     proposalCounts.addition = res?.additionCount || 0;
     proposalCounts.total = res?.total || 0;
   } catch (reason) {
-    error.value = getMessage(reason, 'Unable to load catalog proposals.');
+    const msg = getMessage(reason, 'Unable to load catalog proposals.');
+    proposalError.value = msg;
+    error.value = msg;
   } finally {
     proposalsLoading.value = false;
   }
@@ -241,6 +273,19 @@ async function loadProposals() {
 
 function openProposalsView() {
   activeView.value = 'proposals';
+  void loadProposals();
+}
+
+function onProposalFilterChange() {
+  proposalPage.value = 1;
+  selectedProposalIds.value = [];
+  void loadProposals();
+}
+
+function changeProposalPage(nextPage: number) {
+  if (nextPage < 1 || nextPage > proposalTotalPages.value) return;
+  proposalPage.value = nextPage;
+  selectedProposalIds.value = [];
   void loadProposals();
 }
 
@@ -271,18 +316,24 @@ async function runBatchApprove() {
   isBatchApproving.value = true;
   error.value = '';
   notice.value = '';
+  proposalError.value = '';
+  proposalNotice.value = '';
   try {
     const authToken = await token();
     const result = await batchApproveProposals(
       authToken,
       selectedProposalIds.value,
     );
-    notice.value = `Batch approved ${result.approvedCount} proposal(s).`;
+    const successMsg = `Batch approved ${result.approvedCount} proposal(s).`;
+    notice.value = successMsg;
+    proposalNotice.value = successMsg;
     selectedProposalIds.value = [];
     await loadProposals();
     await load();
   } catch (reason) {
-    error.value = getMessage(reason, 'Unable to batch approve proposals.');
+    const errorMsg = getMessage(reason, 'Unable to batch approve proposals.');
+    error.value = errorMsg;
+    proposalError.value = errorMsg;
   } finally {
     isBatchApproving.value = false;
   }
@@ -292,33 +343,81 @@ async function approveSingleProposal(id: string) {
   savingId.value = id;
   error.value = '';
   notice.value = '';
+  proposalError.value = '';
+  proposalNotice.value = '';
   try {
     const authToken = await token();
     await approveAdminProposal(authToken, id);
-    notice.value = 'Proposal approved successfully.';
+    const successMsg = 'Proposal approved successfully.';
+    notice.value = successMsg;
+    proposalNotice.value = successMsg;
+    selectedProposalIds.value = selectedProposalIds.value.filter(
+      (item) => item !== id,
+    );
     await loadProposals();
     await load();
   } catch (reason) {
-    error.value = getMessage(reason, 'Unable to approve proposal.');
+    const errorMsg = getMessage(reason, 'Unable to approve proposal.');
+    error.value = errorMsg;
+    proposalError.value = errorMsg;
   } finally {
     savingId.value = null;
   }
 }
 
-async function rejectSingleProposal(id: string) {
-  const note = prompt('Reason for rejecting proposal (optional):');
-  savingId.value = id;
-  error.value = '';
-  notice.value = '';
+function openRejectModal(proposal: CatalogProposalItem, event?: MouseEvent) {
+  rejectTrigger = (event?.currentTarget as HTMLElement) || null;
+  rejectCandidate.value = proposal;
+  rejectReason.value = '';
+  rejectError.value = '';
+  void nextTick(() => {
+    rejectCancelButton.value?.focus();
+  });
+}
+
+function closeRejectModal() {
+  rejectCandidate.value = null;
+  rejectReason.value = '';
+  rejectError.value = '';
+  void nextTick(() => {
+    rejectTrigger?.focus();
+    rejectTrigger = null;
+  });
+}
+
+function handleRejectDialogKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeRejectModal();
+  }
+}
+
+async function submitRejectProposal() {
+  if (!rejectCandidate.value) return;
+  const proposalId = rejectCandidate.value.id;
+  isRejecting.value = true;
+  rejectError.value = '';
+  proposalError.value = '';
+  proposalNotice.value = '';
   try {
     const authToken = await token();
-    await rejectAdminProposal(authToken, id, note || undefined);
-    notice.value = 'Proposal rejected.';
+    await rejectAdminProposal(
+      authToken,
+      proposalId,
+      rejectReason.value.trim() || undefined,
+    );
+    proposalNotice.value = 'Proposal rejected.';
+    closeRejectModal();
+    selectedProposalIds.value = selectedProposalIds.value.filter(
+      (id) => id !== proposalId,
+    );
     await loadProposals();
   } catch (reason) {
-    error.value = getMessage(reason, 'Unable to reject proposal.');
+    const msg = getMessage(reason, 'Unable to reject proposal.');
+    rejectError.value = msg;
+    proposalError.value = msg;
   } finally {
-    savingId.value = null;
+    isRejecting.value = false;
   }
 }
 
@@ -1132,11 +1231,18 @@ onMounted(async () => {
 
     <!-- Proposals View (OPS-3) -->
     <div v-show="activeView === 'proposals'" class="proposals-container">
+      <p v-if="proposalError" class="message message--error" role="alert">
+        {{ proposalError }}
+      </p>
+      <p v-if="proposalNotice" class="message message--success" role="status">
+        {{ proposalNotice }}
+      </p>
+
       <div class="proposals-toolbar">
         <div class="proposals-filters">
           <label class="select-filter">
             <span>Status</span>
-            <select v-model="proposalStatus" @change="loadProposals">
+            <select v-model="proposalStatus" @change="onProposalFilterChange">
               <option value="pending">
                 Pending Review ({{ proposalCounts.pending }})
               </option>
@@ -1147,7 +1253,10 @@ onMounted(async () => {
           </label>
           <label class="select-filter">
             <span>Change Type</span>
-            <select v-model="proposalChangeType" @change="loadProposals">
+            <select
+              v-model="proposalChangeType"
+              @change="onProposalFilterChange"
+            >
               <option value="all">All Types</option>
               <option value="addition">
                 Additions ({{ proposalCounts.addition }})
@@ -1194,6 +1303,11 @@ onMounted(async () => {
             }}
           </button>
         </div>
+      </div>
+
+      <div class="proposals-result-heading">
+        <strong>{{ proposalResultSummary }}</strong>
+        <span v-if="proposalsLoading">Loading latest proposals...</span>
       </div>
 
       <div v-if="proposalsLoading" class="proposals-loading">
@@ -1304,7 +1418,7 @@ onMounted(async () => {
               type="button"
               class="button button--secondary button--sm"
               :disabled="savingId === proposal.id"
-              @click="rejectSingleProposal(proposal.id)"
+              @click="openRejectModal(proposal, $event)"
             >
               Reject
             </button>
@@ -1324,6 +1438,32 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+
+      <nav
+        v-if="proposalTotalPages > 1"
+        class="catalog-pagination"
+        aria-label="Proposal queue pages"
+      >
+        <button
+          type="button"
+          class="button button--secondary"
+          :disabled="proposalsLoading || proposalPage === 1"
+          @click="changeProposalPage(proposalPage - 1)"
+        >
+          Previous
+        </button>
+        <span aria-live="polite"
+          >Page {{ proposalPage }} of {{ proposalTotalPages }}</span
+        >
+        <button
+          type="button"
+          class="button button--secondary"
+          :disabled="proposalsLoading || proposalPage === proposalTotalPages"
+          @click="changeProposalPage(proposalPage + 1)"
+        >
+          Next
+        </button>
+      </nav>
     </div>
 
     <!-- Add Concert Modal -->
@@ -1592,6 +1732,62 @@ onMounted(async () => {
             @click="confirmArchive"
           >
             {{ savingId === archiveCandidate.id ? 'Archiving...' : 'Archive' }}
+          </button>
+        </footer>
+      </section>
+    </div>
+
+    <!-- Proposal Rejection Modal -->
+    <div
+      v-if="rejectCandidate"
+      class="dialog-backdrop"
+      @click.self="closeRejectModal"
+    >
+      <section
+        class="archive-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reject-dialog-title"
+        aria-describedby="reject-dialog-description"
+        @keydown="handleRejectDialogKeydown"
+      >
+        <h3 id="reject-dialog-title">Reject proposal?</h3>
+        <p id="reject-dialog-description">
+          Reject proposed {{ rejectCandidate.changeType }} for
+          <strong>{{
+            rejectCandidate.proposedPatch?.title || 'Untitled Show'
+          }}</strong
+          >.
+        </p>
+        <label class="reject-dialog-field">
+          <span>Reason (optional)</span>
+          <textarea
+            v-model="rejectReason"
+            rows="3"
+            placeholder="Reason for rejecting proposal"
+            :disabled="isRejecting"
+          ></textarea>
+        </label>
+        <p v-if="rejectError" class="message message--error" role="alert">
+          {{ rejectError }}
+        </p>
+        <footer>
+          <button
+            ref="rejectCancelButton"
+            type="button"
+            class="button button--secondary"
+            :disabled="isRejecting"
+            @click="closeRejectModal"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="button button--danger button--danger-filled"
+            :disabled="isRejecting"
+            @click="submitRejectProposal"
+          >
+            {{ isRejecting ? 'Rejecting...' : 'Reject' }}
           </button>
         </footer>
       </section>
@@ -2221,5 +2417,33 @@ textarea {
 .button--sm {
   padding: 0.35rem 0.75rem;
   font-size: 0.85rem;
+}
+.reject-dialog-field {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.reject-dialog-field span {
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.reject-dialog-field textarea {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.85rem;
+  box-sizing: border-box;
+}
+.proposals-result-heading {
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+  display: flex;
+  justify-content: space-between;
+}
+.proposals-result-heading span {
+  color: var(--text-muted);
 }
 </style>
