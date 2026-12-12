@@ -24,7 +24,9 @@ Registered sources reside in the `catalog_sources` table:
   - `GOOGLE_CALENDAR_ID` or `GOOGLE_CALENDAR_EMAIL` (default: `ezvibesinc@gmail.com`)
 - iCal feeds resolve via:
   - Exact source ID (`jambase-nc-ical`, `triangle-shows-ical`) or URL
-  - `JAMBASE_ICAL_URL` or domain resolution (`jambase.com` / `jambase`)
+  - Exact `JAMBASE_ICAL_URL` alias when configured; fetching still uses the registered URL.
+  - Substring/domain-name lookalikes are not accepted as source identity.
+  - Source IDs are translated to their registered fetch URL/calendar identity before fetching.
 - **Fail-Closed Enforcement**:
   - Inactive sources (e.g. `triangle-shows-ical` pending policy approval) immediately fail closed with actionable feedback before external fetch, AI, or proposals mutation.
   - Unknown sources (unregistered feeds) immediately fail closed with a list of known sources.
@@ -80,3 +82,11 @@ Run universal project verification gate:
 ```bash
 npm run agent:gate
 ```
+
+## Independent Verification — December 12, 2026
+
+- Full gate passed: 763 API tests, 148 client tests, API/client builds, and contract/newsletter harness checks.
+- Fresh disposable PostgreSQL database passed migration up/down/up and the checked-in proposal rehearsal, including concurrent approval, revision history, stale edits, and atomic rollback.
+- Browser checks used the actual Vue admin page with mocked authentication/API fixtures: page two displayed item 26, Escape cancelled rejection, a failed rejection remained visible and retryable, and successful rejection returned to page one with 25 items and a success notice.
+- These local checks do not establish authenticated dev or live-feed readiness. After deployment, run the manual smoke steps above against dev before closing #242.
+- Source-name lookalikes are covered by regression tests. No row locks were introduced.

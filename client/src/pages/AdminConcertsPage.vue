@@ -257,6 +257,16 @@ async function loadProposals() {
     });
     proposals.value = res?.items || [];
     proposalTotal.value = res?.total || 0;
+    const lastPage = Math.max(
+      1,
+      Math.ceil(proposalTotal.value / proposalPageSize),
+    );
+    if (proposalPage.value > lastPage) {
+      proposalPage.value = lastPage;
+      selectedProposalIds.value = [];
+      await loadProposals();
+      return;
+    }
     proposalCounts.pending = res?.pendingCount || 0;
     proposalCounts.cancellation = res?.cancellationCount || 0;
     proposalCounts.update = res?.updateCount || 0;
@@ -376,6 +386,7 @@ function openRejectModal(proposal: CatalogProposalItem, event?: MouseEvent) {
 }
 
 function closeRejectModal() {
+  if (isRejecting.value) return;
   rejectCandidate.value = null;
   rejectReason.value = '';
   rejectError.value = '';
@@ -407,6 +418,7 @@ async function submitRejectProposal() {
       rejectReason.value.trim() || undefined,
     );
     proposalNotice.value = 'Proposal rejected.';
+    isRejecting.value = false;
     closeRejectModal();
     selectedProposalIds.value = selectedProposalIds.value.filter(
       (id) => id !== proposalId,

@@ -653,7 +653,9 @@ describe('AdminConcertsPage', () => {
       await flushPromises();
       await openProposalsTab(wrapper);
 
-      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(
+        wrapper.find('[aria-labelledby="reject-dialog-title"]').exists(),
+      ).toBe(false);
 
       // Click reject button on the staged proposal card
       const rejectButton = wrapper
@@ -675,18 +677,26 @@ describe('AdminConcertsPage', () => {
       await cancelButton!.trigger('click');
       await flushPromises();
 
-      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(
+        wrapper.find('[aria-labelledby="reject-dialog-title"]').exists(),
+      ).toBe(false);
       expect(api.rejectAdminProposal).not.toHaveBeenCalled();
 
       // Re-open and verify Escape key must close modal without sending rejection
       await rejectButton!.trigger('click');
       await flushPromises();
-      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(true);
+      expect(
+        wrapper.find('[aria-labelledby="reject-dialog-title"]').exists(),
+      ).toBe(true);
 
-      await wrapper.find('.archive-dialog').trigger('keydown', { key: 'Escape' });
+      await wrapper
+        .find('.archive-dialog')
+        .trigger('keydown', { key: 'Escape' });
       await flushPromises();
 
-      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(
+        wrapper.find('[aria-labelledby="reject-dialog-title"]').exists(),
+      ).toBe(false);
       expect(api.rejectAdminProposal).not.toHaveBeenCalled();
     });
 
@@ -716,11 +726,13 @@ describe('AdminConcertsPage', () => {
         'proposal-1',
         'Event duplicate from artist official calendar',
       );
-      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(
+        wrapper.find('[aria-labelledby="reject-dialog-title"]').exists(),
+      ).toBe(false);
       // Visible notice in proposals container
-      expect(wrapper.get('.proposals-container [role="status"]').text()).toContain(
-        'Proposal rejected.',
-      );
+      expect(
+        wrapper.get('.proposals-container [role="status"]').text(),
+      ).toContain('Proposal rejected.');
     });
 
     it('handles rejection error state with actionable feedback in modal and visible proposal view', async () => {
@@ -754,8 +766,43 @@ describe('AdminConcertsPage', () => {
         'Proposal was already decided.',
       );
       // Visible alert in proposals container
-      expect(wrapper.get('.proposals-container [role="alert"]').text()).toContain(
-        'Proposal was already decided.',
+      expect(
+        wrapper.get('.proposals-container [role="alert"]').text(),
+      ).toContain('Proposal was already decided.');
+    });
+
+    it('returns to the previous page after approving the last item on the final page', async () => {
+      const response = (items: unknown[], total: number) => ({
+        items,
+        total,
+        pendingCount: total,
+      });
+      api.fetchAdminProposals
+        .mockResolvedValueOnce(response([buildProposal()], 26))
+        .mockResolvedValueOnce(
+          response([buildProposal({ id: 'last-item' })], 26),
+        )
+        .mockResolvedValueOnce(response([], 25))
+        .mockResolvedValueOnce(response([buildProposal()], 25));
+      api.approveAdminProposal.mockResolvedValueOnce({});
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+      await wrapper
+        .get('.proposals-container .catalog-pagination button:last-child')
+        .trigger('click');
+      await flushPromises();
+      const approve = wrapper
+        .findAll('.proposal-card__actions button')
+        .find((button) => button.text() === 'Approve');
+      await approve!.trigger('click');
+      await flushPromises();
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith(
+        'firebase-token',
+        expect.objectContaining({ page: 1 }),
+      );
+      expect(wrapper.get('.proposals-result-heading').text()).toContain(
+        '1-1 of 25 proposals',
       );
     });
 
@@ -772,7 +819,12 @@ describe('AdminConcertsPage', () => {
           additionCount: 30,
         })
         .mockResolvedValueOnce({
-          items: [buildProposal({ id: 'prop-page-2', proposedPatch: { title: 'Page 2 Concert' } })],
+          items: [
+            buildProposal({
+              id: 'prop-page-2',
+              proposedPatch: { title: 'Page 2 Concert' },
+            }),
+          ],
           total: 30,
           page: 2,
           pageSize: 25,
@@ -805,51 +857,63 @@ describe('AdminConcertsPage', () => {
       expect(wrapper.text()).toContain('1-1 of 30 proposals');
 
       // Select first proposal checkbox
-      const checkbox = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      const checkbox = wrapper.get(
+        '.proposal-card__checkbox input[type="checkbox"]',
+      );
       await checkbox.setValue(true);
       await flushPromises();
-      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
-        '1-Click Batch Approve (1)',
-      );
+      expect(
+        wrapper.get('.proposals-actions .button--primary').text(),
+      ).toContain('1-Click Batch Approve (1)');
 
       // Paginate to next page
-      const nextButton = wrapper.get('.proposals-container .catalog-pagination button:last-child');
+      const nextButton = wrapper.get(
+        '.proposals-container .catalog-pagination button:last-child',
+      );
       await nextButton.trigger('click');
       await flushPromises();
 
-      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith('firebase-token', {
-        status: 'pending',
-        changeType: undefined,
-        page: 2,
-        pageSize: 25,
-      });
-      // Selection must be reset on page change
-      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
-        '1-Click Batch Approve (0)',
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith(
+        'firebase-token',
+        {
+          status: 'pending',
+          changeType: undefined,
+          page: 2,
+          pageSize: 25,
+        },
       );
+      // Selection must be reset on page change
+      expect(
+        wrapper.get('.proposals-actions .button--primary').text(),
+      ).toContain('1-Click Batch Approve (0)');
 
       // Select again on page 2
-      const checkboxPage2 = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      const checkboxPage2 = wrapper.get(
+        '.proposal-card__checkbox input[type="checkbox"]',
+      );
       await checkboxPage2.setValue(true);
       await flushPromises();
-      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
-        '1-Click Batch Approve (1)',
-      );
+      expect(
+        wrapper.get('.proposals-actions .button--primary').text(),
+      ).toContain('1-Click Batch Approve (1)');
 
       // Changing filter resets page to 1 and clears selection
       const changeTypeSelect = wrapper.findAll('.proposals-filters select')[1]!;
       await changeTypeSelect.setValue('cancellation');
       await flushPromises();
 
-      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith('firebase-token', {
-        status: 'pending',
-        changeType: 'cancellation',
-        page: 1,
-        pageSize: 25,
-      });
-      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
-        '1-Click Batch Approve (0)',
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith(
+        'firebase-token',
+        {
+          status: 'pending',
+          changeType: 'cancellation',
+          page: 1,
+          pageSize: 25,
+        },
       );
+      expect(
+        wrapper.get('.proposals-actions .button--primary').text(),
+      ).toContain('1-Click Batch Approve (0)');
     });
 
     it('renders stale conflicts and failed approval errors prominently in visible proposals view', async () => {
@@ -868,7 +932,9 @@ describe('AdminConcertsPage', () => {
       await openProposalsTab(wrapper);
 
       // Select proposal and trigger batch approve
-      const checkbox = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      const checkbox = wrapper.get(
+        '.proposal-card__checkbox input[type="checkbox"]',
+      );
       await checkbox.setValue(true);
       await flushPromises();
 

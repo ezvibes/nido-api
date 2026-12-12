@@ -142,6 +142,39 @@ describe('ConcertSyncService', () => {
     concertRepository.find.mockResolvedValue([]);
   });
 
+  it.each([
+    'https://unregistered.example/feed?jambase',
+    'https://jambase.attacker.example/feed',
+    'https://triangleshows.com.attacker.example/feed',
+  ])('rejects source-name lookalikes: %s', async (url) => {
+    await expect(service.validateActiveCatalogSource(url)).rejects.toThrow(
+      'not registered',
+    );
+    expect(icalCalendarClient.fetchAllEvents).not.toHaveBeenCalled();
+  });
+
+  it('fetches the registered iCal URL when a source ID is supplied', async () => {
+    const job = {
+      id: 'id-alias-job',
+      owner: { id: 7 },
+      calendarId: 'jambase-nc-ical',
+      refreshTopPicks: false,
+      jobMetadata: {},
+      status: 'queued',
+    };
+    jobRepository.findOne.mockResolvedValue(job);
+    jobRepository.save.mockImplementation(async (value) => value);
+    icalCalendarClient.fetchAllEvents.mockResolvedValueOnce({ items: [] });
+    await (service as any).runJob(job.id, { maxEvents: 10 });
+    expect(job.status).toBe('completed');
+    expect(icalCalendarClient.fetchAllEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'https://www.jambase.com/concerts/us/north-carolina/feed',
+      }),
+    );
+    expect(calendarClient.fetchAllEvents).not.toHaveBeenCalled();
+  });
+
   it.each(['confirmed', 'cancelled'])(
     'stages %s events from approved mappings without canonical writes',
     async (status) => {
@@ -365,6 +398,15 @@ describe('ConcertSyncService', () => {
   });
 
   it('loads public iCal calendar feeds without Google credentials', async () => {
+    sourceRepository.find.mockResolvedValue([
+      {
+        id: 'test-ical',
+        name: 'Test iCal',
+        sourceType: 'ical',
+        url: 'https://example.com/jambase.ics',
+        isActive: true,
+      },
+    ]);
     const job = {
       id: 'job-ical',
       owner: { id: 7 },

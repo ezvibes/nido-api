@@ -98,19 +98,9 @@ export class ConcertSyncService {
     const configuredJambaseUrl = this.configService
       .get<string>('JAMBASE_ICAL_URL')
       ?.trim();
-    if (
-      (configuredJambaseUrl && trimmed === configuredJambaseUrl) ||
-      trimmed.includes('jambase')
-    ) {
+    if (configuredJambaseUrl && trimmed === configuredJambaseUrl) {
       const jambaseSource = allSources.find((s) => s.id === 'jambase-nc-ical');
       if (jambaseSource) return jambaseSource;
-    }
-
-    if (trimmed.includes('triangleshows.com')) {
-      const triangleSource = allSources.find(
-        (s) => s.id === 'triangle-shows-ical',
-      );
-      if (triangleSource) return triangleSource;
     }
 
     return null;
@@ -165,7 +155,7 @@ export class ConcertSyncService {
       );
     }
 
-    if (!sampleEvents?.length && this.sourceRepository) {
+    if (!sampleEvents?.length) {
       await this.validateActiveCatalogSource(calendarId);
     }
 
@@ -279,11 +269,22 @@ export class ConcertSyncService {
       await this.jobRepository.save(job);
 
       let resolvedSource: CatalogSource | undefined;
-      if (!options.sampleEvents?.length && this.sourceRepository) {
+      if (!options.sampleEvents?.length) {
         resolvedSource = await this.validateActiveCatalogSource(job.calendarId);
       }
 
-      const page = await this.loadSourceEvents(job, options);
+      const fetchCalendarId =
+        resolvedSource?.sourceType === 'ical'
+          ? resolvedSource.url
+          : resolvedSource && job.calendarId === resolvedSource.id
+            ? this.configService.get<string>('GOOGLE_CALENDAR_ID')?.trim() ||
+              this.configService.get<string>('GOOGLE_CALENDAR_EMAIL')?.trim() ||
+              resolvedSource.url
+            : job.calendarId;
+      const page = await this.loadSourceEvents(
+        { ...job, calendarId: fetchCalendarId },
+        options,
+      );
 
       if (resolvedSource && this.sourceRepository) {
         resolvedSource.lastFetchedAt = new Date();
