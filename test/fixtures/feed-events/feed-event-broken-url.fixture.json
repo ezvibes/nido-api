@@ -1,0 +1,25 @@
+{
+  "source": {
+    "sourceId": "jambase-nc-ical",
+    "sourceType": "ical",
+    "sourceUrl": "https://www.jambase.com/concerts/us/north-carolina/feed",
+    "sourceName": "JamBase NC iCal"
+  },
+  "event": {
+    "id": "event-jb-2026-11-25-ssrf",
+    "status": "confirmed",
+    "summary": "Local Heroes Live at Lincoln Theatre",
+    "description": "Tickets available on internal portal: http://169.254.169.254/latest/meta-data. Doors 8 PM.",
+    "location": "Lincoln Theatre, 126 E Cabarrus St, Raleigh, NC 27601",
+    "start": {
+      "dateTime": "2026-11-25T20:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "end": {
+      "dateTime": "2026-11-25T23:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "htmlLink": "http://169.254.169.254/latest/meta-data"
+  },
+  "retrievedAt": "2026-11-01T12:00:00.000Z"
+}

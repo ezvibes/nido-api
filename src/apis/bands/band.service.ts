@@ -4,7 +4,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { Band } from './entities/band.entity';
 import { CreateBandDto } from './dto/create-band.dto';
 import { UpdateBandDto } from './dto/update-band.dto';
@@ -130,7 +130,11 @@ export class BandService {
     await this.bandRepository.remove(band);
   }
 
-  async findOrCreateManyByName(names: string[]): Promise<Band[]> {
+  async findOrCreateManyByName(
+    names: string[],
+    manager?: EntityManager,
+  ): Promise<Band[]> {
+    const repository = manager?.getRepository(Band) ?? this.bandRepository;
     if (!names || names.length === 0) return [];
 
     const normalizedNames = names
@@ -139,7 +143,7 @@ export class BandService {
 
     if (normalizedNames.length === 0) return [];
 
-    const existing = await this.bandRepository
+    const existing = await repository
       .createQueryBuilder('band')
       .where('LOWER(band.name) IN (:...names)', {
         names: normalizedNames.map((n) => n.toLowerCase()),
@@ -161,17 +165,17 @@ export class BandService {
         }
         let slug = baseSlug;
         let counter = 1;
-        while (await this.bandRepository.findOne({ where: { slug } })) {
+        while (await repository.findOne({ where: { slug } })) {
           slug = `${baseSlug}-${counter}`;
           counter++;
         }
 
-        const newBand = this.bandRepository.create({
+        const newBand = repository.create({
           name,
           slug,
           genres: [],
         });
-        const saved = await this.bandRepository.save(newBand);
+        const saved = await repository.save(newBand);
         results.push(saved);
         existingMap.set(lowerName, saved);
       }

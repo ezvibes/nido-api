@@ -1,0 +1,25 @@
+{
+  "source": {
+    "sourceId": "jambase-nc-ical",
+    "sourceType": "ical",
+    "sourceUrl": "https://www.jambase.com/concerts/us/north-carolina/feed",
+    "sourceName": "JamBase NC iCal"
+  },
+  "event": {
+    "id": "event-jb-2026-12-05-ambiguous",
+    "status": "confirmed",
+    "summary": "Sun Ra Arkestra / Marshall Allen & The Ghost Band with special guests",
+    "description": "Exploratory jazz double-bill. Tickets: https://thepourhousemusichall.com/event/sun-ra-arkestra. 8 PM. 21+.",
+    "location": "The Pour House Music Hall, 224 S Blount St, Raleigh, NC 27601",
+    "start": {
+      "dateTime": "2026-12-05T20:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "end": {
+      "dateTime": "2026-12-05T23:30:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "htmlLink": "https://thepourhousemusichall.com/event/sun-ra-arkestra"
+  },
+  "retrievedAt": "2026-11-10T12:00:00.000Z"
+}

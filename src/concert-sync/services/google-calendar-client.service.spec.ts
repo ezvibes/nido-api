@@ -92,4 +92,22 @@ describe('GoogleCalendarClientService', () => {
       }),
     );
   });
+
+  it('requests deleted events and preserves minimal cancellation tombstones', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        items: [{ id: 'cancelled-event', status: 'cancelled' }],
+      }),
+    });
+    const result = await service.fetchAllEvents({
+      calendarId: 'fixture-calendar',
+      accessToken: 'fixture-token',
+    });
+    const url = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(url.searchParams.get('showDeleted')).toBe('true');
+    expect(result.items).toEqual([
+      { id: 'cancelled-event', status: 'cancelled' },
+    ]);
+  });
 });

@@ -237,6 +237,123 @@ export async function setBulkConcertApproval(
   return response.data;
 }
 
+export interface CatalogProposalItem {
+  id: string;
+  sourceId: string;
+  sourceEventId: string;
+  sourceFingerprint: string;
+  changeType: 'addition' | 'update' | 'cancellation' | 'duplicate';
+  status: 'pending' | 'approved' | 'rejected';
+  proposedPatch: Record<string, any>;
+  fieldDiffs: Record<string, { oldValue: unknown; newValue: unknown }>;
+  completenessPassed: boolean;
+  verificationMode: string;
+  sourceUrl?: string | null;
+  retrievedAt?: string | null;
+  targetConcertId?: string | null;
+  targetConcert?: any;
+  decisionNote?: string | null;
+  decidedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CatalogProposalsResponse {
+  items: CatalogProposalItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pendingCount: number;
+  cancellationCount: number;
+  updateCount: number;
+  additionCount: number;
+}
+
+export interface CatalogSourceItem {
+  id: string;
+  name: string;
+  sourceType: 'gcal' | 'ical';
+  url: string;
+  region: string;
+  isActive: boolean;
+  lastFetchedAt?: string | null;
+  lastSnapshotUri?: string | null;
+}
+
+export async function fetchAdminProposals(
+  token: string,
+  params?: {
+    status?: string;
+    changeType?: string;
+    completenessPassed?: boolean;
+    page?: number;
+    pageSize?: number;
+  },
+): Promise<CatalogProposalsResponse> {
+  const response = await apiClient.get<CatalogProposalsResponse>(
+    '/admin/proposals',
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      params,
+    },
+  );
+  return response.data;
+}
+
+export async function batchApproveProposals(
+  token: string,
+  proposalIds: string[],
+): Promise<{
+  totalRequested: number;
+  approvedCount: number;
+  rejectedCount: number;
+  approvedIds: string[];
+}> {
+  const response = await apiClient.post(
+    '/admin/proposals/batch-approve',
+    { proposalIds },
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  return response.data;
+}
+
+export async function approveAdminProposal(
+  token: string,
+  id: string,
+) {
+  const response = await apiClient.post(
+    `/admin/proposals/${id}/approve`,
+    {},
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  return response.data;
+}
+
+export async function rejectAdminProposal(
+  token: string,
+  id: string,
+  decisionNote?: string,
+) {
+  const response = await apiClient.post(
+    `/admin/proposals/${id}/reject`,
+    { decisionNote },
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  return response.data;
+}
+
+export async function fetchCatalogSources(
+  token: string,
+): Promise<CatalogSourceItem[]> {
+  const response = await apiClient.get<CatalogSourceItem[]>(
+    '/admin/proposals/sources',
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  return response.data;
+}
+
 export interface CreateConcertPayload {
   title: string;
   genre: string;

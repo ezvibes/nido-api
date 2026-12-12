@@ -1,0 +1,25 @@
+{
+  "source": {
+    "sourceId": "jambase-nc-ical",
+    "sourceType": "ical",
+    "sourceUrl": "https://www.jambase.com/concerts/us/north-carolina/feed",
+    "sourceName": "JamBase NC iCal"
+  },
+  "event": {
+    "id": "event-jb-2026-11-20-cancel",
+    "status": "cancelled",
+    "summary": "[CANCELLED] The Mountain Goats at Haw River Ballroom",
+    "description": "Show has been cancelled due to scheduling conflict. Refunds at point of purchase.",
+    "location": "Haw River Ballroom, 171 Saxapahaw-Bethlehem Church Rd, Saxapahaw, NC 27340",
+    "start": {
+      "dateTime": "2026-11-20T20:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "end": {
+      "dateTime": "2026-11-20T23:00:00-05:00",
+      "timeZone": "America/New_York"
+    },
+    "htmlLink": "https://hawriverballroom.com/event/tmg-cancelled"
+  },
+  "retrievedAt": "2026-11-05T09:30:00.000Z"
+}

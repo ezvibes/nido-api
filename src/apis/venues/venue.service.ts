@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { Venue, VenueVerificationState } from './entities/venue.entity';
 import { ListVenuesDto } from './dto/list-venues.dto';
 
@@ -20,7 +20,8 @@ export class VenueService {
     const where: any = {};
     if (query?.citySlug) where.citySlug = query.citySlug;
     if (query?.regionSlug) where.regionSlug = query.regionSlug;
-    if (query?.verificationState) where.verificationState = query.verificationState;
+    if (query?.verificationState)
+      where.verificationState = query.verificationState;
 
     return this.venueRepository.find({
       where: Object.keys(where).length > 0 ? where : undefined,
@@ -67,7 +68,9 @@ export class VenueService {
     name: string,
     city?: string,
     state?: string,
+    manager?: EntityManager,
   ): Promise<Venue> {
+    const repository = manager?.getRepository(Venue) ?? this.venueRepository;
     const slugify = (text: string) =>
       text
         .toLowerCase()
@@ -78,12 +81,12 @@ export class VenueService {
     const cleanState = state?.trim() || 'Unknown State';
     const citySlug = slugify(cleanCity);
 
-    const existing = await this.venueRepository.findOne({
+    const existing = await repository.findOne({
       where: { name, citySlug },
     });
     if (existing) return existing;
 
-    const newVenue = this.venueRepository.create({
+    const newVenue = repository.create({
       name: name.trim(),
       city: cleanCity,
       citySlug,
@@ -91,6 +94,6 @@ export class VenueService {
       regionSlug: slugify(cleanState),
       verificationState: VenueVerificationState.UNVERIFIED,
     });
-    return this.venueRepository.save(newVenue);
+    return repository.save(newVenue);
   }
 }
