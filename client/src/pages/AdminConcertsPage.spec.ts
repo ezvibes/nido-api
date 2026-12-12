@@ -11,6 +11,11 @@ const api = vi.hoisted(() => ({
   setBulkConcertApproval: vi.fn(),
   createConcert: vi.fn(),
   uploadConcertPoster: vi.fn(),
+  fetchAdminProposals: vi.fn(),
+  approveAdminProposal: vi.fn(),
+  batchApproveProposals: vi.fn(),
+  rejectAdminProposal: vi.fn(),
+  fetchCatalogSources: vi.fn(),
 }));
 
 const auth = vi.hoisted(() => ({
@@ -45,6 +50,25 @@ describe('AdminConcertsPage', () => {
       page: 1,
       pageSize: 25,
     });
+    api.fetchAdminProposals.mockResolvedValue({
+      items: [buildProposal()],
+      total: 1,
+      page: 1,
+      pageSize: 25,
+      pendingCount: 1,
+      cancellationCount: 0,
+      updateCount: 0,
+      additionCount: 1,
+    });
+    api.approveAdminProposal.mockResolvedValue({ status: 'approved' });
+    api.batchApproveProposals.mockResolvedValue({
+      totalRequested: 1,
+      approvedCount: 1,
+      rejectedCount: 0,
+      approvedIds: ['proposal-1'],
+    });
+    api.rejectAdminProposal.mockResolvedValue({ status: 'rejected' });
+    api.fetchCatalogSources.mockResolvedValue([]);
   });
 
   it('loads the active catalog with authenticated admin filters', async () => {
@@ -613,7 +637,274 @@ describe('AdminConcertsPage', () => {
       createObjectUrlSpy.mockRestore();
     }
   });
+
+  describe('OPS-3 Proposal Queue: Rejection Modal, Alerts & Pagination', () => {
+    async function openProposalsTab(wrapper: ReturnType<typeof mount>) {
+      const tabButton = wrapper
+        .findAll('.tab-btn')
+        .find((btn) => btn.text().includes('Proposal Queue'));
+      expect(tabButton).toBeDefined();
+      await tabButton!.trigger('click');
+      await flushPromises();
+    }
+
+    it('opens rejection modal with accessible details and cancels without sending rejection on Cancel button or Escape', async () => {
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+
+      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+
+      // Click reject button on the staged proposal card
+      const rejectButton = wrapper
+        .findAll('.proposal-card__actions button')
+        .find((btn) => btn.text() === 'Reject');
+      expect(rejectButton).toBeDefined();
+      await rejectButton!.trigger('click');
+      await flushPromises();
+
+      const modal = wrapper.find('[aria-labelledby="reject-dialog-title"]');
+      expect(modal.exists()).toBe(true);
+      expect(modal.text()).toContain('Reject proposal?');
+      expect(modal.text()).toContain('Staged Indie Show');
+
+      // 1. Cancel button must close modal without calling reject API
+      const cancelButton = modal
+        .findAll('button')
+        .find((btn) => btn.text() === 'Cancel');
+      await cancelButton!.trigger('click');
+      await flushPromises();
+
+      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(api.rejectAdminProposal).not.toHaveBeenCalled();
+
+      // Re-open and verify Escape key must close modal without sending rejection
+      await rejectButton!.trigger('click');
+      await flushPromises();
+      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(true);
+
+      await wrapper.find('.archive-dialog').trigger('keydown', { key: 'Escape' });
+      await flushPromises();
+
+      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      expect(api.rejectAdminProposal).not.toHaveBeenCalled();
+    });
+
+    it('submits rejection with optional note and updates visible proposal view notice', async () => {
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+
+      const rejectButton = wrapper
+        .findAll('.proposal-card__actions button')
+        .find((btn) => btn.text() === 'Reject');
+      await rejectButton!.trigger('click');
+      await flushPromises();
+
+      const modal = wrapper.find('[aria-labelledby="reject-dialog-title"]');
+      const textarea = modal.get('textarea');
+      await textarea.setValue('Event duplicate from artist official calendar');
+
+      const confirmRejectBtn = modal
+        .findAll('button')
+        .find((btn) => btn.text() === 'Reject');
+      await confirmRejectBtn!.trigger('click');
+      await flushPromises();
+
+      expect(api.rejectAdminProposal).toHaveBeenCalledWith(
+        'firebase-token',
+        'proposal-1',
+        'Event duplicate from artist official calendar',
+      );
+      expect(wrapper.find('[aria-labelledby="reject-dialog-title"]').exists()).toBe(false);
+      // Visible notice in proposals container
+      expect(wrapper.get('.proposals-container [role="status"]').text()).toContain(
+        'Proposal rejected.',
+      );
+    });
+
+    it('handles rejection error state with actionable feedback in modal and visible proposal view', async () => {
+      api.rejectAdminProposal.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: { message: 'Proposal was already decided.' },
+        },
+      });
+
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+
+      const rejectButton = wrapper
+        .findAll('.proposal-card__actions button')
+        .find((btn) => btn.text() === 'Reject');
+      await rejectButton!.trigger('click');
+      await flushPromises();
+
+      const modal = wrapper.find('[aria-labelledby="reject-dialog-title"]');
+      const confirmRejectBtn = modal
+        .findAll('button')
+        .find((btn) => btn.text() === 'Reject');
+      await confirmRejectBtn!.trigger('click');
+      await flushPromises();
+
+      // Modal stays open with error message
+      expect(modal.exists()).toBe(true);
+      expect(modal.get('[role="alert"]').text()).toContain(
+        'Proposal was already decided.',
+      );
+      // Visible alert in proposals container
+      expect(wrapper.get('.proposals-container [role="alert"]').text()).toContain(
+        'Proposal was already decided.',
+      );
+    });
+
+    it('paginates proposals, resets page and selection on filter change, and clears selection after actions', async () => {
+      api.fetchAdminProposals
+        .mockResolvedValueOnce({
+          items: [buildProposal({ id: 'prop-page-1' })],
+          total: 30,
+          page: 1,
+          pageSize: 25,
+          pendingCount: 30,
+          cancellationCount: 0,
+          updateCount: 0,
+          additionCount: 30,
+        })
+        .mockResolvedValueOnce({
+          items: [buildProposal({ id: 'prop-page-2', proposedPatch: { title: 'Page 2 Concert' } })],
+          total: 30,
+          page: 2,
+          pageSize: 25,
+          pendingCount: 30,
+          cancellationCount: 0,
+          updateCount: 0,
+          additionCount: 30,
+        })
+        .mockResolvedValueOnce({
+          items: [buildProposal({ id: 'prop-filter-reset' })],
+          total: 5,
+          page: 1,
+          pageSize: 25,
+          pendingCount: 5,
+          cancellationCount: 5,
+          updateCount: 0,
+          additionCount: 0,
+        });
+
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+
+      expect(api.fetchAdminProposals).toHaveBeenCalledWith('firebase-token', {
+        status: 'pending',
+        changeType: undefined,
+        page: 1,
+        pageSize: 25,
+      });
+      expect(wrapper.text()).toContain('1-1 of 30 proposals');
+
+      // Select first proposal checkbox
+      const checkbox = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      await checkbox.setValue(true);
+      await flushPromises();
+      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
+        '1-Click Batch Approve (1)',
+      );
+
+      // Paginate to next page
+      const nextButton = wrapper.get('.proposals-container .catalog-pagination button:last-child');
+      await nextButton.trigger('click');
+      await flushPromises();
+
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith('firebase-token', {
+        status: 'pending',
+        changeType: undefined,
+        page: 2,
+        pageSize: 25,
+      });
+      // Selection must be reset on page change
+      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
+        '1-Click Batch Approve (0)',
+      );
+
+      // Select again on page 2
+      const checkboxPage2 = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      await checkboxPage2.setValue(true);
+      await flushPromises();
+      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
+        '1-Click Batch Approve (1)',
+      );
+
+      // Changing filter resets page to 1 and clears selection
+      const changeTypeSelect = wrapper.findAll('.proposals-filters select')[1]!;
+      await changeTypeSelect.setValue('cancellation');
+      await flushPromises();
+
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith('firebase-token', {
+        status: 'pending',
+        changeType: 'cancellation',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(wrapper.get('.proposals-actions .button--primary').text()).toContain(
+        '1-Click Batch Approve (0)',
+      );
+    });
+
+    it('renders stale conflicts and failed approval errors prominently in visible proposals view', async () => {
+      api.batchApproveProposals.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            message:
+              'Another revision of this source event is already published. Reject the duplicate proposal and review changes against the published concert.',
+          },
+        },
+      });
+
+      const wrapper = mount(AdminConcertsPage);
+      await flushPromises();
+      await openProposalsTab(wrapper);
+
+      // Select proposal and trigger batch approve
+      const checkbox = wrapper.get('.proposal-card__checkbox input[type="checkbox"]');
+      await checkbox.setValue(true);
+      await flushPromises();
+
+      const batchButton = wrapper.get('.proposals-actions .button--primary');
+      await batchButton.trigger('click');
+      await flushPromises();
+
+      const alert = wrapper.get('.proposals-container [role="alert"]');
+      expect(alert.text()).toContain(
+        'Another revision of this source event is already published. Reject the duplicate proposal and review changes against the published concert.',
+      );
+    });
+  });
 });
+
+function buildProposal(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'proposal-1',
+    sourceId: 'ezvibes-gcal',
+    sourceEventId: 'event-1',
+    sourceFingerprint: 'fingerprint-1',
+    changeType: 'addition',
+    status: 'pending',
+    proposedPatch: {
+      title: 'Staged Indie Show',
+      startsAt: '2026-09-01T20:00:00.000Z',
+      venue: { name: "Cat's Cradle" },
+    },
+    fieldDiffs: {},
+    completenessPassed: true,
+    verificationMode: 'deterministic',
+    createdAt: '2026-08-01T12:00:00.000Z',
+    updatedAt: '2026-08-01T12:00:00.000Z',
+    ...overrides,
+  };
+}
 
 function buildConcert(overrides: Record<string, unknown> = {}) {
   return {

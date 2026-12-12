@@ -18,6 +18,8 @@ export enum ConcertCatalogStatus {
   ACTIVE = 'active',
   HIDDEN = 'hidden',
   ARCHIVED = 'archived',
+  CANCELLED = 'cancelled',
+  POSTPONED = 'postponed',
 }
 
 @Entity({ name: 'concerts' })

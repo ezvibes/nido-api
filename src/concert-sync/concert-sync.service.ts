@@ -9,6 +9,7 @@ import { createHash } from 'crypto';
 import { Between, In, Repository } from 'typeorm';
 import { Concert } from '../apis/concerts/entities/concert.entity';
 import { ConcertCatalogStatus } from '../apis/concerts/entities/concert.entity';
+import { CatalogSource } from '../apis/concerts/entities/catalog-source.entity';
 import {
   ConcertBandLineup,
   PerformanceRole,
@@ -30,6 +31,8 @@ import { IcalCalendarClientService } from './services/ical-calendar-client.servi
 import type { ConcertExtractionResult } from './interfaces/concert-extraction.interface';
 import type { GoogleCalendarEvent } from './interfaces/google-calendar-event.interface';
 import { evaluateConcertCompleteness } from '../apis/concerts/utils/concert-completeness.util';
+import { CatalogReconciliationService } from './services/catalog-reconciliation.service';
+import { Optional } from '@nestjs/common';
 
 @Injectable()
 export class ConcertSyncService {
@@ -48,7 +51,94 @@ export class ConcertSyncService {
     private readonly configService: ConfigService,
     private readonly venueService: VenueService,
     private readonly bandService: BandService,
+    @Optional()
+    private readonly reconciliationService?: CatalogReconciliationService,
+    @InjectRepository(CatalogSource)
+    @Optional()
+    private readonly sourceRepository?: Repository<CatalogSource>,
   ) {}
+
+  async resolveCatalogSource(
+    calendarId: string,
+  ): Promise<CatalogSource | null> {
+    if (!this.sourceRepository) {
+      return null;
+    }
+    const trimmed = calendarId.trim();
+    const allSources = await this.sourceRepository.find();
+
+    // 1. Exact ID match
+    const byId = allSources.find((s) => s.id === trimmed);
+    if (byId) return byId;
+
+    // 2. Exact URL match
+    const byUrl = allSources.find((s) => s.url === trimmed);
+    if (byUrl) return byUrl;
+
+    // 3. Configured GCal calendar IDs
+    const configuredGcalId = this.configService
+      .get<string>('GOOGLE_CALENDAR_ID')
+      ?.trim();
+    const configuredGcalEmail =
+      this.configService.get<string>('GOOGLE_CALENDAR_EMAIL')?.trim() ||
+      'ezvibesinc@gmail.com';
+    if (
+      trimmed === 'primary' ||
+      trimmed === configuredGcalId ||
+      trimmed === configuredGcalEmail ||
+      trimmed.toLowerCase() === configuredGcalEmail.toLowerCase()
+    ) {
+      const gcalSource = allSources.find(
+        (s) => s.id === 'ezvibes-gcal' || s.sourceType === 'gcal',
+      );
+      if (gcalSource) return gcalSource;
+    }
+
+    // 4. Configured iCal URLs
+    const configuredJambaseUrl = this.configService
+      .get<string>('JAMBASE_ICAL_URL')
+      ?.trim();
+    if (
+      (configuredJambaseUrl && trimmed === configuredJambaseUrl) ||
+      trimmed.includes('jambase')
+    ) {
+      const jambaseSource = allSources.find((s) => s.id === 'jambase-nc-ical');
+      if (jambaseSource) return jambaseSource;
+    }
+
+    if (trimmed.includes('triangleshows.com')) {
+      const triangleSource = allSources.find(
+        (s) => s.id === 'triangle-shows-ical',
+      );
+      if (triangleSource) return triangleSource;
+    }
+
+    return null;
+  }
+
+  async validateActiveCatalogSource(
+    calendarId: string,
+  ): Promise<CatalogSource> {
+    if (!this.sourceRepository) {
+      throw new BadRequestException(
+        'Catalog source repository is not configured.',
+      );
+    }
+    const source = await this.resolveCatalogSource(calendarId);
+    if (!source) {
+      const allSources = await this.sourceRepository.find();
+      const known = allSources.map((s) => s.id).join(', ') || 'none';
+      throw new BadRequestException(
+        `Catalog source "${calendarId}" is not registered in catalog_sources. Known sources: ${known}.`,
+      );
+    }
+    if (!source.isActive) {
+      throw new BadRequestException(
+        `Catalog source "${source.name}" (${source.id}) is inactive. Enable the source in the catalog source registry before syncing. Triangle Shows remains disabled pending policy approval.`,
+      );
+    }
+    return source;
+  }
 
   async createJobForOwner(owner: User, dto: CreateConcertSyncJobDto) {
     const calendarId = dto.calendarId?.trim() || this.defaultCalendarId;
@@ -75,6 +165,10 @@ export class ConcertSyncService {
       );
     }
 
+    if (!sampleEvents?.length && this.sourceRepository) {
+      await this.validateActiveCatalogSource(calendarId);
+    }
+
     const job = await this.jobRepository.save(
       this.jobRepository.create({
         owner,
@@ -90,7 +184,7 @@ export class ConcertSyncService {
           maxEvents: this.resolveMaxEvents(dto.maxEvents),
           geminiEnabled: this.geminiExtractor.isGeminiEnabled(),
           sampleMode: Boolean(sampleEvents?.length),
-          autoApproveQualified: dto.autoApproveQualified ?? true,
+          autoApproveQualified: false, // D-2 Strict 100% Proposal Queue
           syncSource: sampleEvents?.length
             ? 'sample_events'
             : this.isPublicCalendarUrl(calendarId)
@@ -184,7 +278,17 @@ export class ConcertSyncService {
       job.errorMessage = null;
       await this.jobRepository.save(job);
 
+      let resolvedSource: CatalogSource | undefined;
+      if (!options.sampleEvents?.length && this.sourceRepository) {
+        resolvedSource = await this.validateActiveCatalogSource(job.calendarId);
+      }
+
       const page = await this.loadSourceEvents(job, options);
+
+      if (resolvedSource && this.sourceRepository) {
+        resolvedSource.lastFetchedAt = new Date();
+        await this.sourceRepository.save(resolvedSource);
+      }
 
       job.calendarTimezone = page.timeZone || job.calendarTimezone;
       job.totalEventsFetched = page.items.length;
@@ -245,98 +349,44 @@ export class ConcertSyncService {
       let updated = 0;
       let skipped = 0;
       let processed = 0;
-      let autoApproved = 0;
+      const autoApproved = 0;
       let needsReview = 0;
       const extractionWarnings = new Set<string>();
       const fallbackReasons = new Map<string, number>();
-      let geminiExtractions = 0;
-      let heuristicExtractions = 0;
+      const geminiExtractions = 0;
+      const heuristicExtractions = 0;
 
       for (const event of liveEvents) {
-        const eventFingerprint = this.buildEventFingerprint(event);
-        const existingMapping = mappingByEventId.get(event.id);
-
-        if (existingMapping?.eventFingerprint === eventFingerprint) {
-          skipped += 1;
-          processed += 1;
-          existingMapping.lastJob = job;
-          existingMapping.lastSyncedAt = new Date();
-          await this.syncEventRepository.save(existingMapping);
-          continue;
+        if (!this.reconciliationService) {
+          throw new Error(
+            'Catalog reconciliation is required for feed imports.',
+          );
         }
-
-        if (
-          existingMapping &&
-          this.isProtectedFromSync(existingMapping.concert)
-        ) {
-          skipped += 1;
-          processed += 1;
-          existingMapping.lastJob = job;
-          existingMapping.lastSyncedAt = new Date();
-          await this.syncEventRepository.save(existingMapping);
-          continue;
-        }
-
-        const extraction = await this.geminiExtractor.extractConcert(event, {
-          customPrompt: options.customPrompt,
-          customContext: options.customContext,
+        const result = await this.reconciliationService.reconcileFeedEvent({
+          source: {
+            sourceId: resolvedSource ? resolvedSource.id : job.calendarId,
+            sourceType: resolvedSource
+              ? resolvedSource.sourceType
+              : this.isPublicCalendarUrl(job.calendarId)
+                ? 'ical'
+                : 'gcal',
+            sourceUrl: resolvedSource
+              ? resolvedSource.url
+              : this.isPublicCalendarUrl(job.calendarId)
+                ? job.calendarId
+                : undefined,
+          },
+          event: { ...event },
+          targetConcertId: mappingByEventId.get(event.id)?.concert?.id,
+          retrievedAt: new Date().toISOString(),
         });
-        if (extraction.extractionSource === 'gemini') {
-          geminiExtractions += 1;
-        } else {
-          heuristicExtractions += 1;
-          if (extraction.fallbackReason) {
-            fallbackReasons.set(
-              extraction.fallbackReason,
-              (fallbackReasons.get(extraction.fallbackReason) ?? 0) + 1,
-            );
-          }
-        }
-
-        const autoApproveQualified = Boolean(
-          job.jobMetadata?.autoApproveQualified ?? true,
-        );
-
-        const { concert, wasCreated, wasSkipped, wasAutoApproved } =
-          await this.upsertConcertFromEvent(
-            job.owner,
-            extraction,
-            existingMapping?.concert?.id,
-            autoApproveQualified,
-          );
-
-        if (!wasSkipped) {
-          if (wasAutoApproved) {
-            autoApproved += 1;
-          } else {
-            needsReview += 1;
-          }
-
-          await this.upsertSyncMapping({
-            owner: job.owner,
-            job,
-            event,
-            eventFingerprint,
-            extraction,
-            concert,
-            mapping: existingMapping,
-          });
-        }
-
-        if (extraction.needsGuidance) {
-          extraction.guidanceQuestions.forEach((question) =>
-            extractionWarnings.add(question),
-          );
-        }
-
-        if (wasSkipped) {
-          skipped += 1;
-        } else if (wasCreated) {
-          created += 1;
-        } else {
-          updated += 1;
-        }
         processed += 1;
+        if (result.isDuplicate) skipped += 1;
+        else {
+          needsReview += 1;
+          if (result.proposal.changeType === 'addition') created += 1;
+          else updated += 1;
+        }
       }
 
       job.eventsCreated = created;
@@ -373,13 +423,16 @@ export class ConcertSyncService {
       job.completedAt = new Date();
       await this.jobRepository.save(job);
     } catch (error) {
+      job.status = 'failed';
+      job.completedAt = new Date();
+      job.errorMessage =
+        error instanceof Error
+          ? error.message.slice(0, 500)
+          : 'Unknown concert sync failure';
       await this.jobRepository.update(job.id, {
         status: 'failed',
-        completedAt: new Date(),
-        errorMessage:
-          error instanceof Error
-            ? error.message.slice(0, 500)
-            : 'Unknown concert sync failure',
+        completedAt: job.completedAt,
+        errorMessage: job.errorMessage,
       });
     }
   }
@@ -872,7 +925,8 @@ export class ConcertSyncService {
 
   private isProcessableEvent(event: GoogleCalendarEvent) {
     if (!event?.id) return false;
-    if (event.status === 'cancelled') return false;
+    if (event.status === 'cancelled' || event.status === 'canceled')
+      return true;
 
     const start = event.start?.dateTime || event.start?.date;
     if (!start) return false;

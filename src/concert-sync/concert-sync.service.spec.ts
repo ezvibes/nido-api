@@ -51,6 +51,7 @@ describe('ConcertSyncService', () => {
   };
   const calendarClient = {
     fetchAllEvents: jest.fn(),
+    hasConfiguredServerCredential: jest.fn().mockReturnValue(true),
   };
   const icalCalendarClient = {
     fetchAllEvents: jest.fn(),
@@ -77,11 +78,23 @@ describe('ConcertSyncService', () => {
       .fn()
       .mockResolvedValue([{ id: 'band-uuid', name: 'Mock Band' }]),
   };
+  const reconciliationService = {
+    reconcileFeedEvent: jest.fn(),
+  };
+  const sourceRepository = {
+    find: jest.fn(),
+    findOne: jest.fn(),
+    save: jest.fn(),
+  };
 
   let service: ConcertSyncService;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    reconciliationService.reconcileFeedEvent.mockResolvedValue({
+      isDuplicate: false,
+      proposal: { changeType: 'update' },
+    });
     concertRepository.manager.transaction.mockImplementation(
       async (
         callback: (manager: typeof concertRepository.manager) => unknown,
@@ -97,10 +110,112 @@ describe('ConcertSyncService', () => {
       configService as any,
       venueService as any,
       bandService as any,
+      reconciliationService as any,
+      sourceRepository as any,
     );
+    sourceRepository.find.mockResolvedValue([
+      {
+        id: 'ezvibes-gcal',
+        name: 'EZ Vibes GCal',
+        sourceType: 'gcal',
+        url: 'primary',
+        isActive: true,
+      },
+      {
+        id: 'jambase-nc-ical',
+        name: 'JamBase NC iCal',
+        sourceType: 'ical',
+        url: 'https://www.jambase.com/concerts/us/north-carolina/feed',
+        isActive: true,
+      },
+      {
+        id: 'triangle-shows-ical',
+        name: 'Triangle Shows iCal',
+        sourceType: 'ical',
+        url: 'https://triangleshows.com/feed.ics',
+        isActive: false,
+      },
+    ]);
+    sourceRepository.save.mockImplementation(async (s) => s);
     configService.get.mockReturnValue(undefined);
     geminiExtractor.isGeminiEnabled.mockReturnValue(true);
     concertRepository.find.mockResolvedValue([]);
+  });
+
+  it.each(['confirmed', 'cancelled'])(
+    'stages %s events from approved mappings without canonical writes',
+    async (status) => {
+      const concert = {
+        id: 'approved-concert',
+        isAdminApproved: true,
+        editorialLockedAt: new Date(),
+      };
+      const job = {
+        id: 'proposal-job',
+        owner: { id: 7 },
+        calendarId: 'primary',
+        refreshTopPicks: false,
+        jobMetadata: { autoApproveQualified: true },
+        status: 'queued',
+      };
+      const event = {
+        id: 'source-event',
+        status,
+        summary: 'Changed Show',
+        ...(status === 'cancelled'
+          ? {}
+          : { start: { dateTime: '2027-03-12T23:00:00Z' } }),
+      };
+      jobRepository.findOne.mockResolvedValue(job);
+      jobRepository.save.mockImplementation(async (value) => value);
+      syncEventRepository.find.mockResolvedValue([
+        { calendarEventId: event.id, concert, eventFingerprint: 'old' },
+      ]);
+      await (service as any).runJob(job.id, {
+        sampleEvents: [event],
+        maxEvents: 10,
+      });
+      expect(job.status).toBe('completed');
+      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: expect.objectContaining({ status }),
+          targetConcertId: concert.id,
+        }),
+      );
+      expect(concertRepository.save).not.toHaveBeenCalled();
+      expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
+      expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+    },
+  );
+
+  it('marks a sync job failed when proposal staging fails, without canonical fallthrough', async () => {
+    const job = {
+      id: 'failed-proposal-job',
+      owner: { id: 7 },
+      calendarId: 'primary',
+      refreshTopPicks: false,
+      jobMetadata: {},
+      status: 'queued',
+    };
+    jobRepository.findOne.mockResolvedValue(job);
+    jobRepository.save.mockImplementation(async (value) => value);
+    syncEventRepository.find.mockResolvedValue([]);
+    reconciliationService.reconcileFeedEvent.mockRejectedValueOnce(
+      new Error('Proposal persistence unavailable'),
+    );
+    await (service as any).runJob(job.id, {
+      maxEvents: 10,
+      sampleEvents: [{ id: 'failed-event', start: { date: '2027-03-12' } }],
+    });
+    expect(jobRepository.update).toHaveBeenCalledWith(
+      job.id,
+      expect.objectContaining({
+        status: 'failed',
+        errorMessage: 'Proposal persistence unavailable',
+      }),
+    );
+    expect(concertRepository.save).not.toHaveBeenCalled();
+    expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
   });
 
   it('ranks all approved candidates before limiting top picks', async () => {
@@ -296,7 +411,7 @@ describe('ConcertSyncService', () => {
     expect(job.totalEventsFetched).toBe(1);
   });
 
-  it('records fallback reasons in job metadata', async () => {
+  it('stages proposals without the legacy extraction or canonical write path', async () => {
     const job = {
       id: 'job-2',
       owner: { id: 7 },
@@ -352,12 +467,13 @@ describe('ConcertSyncService', () => {
     expect(job.jobMetadata).toEqual(
       expect.objectContaining({
         geminiExtractions: 0,
-        heuristicExtractions: 1,
-        fallbackReasons: {
-          gemini_billing_or_quota_exhausted: 1,
-        },
+        heuristicExtractions: 0,
+        fallbackReasons: {},
       }),
     );
+    expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+    expect(concertRepository.save).not.toHaveBeenCalled();
+    expect(bandService.findOrCreateManyByName).not.toHaveBeenCalled();
   });
 
   it('updates a likely duplicate manual concert instead of creating another concert', async () => {
@@ -582,8 +698,11 @@ describe('ConcertSyncService', () => {
 
     expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
     expect(mapping.eventFingerprint).toBe('previous-fingerprint');
-    expect(job.eventsSkipped).toBe(1);
-    expect(job.eventsUpdated).toBe(0);
+    expect(job.eventsSkipped).toBe(0);
+    expect(job.eventsUpdated).toBe(1);
+    expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ targetConcertId: mapping.concert.id }),
+    );
   });
 
   it('skips archived mapped concerts before model extraction', async () => {
@@ -629,8 +748,9 @@ describe('ConcertSyncService', () => {
 
     expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
     expect(mapping.eventFingerprint).toBe('previous-fingerprint');
-    expect(job.eventsSkipped).toBe(1);
-    expect(job.eventsUpdated).toBe(0);
+    expect(job.eventsSkipped).toBe(0);
+    expect(job.eventsUpdated).toBe(1);
+    expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalled();
   });
 
   it('auto-approves a new concert when minimum data criteria are satisfied and autoApproveQualified is true', async () => {
@@ -714,4 +834,137 @@ describe('ConcertSyncService', () => {
       }),
     );
   });
+
+  describe('OPS-3: Catalog source activation in real feed execution', () => {
+    const mockOwner = { id: 7, email: 'admin@ezvibes.co' } as any;
+
+    it('enforces active source resolution, updates lastFetchedAt, and stages proposals during real feed sync', async () => {
+      calendarClient.fetchAllEvents.mockResolvedValueOnce({
+        items: [
+          {
+            id: 'real-evt-1',
+            status: 'confirmed',
+            summary: 'Live Show at Cat’s Cradle',
+            start: { dateTime: '2026-10-15T20:00:00-04:00' },
+          },
+        ],
+        timeZone: 'America/New_York',
+      });
+      syncEventRepository.find.mockResolvedValue([]);
+      jobRepository.create.mockImplementation((dto) => ({
+        ...dto,
+        id: 'job-real-active',
+      }));
+      jobRepository.save.mockImplementation(async (job) => job);
+      jobRepository.findOne.mockImplementation(async ({ where }) => ({
+        id: where.id,
+        owner: mockOwner,
+        calendarId: 'primary',
+        refreshTopPicks: false,
+        status: 'queued',
+      }));
+
+      const jobDto = {
+        calendarId: 'primary',
+        fromDate: '2026-10-01T00:00:00Z',
+        toDate: '2026-10-31T23:59:59Z',
+        googleAccessToken: 'ya29.valid-token',
+      };
+
+      const jobResponse = await service.createJobForOwner(
+        mockOwner,
+        jobDto as any,
+      );
+      expect(jobResponse.calendarId).toBe('primary');
+
+      // Wait for background runJob
+      await flushPromises();
+
+      expect(calendarClient.fetchAllEvents).toHaveBeenCalled();
+      expect(sourceRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'ezvibes-gcal',
+          lastFetchedAt: expect.any(Date),
+        }),
+      );
+      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: expect.objectContaining({
+            sourceId: 'ezvibes-gcal',
+            sourceType: 'gcal',
+          }),
+        }),
+      );
+    });
+
+    it('fails closed when an inactive source (Triangle Shows) is requested for live sync', async () => {
+      const jobDto = {
+        calendarId: 'triangle-shows-ical',
+        fromDate: '2026-10-01T00:00:00Z',
+        toDate: '2026-10-31T23:59:59Z',
+      };
+
+      await expect(
+        service.createJobForOwner(mockOwner, jobDto as any),
+      ).rejects.toThrow(
+        /is inactive.*Triangle Shows remains disabled pending policy approval/,
+      );
+
+      // Verify runJob directly also fails closed before any external fetch or AI call
+      const queuedJob = {
+        id: 'job-inactive',
+        owner: mockOwner,
+        calendarId: 'https://triangleshows.com/feed.ics',
+        refreshTopPicks: false,
+        status: 'queued',
+      };
+      jobRepository.findOne.mockResolvedValueOnce(queuedJob);
+
+      await (service as any).runJob(queuedJob.id, { maxEvents: 10 });
+
+      expect(queuedJob.status).toBe('failed');
+      expect((queuedJob as any).errorMessage).toContain('is inactive');
+      expect(icalCalendarClient.fetchAllEvents).not.toHaveBeenCalled();
+      expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+      expect(reconciliationService.reconcileFeedEvent).not.toHaveBeenCalled();
+    });
+
+    it('fails closed with actionable feedback listing known sources when an unknown source is requested', async () => {
+      const jobDto = {
+        calendarId: 'https://untrusted-feed.invalid/calendar.ics',
+        fromDate: '2026-10-01T00:00:00Z',
+        toDate: '2026-10-31T23:59:59Z',
+      };
+
+      await expect(
+        service.createJobForOwner(mockOwner, jobDto as any),
+      ).rejects.toThrow(
+        /not registered in catalog_sources\. Known sources: ezvibes-gcal, jambase-nc-ical, triangle-shows-ical/,
+      );
+
+      // Verify runJob fails closed
+      const unknownJob = {
+        id: 'job-unknown',
+        owner: mockOwner,
+        calendarId: 'https://untrusted-feed.invalid/calendar.ics',
+        refreshTopPicks: false,
+        status: 'queued',
+      };
+      jobRepository.findOne.mockResolvedValueOnce(unknownJob);
+
+      await (service as any).runJob(unknownJob.id, { maxEvents: 10 });
+
+      expect(unknownJob.status).toBe('failed');
+      expect((unknownJob as any).errorMessage).toContain(
+        'not registered in catalog_sources',
+      );
+      expect(icalCalendarClient.fetchAllEvents).not.toHaveBeenCalled();
+      expect(geminiExtractor.extractConcert).not.toHaveBeenCalled();
+      expect(reconciliationService.reconcileFeedEvent).not.toHaveBeenCalled();
+    });
+  });
 });
+
+async function flushPromises() {
+  return new Promise((resolve) => setImmediate(resolve));
+}

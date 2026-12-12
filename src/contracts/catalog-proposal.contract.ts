@@ -5,11 +5,13 @@ import { z } from 'zod';
  * additions: new shows discovered in external feeds.
  * updates: changes to existing scheduled/approved concerts.
  * cancellations: external feed marked event as cancelled/postponed.
+ * duplicates: external feed event matches existing approved concert with no detected changes.
  */
 export const CatalogChangeTypeSchema = z.enum([
   'addition',
   'update',
   'cancellation',
+  'duplicate',
 ]);
 
 export type CatalogChangeType = z.infer<typeof CatalogChangeTypeSchema>;
@@ -24,6 +26,46 @@ export const CatalogProposalStatusSchema = z.enum([
 ]);
 
 export type CatalogProposalStatus = z.infer<typeof CatalogProposalStatusSchema>;
+
+/**
+ * Verification mode indicating how proposed patch details were resolved.
+ */
+export const VerificationModeSchema = z.enum([
+  'deterministic',
+  'heuristic',
+  'gemini',
+  'deterministic_fallback',
+]);
+
+export type VerificationMode = z.infer<typeof VerificationModeSchema>;
+
+/**
+ * Single field difference representation between target concert and proposed incoming event.
+ */
+export const FieldDiffSchema = z
+  .object({
+    field: z.string(),
+    oldValue: z.unknown().nullable(),
+    newValue: z.unknown().nullable(),
+  })
+  .strict();
+
+export type FieldDiff = z.infer<typeof FieldDiffSchema>;
+
+/**
+ * Map of field diffs for staged update / cancellation proposals.
+ */
+export const FieldDiffMapSchema = z.record(
+  z.string(),
+  z
+    .object({
+      oldValue: z.unknown().nullable(),
+      newValue: z.unknown().nullable(),
+    })
+    .strict(),
+);
+
+export type FieldDiffMap = z.infer<typeof FieldDiffMapSchema>;
 
 /**
  * Source identity contract for incoming feed events.
@@ -49,14 +91,12 @@ export const ProposalProvenanceSchema = z
   .object({
     sourceId: z.string().min(1).max(128),
     sourceType: z.string().min(1).max(64),
-    sourceUrl: z.string().optional(),
-    sourceName: z.string().optional(),
+    sourceUrl: z.string().optional().nullable(),
+    sourceName: z.string().optional().nullable(),
     sourceEventId: z.string().min(1).max(255),
-    retrievedAt: z.string().datetime(),
+    retrievedAt: z.string(),
     rawEvent: z.record(z.string(), z.unknown()),
-    extractionMethod: z
-      .enum(['deterministic', 'heuristic', 'gemini'])
-      .default('deterministic'),
+    extractionMethod: VerificationModeSchema.default('deterministic'),
     confidence: z.number().min(0).max(1).optional(),
     warnings: z.array(z.string()).optional(),
   })
@@ -96,6 +136,9 @@ export const ProposedConcertPatchSchema = z
     ticketUrl: z.string().nullable().optional(),
     ageRestriction: z.string().nullable().optional(),
     price: z.string().nullable().optional(),
+    catalogStatus: z
+      .enum(['active', 'hidden', 'archived', 'cancelled', 'postponed'])
+      .optional(),
   })
   .strict();
 
@@ -140,7 +183,8 @@ export const ReconciliationAdditionInputSchema = z
   .object({
     source: FeedSourceIdentitySchema,
     event: FeedEventInputSchema,
-    retrievedAt: z.string().datetime().optional(),
+    retrievedAt: z.string().optional(),
+    targetConcertId: z.string().uuid().optional(),
   })
   .strict();
 
@@ -159,7 +203,40 @@ export const ReconciliationSummarySchema = z
     changeType: CatalogChangeTypeSchema,
     status: CatalogProposalStatusSchema,
     isDuplicate: z.boolean(),
+    completenessPassed: z.boolean().default(false),
+    verificationMode: VerificationModeSchema.default('deterministic'),
   })
   .strict();
 
 export type ReconciliationSummary = z.infer<typeof ReconciliationSummarySchema>;
+
+/**
+ * 1-Click batch approval DTO schema.
+ */
+export const BatchProposalApprovalDtoSchema = z
+  .object({
+    proposalIds: z.array(z.string().uuid()).min(1),
+  })
+  .strict();
+
+export type BatchProposalApprovalDto = z.infer<
+  typeof BatchProposalApprovalDtoSchema
+>;
+
+/**
+ * Source Registry schema.
+ */
+export const CatalogSourceSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    name: z.string().min(1).max(255),
+    sourceType: z.enum(['gcal', 'ical']),
+    url: z.string().min(1),
+    region: z.string().default('nc'),
+    isActive: z.boolean().default(true),
+    lastFetchedAt: z.string().datetime().nullable().optional(),
+    lastSnapshotUri: z.string().nullable().optional(),
+  })
+  .strict();
+
+export type CatalogSourceContract = z.infer<typeof CatalogSourceSchema>;

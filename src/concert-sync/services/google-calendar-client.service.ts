@@ -64,7 +64,7 @@ export class GoogleCalendarClientService {
     const query = new URLSearchParams({
       singleEvents: 'true',
       orderBy: 'startTime',
-      showDeleted: 'false',
+      showDeleted: 'true',
       maxResults: '250',
     });
 
