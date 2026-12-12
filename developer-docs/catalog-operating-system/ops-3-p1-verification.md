@@ -11,6 +11,10 @@ PR #258's P1 correction pass keeps feed discovery separate from publication:
 - Approval conditionally claims a pending fingerprint inside one transaction.
   Concerts, venues, bands, lineups, and the review decision share that transaction.
   No explicit row locks are used. Repeated concurrent approvals publish once.
+- A partial unique index permits only one approved addition for a source-event
+  identity, even when distinct fingerprints created different proposal IDs.
+  A competing approval rolls back and returns HTTP 409; the duplicate stays
+  pending for rejection or reconciliation against the published concert.
 - Incomplete proposals are rejected server-side. Update/cancellation approval
   checks the staged old values and the concert version before applying changes,
   so intervening admin edits are not silently overwritten.

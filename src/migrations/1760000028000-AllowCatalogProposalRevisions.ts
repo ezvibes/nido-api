@@ -7,6 +7,9 @@ export class AllowCatalogProposalRevisions1760000028000 implements MigrationInte
     );
     await queryRunner.query(`CREATE UNIQUE INDEX "UQ_catalog_change_proposals_source_event"
       ON "catalog_change_proposals" (source_id, source_event_id, source_fingerprint)`);
+    await queryRunner.query(`CREATE UNIQUE INDEX "UQ_catalog_approved_addition_source_event"
+      ON "catalog_change_proposals" (source_id, source_event_id)
+      WHERE status = 'approved' AND change_type = 'addition'`);
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
@@ -18,6 +21,9 @@ export class AllowCatalogProposalRevisions1760000028000 implements MigrationInte
       throw new Error(
         'Proposal revisions exist; retain this additive schema during application rollback.',
       );
+    await queryRunner.query(
+      'DROP INDEX "UQ_catalog_approved_addition_source_event"',
+    );
     await queryRunner.query(
       'DROP INDEX "UQ_catalog_change_proposals_source_event"',
     );

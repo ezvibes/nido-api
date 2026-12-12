@@ -328,91 +328,104 @@ export class CatalogReconciliationService {
       throw new BadRequestException('proposalIds must not be empty.');
     }
 
-    return this.proposalRepository.manager.transaction(async (manager) => {
-      const proposalsRepo = manager.getRepository(CatalogChangeProposal);
-      const worker = new CatalogReconciliationService(
-        proposalsRepo,
-        manager.getRepository(Concert),
-        manager.getRepository(CatalogSource),
-        this.ticketUrlVerifier,
-        this.geminiExtractor,
-        this.venueService,
-        this.bandService,
-      );
-      const proposals = await proposalsRepo.find({
-        where: proposalIds.map((id) => ({ id })),
-        relations: ['targetConcert'],
-        order: { id: 'ASC' },
-      });
-      if (proposals.length !== new Set(proposalIds).size)
-        throw new NotFoundException('One or more proposals no longer exist.');
-
-      const approvedIds: string[] = [];
-      const rejectedCount = 0;
-
-      for (const proposal of proposals) {
-        if (proposal.status !== 'pending') {
-          continue;
-        }
-        if (!proposal.completenessPassed)
-          throw new BadRequestException(
-            'Incomplete proposals cannot be approved.',
-          );
-        const claim = await proposalsRepo.update(
-          {
-            id: proposal.id,
-            status: 'pending',
-            sourceFingerprint: proposal.sourceFingerprint,
-          },
-          {
-            status: 'approved',
-            decidedAt: new Date(),
-            decidedByUserId: reviewer.id,
-          },
+    return this.proposalRepository.manager
+      .transaction(async (manager) => {
+        const proposalsRepo = manager.getRepository(CatalogChangeProposal);
+        const worker = new CatalogReconciliationService(
+          proposalsRepo,
+          manager.getRepository(Concert),
+          manager.getRepository(CatalogSource),
+          this.ticketUrlVerifier,
+          this.geminiExtractor,
+          this.venueService,
+          this.bandService,
         );
-        if (!claim.affected) continue;
+        const proposals = await proposalsRepo.find({
+          where: proposalIds.map((id) => ({ id })),
+          relations: ['targetConcert'],
+          order: { id: 'ASC' },
+        });
+        if (proposals.length !== new Set(proposalIds).size)
+          throw new NotFoundException('One or more proposals no longer exist.');
 
-        if (proposal.changeType === 'addition') {
-          const concert = await worker.approveAdditionProposal(
-            proposal,
-            reviewer,
+        const approvedIds: string[] = [];
+        const rejectedCount = 0;
+
+        for (const proposal of proposals) {
+          if (proposal.status !== 'pending') {
+            continue;
+          }
+          if (!proposal.completenessPassed)
+            throw new BadRequestException(
+              'Incomplete proposals cannot be approved.',
+            );
+          const claim = await proposalsRepo.update(
+            {
+              id: proposal.id,
+              status: 'pending',
+              sourceFingerprint: proposal.sourceFingerprint,
+            },
+            {
+              status: 'approved',
+              decidedAt: new Date(),
+              decidedByUserId: reviewer.id,
+            },
           );
-          proposal.status = 'approved';
-          proposal.targetConcertId = concert.id;
-          proposal.decidedAt = new Date();
-          proposal.decidedByUserId = reviewer.id;
-          await proposalsRepo.save(proposal);
-          approvedIds.push(proposal.id);
-        } else if (proposal.changeType === 'update') {
-          await worker.approveUpdateProposal(proposal, reviewer);
-          proposal.status = 'approved';
-          proposal.decidedAt = new Date();
-          proposal.decidedByUserId = reviewer.id;
-          await proposalsRepo.save(proposal);
-          approvedIds.push(proposal.id);
-        } else if (proposal.changeType === 'cancellation') {
-          await worker.approveCancellationProposal(proposal, reviewer);
-          proposal.status = 'approved';
-          proposal.decidedAt = new Date();
-          proposal.decidedByUserId = reviewer.id;
-          await proposalsRepo.save(proposal);
-          approvedIds.push(proposal.id);
-        } else if (proposal.changeType === 'duplicate') {
-          proposal.status = 'approved';
-          proposal.decidedAt = new Date();
-          proposal.decidedByUserId = reviewer.id;
-          await proposalsRepo.save(proposal);
-          approvedIds.push(proposal.id);
-        }
-      }
+          if (!claim.affected) continue;
 
-      return {
-        totalRequested: proposalIds.length,
-        approvedCount: approvedIds.length,
-        rejectedCount,
-        approvedIds,
-      };
-    });
+          if (proposal.changeType === 'addition') {
+            const concert = await worker.approveAdditionProposal(
+              proposal,
+              reviewer,
+            );
+            proposal.status = 'approved';
+            proposal.targetConcertId = concert.id;
+            proposal.decidedAt = new Date();
+            proposal.decidedByUserId = reviewer.id;
+            await proposalsRepo.save(proposal);
+            approvedIds.push(proposal.id);
+          } else if (proposal.changeType === 'update') {
+            await worker.approveUpdateProposal(proposal, reviewer);
+            proposal.status = 'approved';
+            proposal.decidedAt = new Date();
+            proposal.decidedByUserId = reviewer.id;
+            await proposalsRepo.save(proposal);
+            approvedIds.push(proposal.id);
+          } else if (proposal.changeType === 'cancellation') {
+            await worker.approveCancellationProposal(proposal, reviewer);
+            proposal.status = 'approved';
+            proposal.decidedAt = new Date();
+            proposal.decidedByUserId = reviewer.id;
+            await proposalsRepo.save(proposal);
+            approvedIds.push(proposal.id);
+          } else if (proposal.changeType === 'duplicate') {
+            proposal.status = 'approved';
+            proposal.decidedAt = new Date();
+            proposal.decidedByUserId = reviewer.id;
+            await proposalsRepo.save(proposal);
+            approvedIds.push(proposal.id);
+          }
+        }
+
+        return {
+          totalRequested: proposalIds.length,
+          approvedCount: approvedIds.length,
+          rejectedCount,
+          approvedIds,
+        };
+      })
+      .catch((error: unknown) => {
+        const failure = error as { code?: string; constraint?: string };
+        if (
+          failure.code === '23505' &&
+          failure.constraint === 'UQ_catalog_approved_addition_source_event'
+        ) {
+          throw new ConflictException(
+            'Another revision of this source event is already published. Reject the duplicate proposal and review changes against the published concert.',
+          );
+        }
+        throw error;
+      });
   }
 
   /**

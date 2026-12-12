@@ -30,6 +30,14 @@ import { User } from '../../users/entities/user.entity';
   'createdAt',
 ])
 @Index('IDX_catalog_change_proposals_source_fingerprint', ['sourceFingerprint'])
+@Index(
+  'UQ_catalog_approved_addition_source_event',
+  ['sourceId', 'sourceEventId'],
+  {
+    unique: true,
+    where: "status = 'approved' AND change_type = 'addition'",
+  },
+)
 export class CatalogChangeProposal {
   @PrimaryGeneratedColumn('uuid')
   id: string;

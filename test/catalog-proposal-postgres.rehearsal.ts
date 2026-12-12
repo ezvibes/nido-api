@@ -180,8 +180,52 @@ async function main() {
     for (const id of [good.proposal.id, bad.proposal.id]) {
       assert.equal((await proposals.findOneByOrFail({ id })).status, 'pending');
     }
+    // Distinct fingerprints may be staged concurrently for the same source
+    // event. Publication uniqueness must span proposal IDs, not just retries.
+    const crossRevisionInput = input('cross-revision', 'Cross Revision Band');
+    const firstRevision = await service.reconcileFeedEvent(crossRevisionInput);
+    const laterEvent = {
+      ...crossRevisionInput.event,
+      start: { dateTime: '2027-03-13T00:00:00Z' },
+    };
+    // Recreate the persisted state of raced discovery deterministically, rather
+    // than relying on SELECT timing to produce two pending revisions.
+    const secondRevision = await proposals.save(
+      proposals.create({
+        ...firstRevision.proposal,
+        id: undefined,
+        createdAt: undefined,
+        updatedAt: undefined,
+        sourceFingerprint: service.computeSourceFingerprint(laterEvent),
+        proposedPatch: {
+          ...firstRevision.proposal.proposedPatch,
+          startsAt: laterEvent.start.dateTime,
+        },
+      }),
+    );
+    const competing = [firstRevision, { proposal: secondRevision }];
+    assert.equal(new Set(competing.map((r) => r.proposal.id)).size, 2);
+    assert.ok(competing.every((r) => r.proposal.changeType === 'addition'));
+    const countBefore = await concerts.count();
+    const outcomes = await Promise.allSettled(
+      competing.map((r) =>
+        service.batchApproveProposals([r.proposal.id], reviewer),
+      ),
+    );
+    assert.equal(outcomes.filter((r) => r.status === 'fulfilled').length, 1);
+    const blocked = outcomes.find((r) => r.status === 'rejected');
+    assert.ok(blocked && blocked.status === 'rejected');
+    assert.equal(blocked.reason.getStatus(), 409);
+    assert.match(blocked.reason.message, /already published/);
+    assert.equal(await concerts.count(), countBefore + 1);
+    const decisions = await proposals.find({
+      where: { sourceId: 'offline-fixture', sourceEventId: 'cross-revision' },
+    });
+    assert.equal(decisions.filter((p) => p.status === 'approved').length, 1);
+    assert.equal(decisions.filter((p) => p.status === 'pending').length, 1);
+
     console.log(
-      'PASS: migration up/down/up, concurrent approval, no preapproval writes, completeness, revision history, cancellation reclassification, stale edits, atomic rollback',
+      'PASS: migration up/down/up, concurrent approval across same/different revisions, no preapproval writes, completeness, revision history, cancellation reclassification, stale edits, atomic rollback',
     );
   } finally {
     await dataSource.destroy();
