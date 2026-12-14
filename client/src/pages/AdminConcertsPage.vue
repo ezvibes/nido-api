@@ -188,9 +188,9 @@ const proposalsLoading = ref(false);
 const proposalStatus = ref<'pending' | 'approved' | 'rejected' | 'all'>(
   'pending',
 );
-const proposalChangeType = ref<'all' | 'addition' | 'update' | 'cancellation'>(
-  'all',
-);
+const proposalChangeType = ref<
+  'all' | 'addition' | 'update' | 'cancellation' | 'duplicate'
+>('all');
 const selectedProposalIds = ref<string[]>([]);
 const isBatchApproving = ref(false);
 const proposalCounts = reactive({
@@ -1279,6 +1279,7 @@ onMounted(async () => {
               <option value="cancellation">
                 Cancellations ({{ proposalCounts.cancellation }})
               </option>
+              <option value="duplicate">Duplicates</option>
             </select>
           </label>
         </div>
@@ -2230,6 +2231,9 @@ textarea {
   .catalog-admin__toolbar .button {
     width: 100%;
   }
+  .proposals-filters {
+    width: 100%;
+  }
   .search-field,
   .select-filter {
     min-width: 100%;
@@ -2312,10 +2316,13 @@ textarea {
 }
 .proposals-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 1rem;
+  max-width: 100%;
 }
 .proposals-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
 }
 .proposals-list {

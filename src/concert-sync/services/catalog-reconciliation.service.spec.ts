@@ -389,4 +389,47 @@ describe('CatalogReconciliationService (Deterministic Offline Feed-to-Proposal)'
       );
     });
   });
+
+  describe('Lineup extraction & ampersand preservation', () => {
+    it.each([
+      {
+        summary: 'Grahame Lesh & Friends',
+        expectedArtists: ['Grahame Lesh & Friends'],
+      },
+      {
+        summary: 'Beer & Banjos',
+        expectedArtists: ['Beer & Banjos'],
+      },
+      {
+        summary: 'Tom Petty & The Heartbreakers',
+        expectedArtists: ['Tom Petty & The Heartbreakers'],
+      },
+      {
+        summary: 'Grahame Lesh & Friends w/ Daniel Donato',
+        expectedArtists: ['Grahame Lesh & Friends', 'Daniel Donato'],
+      },
+      {
+        summary: 'Band A, Band B + Band C',
+        expectedArtists: ['Band A', 'Band B', 'Band C'],
+      },
+    ])(
+      'extracts $expectedArtists from "$summary" without splitting on &',
+      async ({ summary, expectedArtists }) => {
+        mockProposalRepository.findOne.mockResolvedValue(null);
+
+        const result = await service.stagePendingAdditionFromFeed({
+          source: fixtureContent.source,
+          event: {
+            ...fixtureContent.event,
+            id: `event-${summary.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+            summary,
+          },
+        });
+
+        expect(result.proposal.proposedPatch.artistNames).toEqual(
+          expectedArtists,
+        );
+      },
+    );
+  });
 });

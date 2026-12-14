@@ -49,7 +49,7 @@ import { evaluateConcertCompleteness } from '../../apis/concerts/utils/concert-c
 const TRAILING_DATE_PAREN_RE =
   /\s*\((?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\.?,?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{2,4})?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{2}-\d{2})\)\s*$/i;
 
-const ARTIST_SPLIT_RE = /\s+(?:with|w\/|\+|&|feat\.?|featuring|\/)\s+|\s*,\s*/i;
+const ARTIST_SPLIT_RE = /\s+(?:with|w\/|\+|feat\.?|featuring|\/)\s+|\s*,\s*/i;
 
 const URL_EXTRACT_RE = /https?:\/\/[^\s"'<>]+/i;
 
