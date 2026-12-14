@@ -84,7 +84,7 @@ describe('OPS-3: Offline Feed-to-Proposal Slice (Deterministic Verification & Ba
       id: 'jambase-nc-ical',
       name: 'JamBase NC iCal',
       sourceType: 'ical',
-      url: 'https://www.jambase.com/concerts/us/north-carolina/feed',
+      url: 'https://www.jambase.com/calendar/8540E6A6-9ED5-43D6-A7C9-A442AF57E0F0/ical.ics',
       region: 'nc',
       isActive: true,
       lastFetchedAt: null,

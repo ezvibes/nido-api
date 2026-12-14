@@ -14,7 +14,7 @@ This document summarizes the P2 pass for Issue #242 and PR #258:
 Registered sources reside in the `catalog_sources` table:
 
 - `ezvibes-gcal`: GCal source (`url: 'primary'`, `is_active: true`)
-- `jambase-nc-ical`: JamBase NC iCal (`url: 'https://www.jambase.com/concerts/us/north-carolina/feed'`, `is_active: true`)
+- `jambase-nc-ical`: JamBase NC iCal (`url: 'https://www.jambase.com/calendar/8540E6A6-9ED5-43D6-A7C9-A442AF57E0F0/ical.ics'`, `is_active: true`)
 - `triangle-shows-ical`: Triangle Shows iCal (`url: 'https://triangleshows.com/feed.ics'`, `is_active: false`)
 
 ### Identity Resolution & Config Flags

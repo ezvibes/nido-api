@@ -126,7 +126,7 @@ describe('ConcertSyncService', () => {
         id: 'jambase-nc-ical',
         name: 'JamBase NC iCal',
         sourceType: 'ical',
-        url: 'https://www.jambase.com/concerts/us/north-carolina/feed',
+        url: 'https://www.jambase.com/calendar/8540E6A6-9ED5-43D6-A7C9-A442AF57E0F0/ical.ics',
         isActive: true,
       },
       {
@@ -170,10 +170,23 @@ describe('ConcertSyncService', () => {
     expect(job.status).toBe('completed');
     expect(icalCalendarClient.fetchAllEvents).toHaveBeenCalledWith(
       expect.objectContaining({
-        url: 'https://www.jambase.com/concerts/us/north-carolina/feed',
+        url: 'https://www.jambase.com/calendar/8540E6A6-9ED5-43D6-A7C9-A442AF57E0F0/ical.ics',
       }),
     );
     expect(calendarClient.fetchAllEvents).not.toHaveBeenCalled();
+  });
+
+  it('resolves JAMBASE_ICAL_URL as an optional alias for jambase-nc-ical', async () => {
+    const legacyAlias =
+      'https://www.jambase.com/concerts/us/north-carolina/feed';
+    configService.get.mockImplementation((key: string) =>
+      key === 'JAMBASE_ICAL_URL' ? legacyAlias : undefined,
+    );
+    const resolved = await service.validateActiveCatalogSource(legacyAlias);
+    expect(resolved.id).toBe('jambase-nc-ical');
+    expect(resolved.url).toBe(
+      'https://www.jambase.com/calendar/8540E6A6-9ED5-43D6-A7C9-A442AF57E0F0/ical.ics',
+    );
   });
 
   it.each(['confirmed', 'cancelled'])(
@@ -982,9 +995,7 @@ describe('ConcertSyncService', () => {
 
       await flushPromises();
 
-      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledTimes(
-        2,
-      );
+      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledTimes(2);
       const firstPayload =
         reconciliationService.reconcileFeedEvent.mock.calls[0][0];
       const secondPayload =
