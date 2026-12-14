@@ -914,6 +914,23 @@ describe('AdminConcertsPage', () => {
       expect(
         wrapper.get('.proposals-actions .button--primary').text(),
       ).toContain('1-Click Batch Approve (0)');
+
+      // Selecting duplicate change-type filter requests duplicate proposals
+      expect(
+        changeTypeSelect.find('option[value="duplicate"]').text(),
+      ).toBe('Duplicates');
+      await changeTypeSelect.setValue('duplicate');
+      await flushPromises();
+
+      expect(api.fetchAdminProposals).toHaveBeenLastCalledWith(
+        'firebase-token',
+        {
+          status: 'pending',
+          changeType: 'duplicate',
+          page: 1,
+          pageSize: 25,
+        },
+      );
     });
 
     it('renders stale conflicts and failed approval errors prominently in visible proposals view', async () => {
