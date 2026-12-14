@@ -1,6 +1,7 @@
 import { ConcertSyncService } from './concert-sync.service';
 import { Concert } from '../apis/concerts/entities/concert.entity';
 import { ConcertCatalogStatus } from '../apis/concerts/entities/concert.entity';
+import { ReconciliationAdditionInputSchema } from '../contracts/catalog-proposal.contract';
 
 function createQueryBuilderMock() {
   const qb: Record<string, jest.Mock> = {};
@@ -937,6 +938,68 @@ describe('ConcertSyncService', () => {
           }),
         }),
       );
+    });
+
+    it('omits non-URL sourceUrl (e.g., primary) and falls back to valid event htmlLink so ReconciliationAdditionInputSchema passes', async () => {
+      calendarClient.fetchAllEvents.mockResolvedValueOnce({
+        items: [
+          {
+            id: 'gcal-evt-no-link',
+            status: 'confirmed',
+            summary: 'Show Without HTML Link',
+            start: { dateTime: '2026-10-15T20:00:00-04:00' },
+          },
+          {
+            id: 'gcal-evt-with-link',
+            status: 'confirmed',
+            summary: 'Show With HTML Link',
+            htmlLink: 'https://www.google.com/calendar/event?eid=evt-2',
+            start: { dateTime: '2026-10-16T20:00:00-04:00' },
+          },
+        ],
+        timeZone: 'America/New_York',
+      });
+      syncEventRepository.find.mockResolvedValue([]);
+      jobRepository.create.mockImplementation((dto) => ({
+        ...dto,
+        id: 'job-gcal-source-url',
+      }));
+      jobRepository.save.mockImplementation(async (job) => job);
+      jobRepository.findOne.mockImplementation(async ({ where }) => ({
+        id: where.id,
+        owner: mockOwner,
+        calendarId: 'primary',
+        refreshTopPicks: false,
+        status: 'queued',
+      }));
+
+      await service.createJobForOwner(mockOwner, {
+        calendarId: 'primary',
+        fromDate: '2026-10-01T00:00:00Z',
+        toDate: '2026-10-31T23:59:59Z',
+        googleAccessToken: 'ya29.valid-token',
+      } as any);
+
+      await flushPromises();
+
+      expect(reconciliationService.reconcileFeedEvent).toHaveBeenCalledTimes(
+        2,
+      );
+      const firstPayload =
+        reconciliationService.reconcileFeedEvent.mock.calls[0][0];
+      const secondPayload =
+        reconciliationService.reconcileFeedEvent.mock.calls[1][0];
+
+      expect(firstPayload.source.sourceUrl).toBeUndefined();
+      expect(secondPayload.source.sourceUrl).toBe(
+        'https://www.google.com/calendar/event?eid=evt-2',
+      );
+      expect(() =>
+        ReconciliationAdditionInputSchema.parse(firstPayload),
+      ).not.toThrow();
+      expect(() =>
+        ReconciliationAdditionInputSchema.parse(secondPayload),
+      ).not.toThrow();
     });
 
     it('fails closed when an inactive source (Triangle Shows) is requested for live sync', async () => {
