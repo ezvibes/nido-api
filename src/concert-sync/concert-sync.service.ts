@@ -371,11 +371,10 @@ export class ConcertSyncService {
               : this.isPublicCalendarUrl(job.calendarId)
                 ? 'ical'
                 : 'gcal',
-            sourceUrl: resolvedSource
-              ? resolvedSource.url
-              : this.isPublicCalendarUrl(job.calendarId)
-                ? job.calendarId
-                : undefined,
+            sourceUrl:
+              this.toValidHttpUrl(
+                resolvedSource ? resolvedSource.url : job.calendarId,
+              ) ?? this.toValidHttpUrl(event.htmlLink),
           },
           event: { ...event },
           targetConcertId: mappingByEventId.get(event.id)?.concert?.id,
@@ -630,6 +629,19 @@ export class ConcertSyncService {
 
   private isPublicCalendarUrl(value: string) {
     return /^https?:\/\//i.test(value.trim());
+  }
+
+  private toValidHttpUrl(value?: string): string | undefined {
+    const trimmed = value?.trim();
+    if (!trimmed || !this.isPublicCalendarUrl(trimmed)) {
+      return undefined;
+    }
+    try {
+      new URL(trimmed);
+      return trimmed.length <= 2048 ? trimmed : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async upsertConcertFromEvent(
