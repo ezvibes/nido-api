@@ -16,6 +16,7 @@ const ingestionPipelineEnabled = parseBoolean(
   process.env.SMOKE_INGESTION_PIPELINE,
   false,
 );
+const swaggerEnabled = parseBoolean(process.env.SWAGGER_ENABLED, true);
 const retries = Number(process.env.SMOKE_RETRIES ?? (mode === 'dev' ? 5 : 1));
 const retryDelayMs = Number(process.env.SMOKE_RETRY_DELAY_MS ?? 3000);
 const requestTimeoutMs = Number(process.env.SMOKE_TIMEOUT_MS ?? 10000);
@@ -32,17 +33,24 @@ const checks = [
       assertEqual(body.status, 'ok', 'health status');
     },
   },
-  {
-    name: 'OpenAPI document',
-    path: '/api-docs-json',
-    validate: async (response) => {
-      const body = await response.json();
-      assertEqual(body.openapi, '3.0.0', 'OpenAPI version');
-      if (!body.paths || typeof body.paths !== 'object') {
-        throw new Error('OpenAPI paths object is missing');
+  swaggerEnabled
+    ? {
+        name: 'OpenAPI document',
+        path: '/api-docs-json',
+        validate: async (response) => {
+          const body = await response.json();
+          assertEqual(body.openapi, '3.0.0', 'OpenAPI version');
+          if (!body.paths || typeof body.paths !== 'object') {
+            throw new Error('OpenAPI paths object is missing');
+          }
+        },
       }
-    },
-  },
+    : {
+        name: 'OpenAPI document disabled',
+        path: '/api-docs-json',
+        expectedStatus: 404,
+        validate: async () => {},
+      },
 ];
 
 if (deepEnabled) {
@@ -158,7 +166,14 @@ async function runWithRetries(check) {
       });
       clearTimeout(timeout);
 
-      if (!response.ok) {
+      if (check.expectedStatus !== undefined) {
+        if (response.status !== check.expectedStatus) {
+          const body = await response.text();
+          throw new Error(
+            `Expected HTTP ${check.expectedStatus}, got ${response.status} ${response.statusText}: ${body.slice(0, 200)}`,
+          );
+        }
+      } else if (!response.ok) {
         const body = await response.text();
         throw new Error(
           `HTTP ${response.status} ${response.statusText}: ${body.slice(0, 200)}`,

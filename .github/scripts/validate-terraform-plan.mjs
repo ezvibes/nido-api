@@ -35,9 +35,10 @@ const withoutReleaseImage = (service) => {
   if (copy?.template?.[0]?.containers?.[0]) {
     delete copy.template[0].containers[0].image;
     if (Array.isArray(copy.template[0].containers[0].env)) {
-      copy.template[0].containers[0].env = copy.template[0].containers[0].env.filter(
-        (e) => !approvedWorkerEnvVars.has(e?.name),
-      );
+      copy.template[0].containers[0].env =
+        copy.template[0].containers[0].env.filter(
+          (e) => !approvedWorkerEnvVars.has(e?.name),
+        );
     }
   }
   delete copy.labels;
@@ -46,7 +47,23 @@ const withoutReleaseImage = (service) => {
   return copy;
 };
 
-export function validateTerraformPlan(plan, expectedImage) {
+const assertNoStartupMigrations = (service) => {
+  const envList = service?.template?.[0]?.containers?.[0]?.env;
+  if (!Array.isArray(envList)) return;
+  const migrationEnv = envList.find((e) => e?.name === 'DB_MIGRATIONS_RUN');
+  if (migrationEnv) {
+    assert.equal(
+      migrationEnv.value,
+      'false',
+      'Plan must never enable DB_MIGRATIONS_RUN on the API/worker service',
+    );
+  }
+};
+
+export function validateTerraformPlan(plan, expectedImage, options = {}) {
+  const allowConfigTransition =
+    options.allowConfigTransition ??
+    process.env.ALLOW_CONFIG_TRANSITION === 'true';
   const changes = plan?.resource_changes;
   assert(
     Array.isArray(changes) && changes.length >= 1 && changes.length <= 6,
@@ -76,18 +93,21 @@ export function validateTerraformPlan(plan, expectedImage) {
           expectedImage,
           'Planned API service image differs from the built digest',
         );
+        assertNoStartupMigrations(change.after);
         if (isDeepStrictEqual(change.actions, ['update'])) {
           assert(
             imageOf(change.before),
             'Prior API service image is missing from the plan',
           );
-          assert(
-            isDeepStrictEqual(
-              withoutReleaseImage(change.before),
-              withoutReleaseImage(change.after),
-            ),
-            'Plan changes API service Cloud Run settings besides the release image',
-          );
+          if (!allowConfigTransition) {
+            assert(
+              isDeepStrictEqual(
+                withoutReleaseImage(change.before),
+                withoutReleaseImage(change.after),
+              ),
+              'Plan changes API service Cloud Run settings besides the release image',
+            );
+          }
         }
       } else {
         // Worker service (nido_worker or nido_worker[0])
@@ -102,18 +122,21 @@ export function validateTerraformPlan(plan, expectedImage) {
           expectedImage,
           'Planned worker service image differs from the built digest',
         );
+        assertNoStartupMigrations(change.after);
         if (isDeepStrictEqual(change.actions, ['update'])) {
           assert(
             imageOf(change.before),
             'Prior worker service image is missing from the plan',
           );
-          assert(
-            isDeepStrictEqual(
-              withoutReleaseImage(change.before),
-              withoutReleaseImage(change.after),
-            ),
-            'Plan changes worker service Cloud Run settings besides the release image',
-          );
+          if (!allowConfigTransition) {
+            assert(
+              isDeepStrictEqual(
+                withoutReleaseImage(change.before),
+                withoutReleaseImage(change.after),
+              ),
+              'Plan changes worker service Cloud Run settings besides the release image',
+            );
+          }
         }
       }
     } else if (allowedInfrastructureAddresses.has(address)) {
