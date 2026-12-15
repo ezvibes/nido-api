@@ -5,13 +5,10 @@
     data-testid="newsletter-signup-banner"
   >
     <div class="newsletter-banner__copy">
-      <p class="newsletter-banner__eyebrow">EZ Vibes Weekly Dispatch</p>
-      <h3 class="newsletter-banner__title">
-        Get Weekly NC Live Music Top Picks
-      </h3>
+      <p class="newsletter-banner__eyebrow">Weekly Top Picks</p>
+      <h3 class="newsletter-banner__title">Get the NC live music dispatch</h3>
       <p class="newsletter-banner__subtitle">
-        Curated concerts across Raleigh, Durham, Wilmington, and North Carolina
-        delivered to your inbox every week.
+        Hand-picked shows from Raleigh to Wilmington delivered every Thursday.
       </p>
     </div>
 
@@ -30,36 +27,38 @@
       data-testid="newsletter-signup-form"
       @submit.prevent="handleSubmit"
     >
-      <label class="sr-only" for="newsletter-signup-email">
-        Email address
-      </label>
-      <input
-        id="newsletter-signup-email"
-        v-model="email"
-        type="email"
-        required
-        placeholder="you@example.com"
-        class="newsletter-banner__input"
-        :disabled="submitting"
-        data-testid="newsletter-email-input"
-      />
-      <input
-        v-model="website"
-        type="text"
-        name="website"
-        tabindex="-1"
-        autocomplete="off"
-        aria-hidden="true"
-        class="sr-only"
-      />
-      <button
-        type="submit"
-        class="newsletter-banner__btn"
-        :disabled="submitting || !email.trim()"
-        data-testid="newsletter-submit-btn"
-      >
-        {{ submitting ? 'Subscribing…' : 'Subscribe Free' }}
-      </button>
+      <div class="newsletter-banner__row">
+        <label class="sr-only" for="newsletter-signup-email">
+          Email address
+        </label>
+        <input
+          id="newsletter-signup-email"
+          v-model="email"
+          type="email"
+          required
+          placeholder="you@example.com"
+          class="newsletter-banner__input"
+          :disabled="submitting"
+          data-testid="newsletter-email-input"
+        />
+        <input
+          v-model="website"
+          type="text"
+          name="website"
+          tabindex="-1"
+          autocomplete="off"
+          aria-hidden="true"
+          class="sr-only"
+        />
+        <button
+          type="submit"
+          class="newsletter-banner__btn"
+          :disabled="submitting || !email.trim()"
+          data-testid="newsletter-submit-btn"
+        >
+          {{ submitting ? 'Subscribing…' : 'Join the newsletter' }}
+        </button>
+      </div>
       <p
         v-if="errorMessage"
         class="newsletter-banner__error"
@@ -142,78 +141,100 @@ const handleSubmit = async () => {
 
 <style scoped>
 .newsletter-banner {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
-  padding: 1.35rem 1.5rem;
-  border-radius: 1rem;
-  border: 1px solid var(--border, #e5e7eb);
-  background: linear-gradient(
-    135deg,
-    rgba(53, 211, 153, 0.08) 0%,
-    rgba(240, 85, 55, 0.06) 100%
-  );
+  gap: 24px;
+  padding: 28px 32px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
 }
 
 .newsletter-banner__copy {
-  flex: 1 1 280px;
+  min-width: 0;
 }
 
 .newsletter-banner__eyebrow {
-  margin: 0 0 0.25rem;
-  font-size: 0.75rem;
+  margin: 0 0 6px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #059669;
+  color: var(--ez-mint, #6dd5a5);
 }
 
 .newsletter-banner__title {
-  margin: 0 0 0.25rem;
-  font-size: 1.15rem;
+  margin: 0 0 6px;
+  font-size: 22px;
   font-weight: 800;
-  color: var(--text-dark, #1f2933);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ez-text-on-dark, #ffffff);
 }
 
 .newsletter-banner__subtitle {
   margin: 0;
-  font-size: 0.92rem;
-  color: var(--text-light, #5f6b76);
-  line-height: 1.45;
+  font-size: 15px;
+  color: var(--ez-text-muted-on-dark, #c4c4c8);
+  line-height: 1.5;
 }
 
 .newsletter-banner__form {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  flex: 1 1 300px;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.newsletter-banner__row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 10px;
 }
 
 .newsletter-banner__input {
-  flex: 1 1 200px;
-  min-width: 190px;
-  padding: 0.7rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid var(--border, #d1d5db);
-  background: #ffffff;
-  font-size: 0.95rem;
-  color: var(--text-dark, #1f2933);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-field-border, #9ca3af);
+  background: var(--ez-surface, #ffffff);
+  font-family: inherit;
+  font-size: 15px;
+  color: var(--ez-ink, #0a0a0a);
+  box-sizing: border-box;
+}
+
+.newsletter-banner__input::placeholder {
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.newsletter-banner__input:focus-visible {
+  outline: none;
+  box-shadow: var(--ez-focus, 0 0 0 3px #6dd5a5);
 }
 
 .newsletter-banner__btn {
-  padding: 0.72rem 1.25rem;
-  border-radius: 999px;
-  border: 1px solid var(--primary, #f05537);
-  background: var(--primary, #f05537);
-  color: #ffffff;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-mint, #6dd5a5);
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
   font-weight: 700;
-  font-size: 0.92rem;
+  font-size: 14px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.newsletter-banner__btn:hover:not(:disabled) {
+  background: #59c894;
+  border-color: #59c894;
 }
 
 .newsletter-banner__btn:disabled {
@@ -222,20 +243,37 @@ const handleSubmit = async () => {
 }
 
 .newsletter-banner__success {
-  padding: 0.75rem 1.1rem;
-  border-radius: 0.75rem;
-  background: #ecfdf3;
-  color: #027a48;
+  padding: 14px 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
   font-weight: 700;
-  font-size: 0.92rem;
+  font-size: 14px;
 }
 
 .newsletter-banner__error {
-  width: 100%;
-  margin: 0.25rem 0 0;
-  color: #b42318;
-  font-size: 0.85rem;
+  margin: 2px 0 0;
+  color: #fecaca;
+  font-size: 13px;
   font-weight: 600;
+}
+
+@media (max-width: 860px) {
+  .newsletter-banner {
+    grid-template-columns: 1fr;
+    padding: 24px 20px;
+  }
+}
+
+@media (max-width: 540px) {
+  .newsletter-banner__row {
+    flex-direction: column;
+  }
+
+  .newsletter-banner__btn {
+    width: 100%;
+    text-align: center;
+  }
 }
 
 .sr-only {
