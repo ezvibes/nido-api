@@ -10,6 +10,11 @@ on:
         type: choice
         options:
           - dev
+      allow_config_transition:
+        description: 'Allow approved Cloud Run env/pool/SQL config transition (workflow_dispatch only).'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -98,6 +103,8 @@ jobs:
             echo "CONCERT_SYNC_MAX_EVENTS_PER_JOB=${CONCERT_SYNC_MAX_EVENTS_PER_JOB}"
             echo "GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL=${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL}"
             echo "CORS_ORIGINS=${CORS_ORIGINS}"
+            echo "SWAGGER_ENABLED=${SWAGGER_ENABLED:-}"
+            echo "DB_POOL_MAX=${DB_POOL_MAX:-}"
             echo "BEEHIIV_PUBLICATION_ID=${BEEHIIV_PUBLICATION_ID}"
             echo "DB_PASSWORD_SECRET=${DB_PASSWORD_SECRET}"
             echo "FIREBASE_PRIVATE_KEY_SECRET=${FIREBASE_PRIVATE_KEY_SECRET}"
@@ -285,6 +292,7 @@ jobs:
         if: env.TF_API_DEPLOY_ENABLED == 'true'
         env:
           IMAGE_DIGEST: ${{ steps.build_api.outputs.digest }}
+          ALLOW_CONFIG_TRANSITION: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_config_transition == true && 'true' || 'false' }}
         run: |
           : "${IMAGE_DIGEST:?Missing immutable container image digest}"
           export TERRAFORM_API_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}@${IMAGE_DIGEST}"
@@ -373,7 +381,12 @@ jobs:
         run: |
           curl -fsS --retry 5 --retry-delay 5 "$API_URL/health"
           curl -fsS --retry 5 --retry-delay 5 "$API_URL/health/deep"
-          curl -fsS --retry 5 --retry-delay 5 "$API_URL/api-docs-json" >/dev/null
+          if [ "${SWAGGER_ENABLED:-true}" = "false" ]; then
+            DOCS_STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/api-docs-json")"
+            test "$DOCS_STATUS" = "404"
+          else
+            curl -fsS --retry 5 --retry-delay 5 "$API_URL/api-docs-json" >/dev/null
+          fi
 
       - name: Verify public concerts feed
         env:

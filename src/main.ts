@@ -27,10 +27,9 @@ async function bootstrap() {
     credentials: true,
   });
 
-  const swaggerEnabled =
-    process.env.SWAGGER_ENABLED !== undefined
-      ? process.env.SWAGGER_ENABLED === 'true'
-      : process.env.NODE_ENV !== 'production';
+  // Keep Swagger enabled unless explicitly disabled via SWAGGER_ENABLED=false
+  // (deployed dev runs with NODE_ENV=production and expects /api-docs-json).
+  const swaggerEnabled = process.env.SWAGGER_ENABLED?.trim() !== 'false';
 
   if (swaggerEnabled) {
     const swaggerConfig = new DocumentBuilder()

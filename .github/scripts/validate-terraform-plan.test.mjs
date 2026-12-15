@@ -259,3 +259,55 @@ test('rejects configuration drift, unexpected resources, and unauthorized env va
     /Planned worker service image differs from the built digest/,
   );
 });
+
+test('allows approved config transitions only when allowConfigTransition is true', () => {
+  const configBefore = service(oldImage, 'INGRESS_TRAFFIC_ALL', [
+    { name: 'SWAGGER_ENABLED', value: 'true' },
+  ]);
+  const configAfter = service(newImage, 'INGRESS_TRAFFIC_ALL', [
+    { name: 'SWAGGER_ENABLED', value: 'false' },
+    { name: 'DB_POOL_MAX', value: '5' },
+  ]);
+
+  // Routine push (default) must reject env/config changes.
+  assert.throws(
+    () => validateTerraformPlan(plan(configBefore, configAfter), newImage),
+    /Plan changes API service Cloud Run settings besides the release image/,
+  );
+
+  // Explicit config transition accepts env/config/SQL updates with matching digest.
+  assert.doesNotThrow(() =>
+    validateTerraformPlan(plan(configBefore, configAfter), newImage, {
+      allowConfigTransition: true,
+    }),
+  );
+
+  // Explicit config transition still rejects startup migrations, deletions, and wrong digest.
+  const badMigrationAfter = {
+    ...service(newImage),
+    template: [
+      {
+        containers: [
+          {
+            image: newImage,
+            env: [{ name: 'DB_MIGRATIONS_RUN', value: 'true' }],
+          },
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () =>
+      validateTerraformPlan(plan(configBefore, badMigrationAfter), newImage, {
+        allowConfigTransition: true,
+      }),
+    /DB_MIGRATIONS_RUN/,
+  );
+  assert.throws(
+    () =>
+      validateTerraformPlan(plan(configBefore, service(oldImage)), newImage, {
+        allowConfigTransition: true,
+      }),
+    /Planned API service image differs from the built digest/,
+  );
+});

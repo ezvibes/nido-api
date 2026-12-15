@@ -99,13 +99,25 @@ Because `validate-terraform-plan.mjs` requires `google_cloud_run_v2_service.nido
 
 ### Restore Procedure (Incident Recovery)
 
-1. **Freeze Writers:** Pause `deploy-prod.yml` and set `INGESTION_ASYNC_DISPATCH_ENABLED=false` (or pause Cloud Tasks queue `ingestion-worker-queue`) so no partial writes occur during recovery.
+1. **Freeze All Database Writers & Drain In-Flight Work:**
+   - **Stop CI/CD deploys:** Pause/disable `deploy-prod.yml` so no migration jobs or revisions run during recovery.
+   - **Pause scheduled & async writers:**
+     ```bash
+     gcloud scheduler jobs pause --project=nido-api --location=us-east1 <SCHEDULER_JOB_NAME>
+     gcloud tasks queues pause ingestion-worker-queue --project=nido-api --location=us-east1
+     ```
+   - **Block HTTP/API writers & drain Cloud Run:**
+     - Temporarily set `nido-api` and `nido-ingestion-worker` to reject or drain traffic (e.g., `gcloud run services update nido-api --ingress=internal --project=nido-api --region=us-east1` or scale `min-instances=0` / `max-instances=0` after draining, or put Firebase Hosting in maintenance mode).
+     - Wait for active Cloud Run requests and in-flight Cloud Tasks dispatches to finish (check Cloud Run active instance count = 0 and Cloud Tasks queue `tasksCount` / active tasks = 0) before taking the recovery snapshot/cutover.
 2. **Clone / Restore to Target Timestamp:**
    - Prefer `gcloud sql instances clone <PROD_INSTANCE> <RESTORE_INSTANCE> --point-in-time=<RFC3339_TIMESTAMP> --project=nido-api` into a new instance first so the damaged instance remains available for forensics.
    - Verify data integrity (`concerts`, `venues`, `bands`, `users`, `typeorm_migrations`) against the cloned instance.
-3. **Cut Over:**
-   - Either restore directly onto `<PROD_INSTANCE>` (`gcloud sql backups restore <BACKUP_ID> --restore-instance=<PROD_INSTANCE> --project=nido-api`) or update `SQL_INSTANCE` in `prod.env` and redeploy via the approved Terraform pipeline.
-4. **Verify & Resume:** Run `/health` and authenticated smoke checks, then unpause the Cloud Tasks queue.
+3. **Cut Over (`SQL_INSTANCE` or In-Place Restore):**
+   - **Option A (In-place restore onto `<PROD_INSTANCE>`):** Run `gcloud sql backups restore <BACKUP_ID> --restore-instance=<PROD_INSTANCE> --project=nido-api`.
+   - **Option B (Cut over to `<RESTORE_INSTANCE>`):** Update `SQL_INSTANCE=<RESTORE_INSTANCE>` in `prod.env` and trigger an approved `workflow_dispatch` deployment with `allow_config_transition=true` (`ALLOW_CONFIG_TRANSITION=true`). Switching `SQL_INSTANCE` modifies Cloud Run volume/env config, so it **cannot** pass the routine image-only guard and requires the explicit config-transition path.
+4. **Verify & Restore Traffic:**
+   - Restore `nido-api` ingress (`--ingress=all` / normal traffic routing) and verify `GET /health`, `GET /health/deep`, and authenticated smoke checks return 200.
+   - Resume the Cloud Tasks queue (`gcloud tasks queues resume ingestion-worker-queue --project=nido-api --location=us-east1`) and Cloud Scheduler jobs, then re-enable routine `deploy-prod.yml` runs.
 
 ---
 

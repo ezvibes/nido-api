@@ -176,8 +176,12 @@ export function renderTerraformVars(env) {
         'GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL',
       ),
       CORS_ORIGINS: required(env, 'CORS_ORIGINS'),
-      SWAGGER_ENABLED:
-        env.SWAGGER_ENABLED?.trim() === 'true' ? 'true' : 'false',
+      ...(env.SWAGGER_ENABLED?.trim()
+        ? {
+            SWAGGER_ENABLED:
+              env.SWAGGER_ENABLED.trim() === 'true' ? 'true' : 'false',
+          }
+        : {}),
       ...(env.DB_POOL_MAX?.trim()
         ? { DB_POOL_MAX: String(positiveInteger(env, 'DB_POOL_MAX', 1)) }
         : {}),
