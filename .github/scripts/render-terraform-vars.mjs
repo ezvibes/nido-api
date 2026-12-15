@@ -37,6 +37,20 @@ const secretRef = (env, name) => {
   return { secret, version };
 };
 
+const httpsUrl = (env, name) => {
+  const value = required(env, name);
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Invalid URL deployment value: ${name}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`${name} must use https://`);
+  }
+  return value;
+};
+
 export function renderTerraformVars(env) {
   const projectId = required(env, 'PROJECT_ID');
   const sqlConnection = required(env, 'SQL_CONNECTION');
@@ -191,8 +205,14 @@ export function renderTerraformVars(env) {
       CLOUD_TASKS_QUEUE_PATH:
         env.CLOUD_TASKS_QUEUE_PATH?.trim() ||
         `projects/${projectId}/locations/${required(env, 'REGION')}/queues/${env.CLOUD_TASKS_QUEUE_NAME?.trim() || 'ingestion-worker-queue'}`,
-      INGESTION_WORKER_URL: env.INGESTION_WORKER_URL?.trim() || '',
-      INGESTION_WORKER_AUDIENCE: env.INGESTION_WORKER_AUDIENCE?.trim() || '',
+      INGESTION_WORKER_URL:
+        env.INGESTION_ASYNC_DISPATCH_ENABLED?.trim() === 'true'
+          ? httpsUrl(env, 'INGESTION_WORKER_URL')
+          : env.INGESTION_WORKER_URL?.trim() || '',
+      INGESTION_WORKER_AUDIENCE:
+        env.INGESTION_ASYNC_DISPATCH_ENABLED?.trim() === 'true'
+          ? httpsUrl(env, 'INGESTION_WORKER_AUDIENCE')
+          : env.INGESTION_WORKER_AUDIENCE?.trim() || '',
       CLOUD_TASKS_INVOKER_SA:
         env.CLOUD_TASKS_INVOKER_SA?.trim() ||
         `cloud-tasks-invoker@${projectId}.iam.gserviceaccount.com`,

@@ -16,6 +16,9 @@ const ingestionPipelineEnabled = parseBoolean(
   process.env.SMOKE_INGESTION_PIPELINE,
   false,
 );
+const skipPaidGeneration =
+  parseBoolean(process.env.SMOKE_SKIP_PAID_GENERATION, false) ||
+  process.argv.includes('--read-only');
 const swaggerEnabled = parseBoolean(process.env.SWAGGER_ENABLED, true);
 const retries = Number(process.env.SMOKE_RETRIES ?? (mode === 'dev' ? 5 : 1));
 const retryDelayMs = Number(process.env.SMOKE_RETRY_DELAY_MS ?? 3000);
@@ -96,22 +99,24 @@ if (authenticatedConcertsEnabled) {
     path: `/concerts?pageSize=20&startsAfter=${encodeURIComponent(new Date().toISOString())}`,
     validate: validateConcertsResponse,
   });
-  checks.push({
-    name: 'authenticated weekly newsletter generation',
-    path: '/api/newsletter/generate-weekly',
-    method: 'POST',
-    body: JSON.stringify({
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      useDatabase: false,
-    }),
-    validate: async (response) => {
-      const body = await response.json();
-      if (!body.newsletterDraft || typeof body.newsletterDraft !== 'string') {
-        throw new Error('Newsletter generation did not return a valid draft');
-      }
-    },
-  });
+  if (!skipPaidGeneration) {
+    checks.push({
+      name: 'authenticated weekly newsletter generation',
+      path: '/api/newsletter/generate-weekly',
+      method: 'POST',
+      body: JSON.stringify({
+        startDate: new Date().toISOString(),
+        endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        useDatabase: false,
+      }),
+      validate: async (response) => {
+        const body = await response.json();
+        if (!body.newsletterDraft || typeof body.newsletterDraft !== 'string') {
+          throw new Error('Newsletter generation did not return a valid draft');
+        }
+      },
+    });
+  }
 }
 
 if (ingestionPipelineEnabled) {

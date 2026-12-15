@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/deploy-dev.yml'
+      - '.github/workflows/deploy-prod.yml'
       - '.github/workflows/validate-deployment.yml'
       - '.github/deploy/**'
       - '.github/scripts/deploy-firebase-hosting.mjs'
