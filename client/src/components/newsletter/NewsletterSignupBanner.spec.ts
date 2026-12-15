@@ -115,4 +115,19 @@ describe('NewsletterSignupBanner', () => {
       expect(JSON.stringify(payload)).not.toContain('ai-fan@example.com');
     }
   });
+
+  it('renders benefit-led Weekly Top Picks copy without naming cities', () => {
+    const wrapper = mount(NewsletterSignupBanner);
+
+    expect(wrapper.get('.newsletter-banner__eyebrow').text()).toBe(
+      'WEEKLY TOP PICKS',
+    );
+    expect(wrapper.get('.newsletter-banner__title').text()).toBe(
+      'Get the Weekly Top Picks in your inbox',
+    );
+    expect(wrapper.get('.newsletter-banner__subtitle').text()).toContain(
+      'best upcoming live music, featured shows, ticket giveaways, and local stories',
+    );
+    expect(wrapper.text()).not.toMatch(/Raleigh|Durham|Wilmington/);
+  });
 });
