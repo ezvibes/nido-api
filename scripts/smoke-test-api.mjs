@@ -1,5 +1,13 @@
+import {
+  validateCorsAllowResponse,
+  validateCorsPreflightResponse,
+  validateCorsRejectResponse,
+} from './smoke-cors-validators.mjs';
+
 const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:3001';
 const DEFAULT_DEV_BASE_URL = 'https://nido-api-81555493719.us-east1.run.app';
+const DEFAULT_PROD_CORS_ORIGIN = 'https://nido.ezvibes.us';
+const DEFAULT_UNAPPROVED_CORS_ORIGIN = 'https://unapproved.example.com';
 
 const mode = process.env.SMOKE_MODE ?? 'local';
 const baseUrl = normalizeBaseUrl(
@@ -20,6 +28,13 @@ const skipPaidGeneration =
   parseBoolean(process.env.SMOKE_SKIP_PAID_GENERATION, false) ||
   process.argv.includes('--read-only');
 const swaggerEnabled = parseBoolean(process.env.SWAGGER_ENABLED, true);
+const corsOrigin = (
+  process.env.SMOKE_CORS_ORIGIN ??
+  (mode === 'prod' ? DEFAULT_PROD_CORS_ORIGIN : '')
+).trim();
+const unapprovedCorsOrigin = (
+  process.env.SMOKE_UNAPPROVED_CORS_ORIGIN ?? DEFAULT_UNAPPROVED_CORS_ORIGIN
+).trim();
 const retries = Number(process.env.SMOKE_RETRIES ?? (mode === 'dev' ? 5 : 1));
 const retryDelayMs = Number(process.env.SMOKE_RETRY_DELAY_MS ?? 3000);
 const requestTimeoutMs = Number(process.env.SMOKE_TIMEOUT_MS ?? 10000);
@@ -84,6 +99,54 @@ if (concertsEnabled) {
       if (!xml.includes('<urlset') || !xml.includes('/concerts')) {
         throw new Error('sitemap.xml response does not contain valid urlset');
       }
+    },
+  });
+}
+
+if (corsOrigin) {
+  checks.push({
+    name: `CORS allow-origin GET (${corsOrigin})`,
+    path: '/concerts?pageSize=1',
+    anonymous: true,
+    headers: {
+      origin: corsOrigin,
+    },
+    validate: async (response) => {
+      validateCorsAllowResponse(response.headers, corsOrigin);
+    },
+  });
+  checks.push({
+    name: `CORS Authorization preflight OPTIONS (${corsOrigin})`,
+    path: '/concerts',
+    method: 'OPTIONS',
+    anonymous: true,
+    expectedStatus: 204,
+    headers: {
+      origin: corsOrigin,
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': 'Authorization, Content-Type',
+    },
+    validate: async (response) => {
+      validateCorsPreflightResponse(
+        response.status,
+        response.headers,
+        corsOrigin,
+      );
+    },
+  });
+  checks.push({
+    name: `CORS rejects unapproved origin (${unapprovedCorsOrigin})`,
+    path: '/concerts',
+    method: 'OPTIONS',
+    anonymous: true,
+    expectedStatus: 204,
+    headers: {
+      origin: unapprovedCorsOrigin,
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': 'Authorization, Content-Type',
+    },
+    validate: async (response) => {
+      validateCorsRejectResponse(response.headers, unapprovedCorsOrigin);
     },
   });
 }
@@ -211,7 +274,7 @@ function normalizeError(error) {
 }
 
 function requestHeaders(check) {
-  const headers = { accept: 'application/json' };
+  const headers = { accept: 'application/json', ...(check.headers ?? {}) };
   if (bearerToken && !check.anonymous) {
     headers.authorization = `Bearer ${bearerToken}`;
   }
