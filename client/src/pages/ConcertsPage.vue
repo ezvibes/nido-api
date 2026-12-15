@@ -67,7 +67,11 @@
           {{ serverTotal }} matching concerts — refine filters to narrow results
         </p>
       </div>
-      <button class="button-secondary" type="button" @click="handleResetFilters">
+      <button
+        class="button-secondary"
+        type="button"
+        @click="handleResetFilters"
+      >
         Reset filters
       </button>
     </section>
@@ -191,11 +195,7 @@ function applyInitialUrlFilters() {
   ) {
     sort.value = urlSort;
   }
-  if (
-    urlDateRange === '7' ||
-    urlDateRange === '30' ||
-    urlDateRange === 'all'
-  ) {
+  if (urlDateRange === '7' || urlDateRange === '30' || urlDateRange === 'all') {
     dateRange.value = urlDateRange;
   }
 }
@@ -237,10 +237,10 @@ const handleResetFilters = () => {
   clearSearchDebounceTimer();
   const hadServerFilter = Boolean(
     city.value.trim() ||
-      region.value.trim() ||
-      searchText.value.trim() ||
-      dateRange.value !== '30' ||
-      sort.value !== 'soonest',
+    region.value.trim() ||
+    searchText.value.trim() ||
+    dateRange.value !== '30' ||
+    sort.value !== 'soonest',
   );
   isResettingFilters = true;
   try {
@@ -483,31 +483,30 @@ onBeforeUnmount(() => {
   place-items: center;
   min-height: clamp(19rem, 38vw, 30rem);
   overflow: hidden;
-  border-radius: 1.2rem;
-  background:
-    linear-gradient(135deg, rgba(16, 28, 21, 0.28), rgba(16, 28, 21, 0.72)),
-    url('https://cb68d5340ef83a9d76eb.cdn6.editmysite.com/uploads/b/cb68d5340ef83a9d76eb36aa80e24b2ce574c25effd71d09013454911b4684ee/IMG_0418%202_1755022409.jpg?width=2400&optimize=medium');
+  border-radius: var(--ez-radius-card, 16px);
+  background-color: var(--ez-ink, #0a0a0a);
+  background-image: url('https://cb68d5340ef83a9d76eb.cdn6.editmysite.com/uploads/b/cb68d5340ef83a9d76eb36aa80e24b2ce574c25effd71d09013454911b4684ee/IMG_0418%202_1755022409.jpg?width=2400&optimize=medium');
   background-position: center;
   background-size: cover;
-  box-shadow: inset 0 0 8rem rgba(0, 0, 0, 0.38);
-  border: 1px solid var(--border);
+  border: 1px solid var(--ez-border, #e5e7eb);
 }
 
 .concerts-page__hero-overlay {
   width: 100%;
   box-sizing: border-box;
-  padding: 1.25rem;
-  color: #fff;
+  padding: 2rem 1.25rem;
+  background: rgba(10, 10, 10, 0.56);
+  color: var(--ez-text-on-dark, #ffffff);
   text-align: center;
 }
 
 .concerts-page__hero h2 {
   margin: 0;
-  font-family: 'Avenir Next', 'Helvetica Neue', Helvetica, sans-serif;
+  font-family: var(--font-sans);
   font-size: clamp(1.75rem, 4.4vw, 3.35rem);
   font-weight: 800;
-  line-height: 1.02;
-  letter-spacing: -0.04em;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
   text-wrap: balance;
 }
 
@@ -612,7 +611,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--primary);
+  color: var(--ez-green-text, #0b6b47);
 }
 
 .concerts-page__partner-cta-copy h3 {
