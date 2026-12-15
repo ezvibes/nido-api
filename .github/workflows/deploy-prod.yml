@@ -1,0 +1,419 @@
+name: Deploy Prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: 'Tested git ref or commit SHA to deploy (defaults to main).'
+        required: false
+        default: 'main'
+        type: string
+      image_digest:
+        description: 'Optional existing immutable container digest (sha256:...) in prod Artifact Registry; if empty, builds from git_ref.'
+        required: false
+        default: ''
+        type: string
+      allow_config_transition:
+        description: 'Allow approved Cloud Run env/pool/SQL config transition.'
+        required: false
+        default: false
+        type: boolean
+      run_migrations:
+        description: 'Run database migrations job before deploying the API.'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, deploy, and verify prod
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      DEPLOY_ENV: prod
+      CORS_ORIGINS_OVERRIDE: ${{ vars.CORS_ORIGINS }}
+      VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+      VITE_GOOGLE_SITE_VERIFICATION: ${{ vars.VITE_GOOGLE_SITE_VERIFICATION || '' }}
+      VITE_ADMIN_EMAILS: ${{ vars.VITE_ADMIN_EMAILS }}
+      ADMIN_EMAILS_OVERRIDE: ${{ vars.ADMIN_EMAILS }}
+      PROD_SMOKE_FIREBASE_REFRESH_TOKEN: ${{ secrets.PROD_SMOKE_FIREBASE_REFRESH_TOKEN }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET || 'nido-tf-state' }}
+      TF_STATE_PREFIX: ${{ vars.TF_STATE_PREFIX || 'prod/nido-api' }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.git_ref || 'main' }}
+
+      - name: Load environment deploy config
+        run: |
+          CONFIG_FILE=".github/deploy/environments/prod.env"
+          if [ ! -f "$CONFIG_FILE" ]; then
+            echo "Missing deployment config: $CONFIG_FILE" >&2
+            exit 1
+          fi
+
+          set -a
+          . "$CONFIG_FILE"
+          set +a
+
+          CORS_ORIGINS="${CORS_ORIGINS_OVERRIDE:-${CORS_ORIGINS}}"
+          ADMIN_EMAILS="${ADMIN_EMAILS_OVERRIDE:-${ADMIN_EMAILS}}"
+
+          {
+            echo "PROJECT_ID=${PROJECT_ID}"
+            echo "REGION=${REGION}"
+            echo "SERVICE=${SERVICE}"
+            echo "MIGRATION_JOB=${MIGRATION_JOB}"
+            echo "REPO=${REPO}"
+            echo "SQL_INSTANCE=${SQL_INSTANCE}"
+            echo "FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
+            echo "FIREBASE_HOSTING_SITE=${FIREBASE_HOSTING_SITE}"
+            echo "RUNTIME_SERVICE_ACCOUNT=${RUNTIME_SERVICE_ACCOUNT}"
+            echo "VPC_NETWORK=${VPC_NETWORK}"
+            echo "VPC_SUBNET=${VPC_SUBNET}"
+            echo "VPC_EGRESS=${VPC_EGRESS}"
+            echo "VITE_FIREBASE_AUTH_DOMAIN=${VITE_FIREBASE_AUTH_DOMAIN}"
+            echo "VITE_FIREBASE_PROJECT_ID=${VITE_FIREBASE_PROJECT_ID}"
+            echo "VITE_FIREBASE_STORAGE_BUCKET=${VITE_FIREBASE_STORAGE_BUCKET}"
+            echo "VITE_FIREBASE_MESSAGING_SENDER_ID=${VITE_FIREBASE_MESSAGING_SENDER_ID}"
+            echo "VITE_FIREBASE_APP_ID=${VITE_FIREBASE_APP_ID}"
+            echo "VITE_FIREBASE_MEASUREMENT_ID=${VITE_FIREBASE_MEASUREMENT_ID:-}"
+            echo "VITE_API_BASE_URL=${VITE_API_BASE_URL}"
+            echo "CLOUD_RUN_MEMORY=${CLOUD_RUN_MEMORY}"
+            echo "CLOUD_RUN_CPU=${CLOUD_RUN_CPU}"
+            echo "CLOUD_RUN_CONCURRENCY=${CLOUD_RUN_CONCURRENCY}"
+            echo "CLOUD_RUN_TIMEOUT=${CLOUD_RUN_TIMEOUT}"
+            echo "CLOUD_RUN_MIN_INSTANCES=${CLOUD_RUN_MIN_INSTANCES}"
+            echo "CLOUD_RUN_MAX_INSTANCES=${CLOUD_RUN_MAX_INSTANCES}"
+            echo "DB_MIGRATIONS_RUN=${DB_MIGRATIONS_RUN}"
+            echo "DB_MIGRATION_TRANSACTION_MODE=${DB_MIGRATION_TRANSACTION_MODE}"
+            echo "DB_USER=${DB_USER}"
+            echo "DB_NAME=${DB_NAME}"
+            echo "DB_POOL_MAX=${DB_POOL_MAX:-}"
+            echo "ADMIN_EMAILS=${ADMIN_EMAILS}"
+            echo "GCS_INGESTION_BUCKET=${GCS_INGESTION_BUCKET}"
+            echo "GEMINI_MODEL=${GEMINI_MODEL}"
+            echo "CONCERT_GENRE_OPTIONS=${CONCERT_GENRE_OPTIONS}"
+            echo "CONCERT_SYNC_GEMINI_ENABLED=${CONCERT_SYNC_GEMINI_ENABLED}"
+            echo "CONCERT_SYNC_MAX_EVENTS_PER_JOB=${CONCERT_SYNC_MAX_EVENTS_PER_JOB}"
+            echo "GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL=${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL}"
+            echo "CORS_ORIGINS=${CORS_ORIGINS}"
+            echo "SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}"
+            echo "BEEHIIV_PUBLICATION_ID=${BEEHIIV_PUBLICATION_ID}"
+            echo "DB_PASSWORD_SECRET=${DB_PASSWORD_SECRET}"
+            echo "FIREBASE_PRIVATE_KEY_SECRET=${FIREBASE_PRIVATE_KEY_SECRET}"
+            echo "GEMINI_API_KEY_SECRET=${GEMINI_API_KEY_SECRET}"
+            echo "GOOGLE_CALENDAR_PRIVATE_KEY_SECRET=${GOOGLE_CALENDAR_PRIVATE_KEY_SECRET}"
+            echo "INTERNAL_SCHEDULER_SECRET_NAME=${INTERNAL_SCHEDULER_SECRET_NAME}"
+            echo "BEEHIIV_API_KEY_SECRET=${BEEHIIV_API_KEY_SECRET}"
+            echo "ENABLE_WORKER_PIPELINE=${ENABLE_WORKER_PIPELINE:-false}"
+            echo "INGESTION_ASYNC_DISPATCH_ENABLED=${INGESTION_ASYNC_DISPATCH_ENABLED:-false}"
+            echo "WORKER_SERVICE=${WORKER_SERVICE:-}"
+            echo "WORKER_RUNTIME_SERVICE_ACCOUNT=${WORKER_RUNTIME_SERVICE_ACCOUNT:-}"
+            echo "WORKER_CLOUD_RUN_MEMORY=${WORKER_CLOUD_RUN_MEMORY:-}"
+            echo "WORKER_CLOUD_RUN_CPU=${WORKER_CLOUD_RUN_CPU:-}"
+            echo "WORKER_CLOUD_RUN_CONCURRENCY=${WORKER_CLOUD_RUN_CONCURRENCY:-}"
+            echo "WORKER_CLOUD_RUN_TIMEOUT=${WORKER_CLOUD_RUN_TIMEOUT:-}"
+            echo "WORKER_CLOUD_RUN_MIN_INSTANCES=${WORKER_CLOUD_RUN_MIN_INSTANCES:-}"
+            echo "WORKER_CLOUD_RUN_MAX_INSTANCES=${WORKER_CLOUD_RUN_MAX_INSTANCES:-}"
+            echo "CLOUD_TASKS_QUEUE_NAME=${CLOUD_TASKS_QUEUE_NAME:-}"
+            echo "CLOUD_TASKS_QUEUE_LOCATION=${CLOUD_TASKS_QUEUE_LOCATION:-}"
+            echo "CLOUD_TASKS_QUEUE_PATH=${CLOUD_TASKS_QUEUE_PATH:-}"
+            echo "CLOUD_TASKS_DISPATCH_RATE=${CLOUD_TASKS_DISPATCH_RATE:-}"
+            echo "CLOUD_TASKS_MAX_CONCURRENCY=${CLOUD_TASKS_MAX_CONCURRENCY:-}"
+            echo "CLOUD_TASKS_MAX_ATTEMPTS=${CLOUD_TASKS_MAX_ATTEMPTS:-}"
+            echo "CLOUD_TASKS_MIN_BACKOFF=${CLOUD_TASKS_MIN_BACKOFF:-}"
+            echo "CLOUD_TASKS_MAX_BACKOFF=${CLOUD_TASKS_MAX_BACKOFF:-}"
+            echo "CLOUD_TASKS_MAX_RETRY_DURATION=${CLOUD_TASKS_MAX_RETRY_DURATION:-}"
+            echo "CLOUD_TASKS_MAX_DOUBLINGS=${CLOUD_TASKS_MAX_DOUBLINGS:-}"
+            echo "CLOUD_TASKS_INVOKER_SA=${CLOUD_TASKS_INVOKER_SA:-}"
+            echo "INGESTION_WORKER_URL=${INGESTION_WORKER_URL:-}"
+            echo "INGESTION_WORKER_AUDIENCE=${INGESTION_WORKER_AUDIENCE:-}"
+          } >> "$GITHUB_ENV"
+
+      - name: Set derived deploy values
+        run: |
+          if [[ "$SQL_INSTANCE" == *:* ]]; then
+            echo "SQL_CONNECTION=${SQL_INSTANCE}" >> "$GITHUB_ENV"
+          else
+            echo "SQL_CONNECTION=${PROJECT_ID}:${REGION}:${SQL_INSTANCE}" >> "$GITHUB_ENV"
+          fi
+          echo "IMAGE=${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}:${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Validate deploy configuration
+        env:
+          INPUT_IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          : "${VITE_FIREBASE_API_KEY:?Missing GitHub variable VITE_FIREBASE_API_KEY}"
+          : "${VITE_FIREBASE_AUTH_DOMAIN:?Missing VITE_FIREBASE_AUTH_DOMAIN in deployment config}"
+          : "${VITE_FIREBASE_PROJECT_ID:?Missing VITE_FIREBASE_PROJECT_ID in deployment config}"
+          : "${VITE_FIREBASE_STORAGE_BUCKET:?Missing VITE_FIREBASE_STORAGE_BUCKET in deployment config}"
+          : "${VITE_FIREBASE_MESSAGING_SENDER_ID:?Missing VITE_FIREBASE_MESSAGING_SENDER_ID in deployment config}"
+          : "${VITE_FIREBASE_APP_ID:?Missing VITE_FIREBASE_APP_ID in deployment config}"
+          : "${VITE_ADMIN_EMAILS:?Missing GitHub variable VITE_ADMIN_EMAILS}"
+          : "${ADMIN_EMAILS:?Missing ADMIN_EMAILS in deployment config or GitHub variable}"
+          : "${PROJECT_ID:?Missing PROJECT_ID in deployment config}"
+          : "${REGION:?Missing REGION in deployment config}"
+          : "${SERVICE:?Missing SERVICE in deployment config}"
+          : "${MIGRATION_JOB:?Missing MIGRATION_JOB in deployment config}"
+          : "${REPO:?Missing REPO in deployment config}"
+          : "${SQL_INSTANCE:?Missing SQL_INSTANCE in deployment config}"
+          : "${FIREBASE_PROJECT_ID:?Missing FIREBASE_PROJECT_ID in deployment config}"
+          : "${FIREBASE_HOSTING_SITE:?Missing FIREBASE_HOSTING_SITE in deployment config}"
+          : "${RUNTIME_SERVICE_ACCOUNT:?Missing RUNTIME_SERVICE_ACCOUNT in deployment config}"
+          : "${VPC_NETWORK:?Missing VPC_NETWORK in deployment config}"
+          : "${VPC_SUBNET:?Missing VPC_SUBNET in deployment config}"
+          : "${VPC_EGRESS:?Missing VPC_EGRESS in deployment config}"
+          : "${CLOUD_RUN_MEMORY:?Missing CLOUD_RUN_MEMORY in deployment config}"
+          : "${CLOUD_RUN_CPU:?Missing CLOUD_RUN_CPU in deployment config}"
+          : "${CLOUD_RUN_CONCURRENCY:?Missing CLOUD_RUN_CONCURRENCY in deployment config}"
+          : "${CLOUD_RUN_TIMEOUT:?Missing CLOUD_RUN_TIMEOUT in deployment config}"
+          : "${CLOUD_RUN_MIN_INSTANCES:?Missing CLOUD_RUN_MIN_INSTANCES in deployment config}"
+          : "${CLOUD_RUN_MAX_INSTANCES:?Missing CLOUD_RUN_MAX_INSTANCES in deployment config}"
+          : "${DB_MIGRATIONS_RUN:?Missing DB_MIGRATIONS_RUN in deployment config}"
+          : "${DB_MIGRATION_TRANSACTION_MODE:?Missing DB_MIGRATION_TRANSACTION_MODE in deployment config}"
+          : "${DB_USER:?Missing DB_USER in deployment config}"
+          : "${DB_NAME:?Missing DB_NAME in deployment config}"
+          : "${GCS_INGESTION_BUCKET:?Missing GCS_INGESTION_BUCKET in deployment config}"
+          : "${GEMINI_MODEL:?Missing GEMINI_MODEL in deployment config}"
+          : "${CONCERT_GENRE_OPTIONS:?Missing CONCERT_GENRE_OPTIONS in deployment config}"
+          : "${CONCERT_SYNC_GEMINI_ENABLED:?Missing CONCERT_SYNC_GEMINI_ENABLED in deployment config}"
+          : "${CONCERT_SYNC_MAX_EVENTS_PER_JOB:?Missing CONCERT_SYNC_MAX_EVENTS_PER_JOB in deployment config}"
+          : "${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:?Missing GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL in deployment config}"
+          : "${CORS_ORIGINS:?Missing CORS_ORIGINS in deployment config}"
+          : "${BEEHIIV_PUBLICATION_ID:?Missing BEEHIIV_PUBLICATION_ID in deployment config}"
+          : "${DB_PASSWORD_SECRET:?Missing DB_PASSWORD_SECRET in deployment config}"
+          : "${FIREBASE_PRIVATE_KEY_SECRET:?Missing FIREBASE_PRIVATE_KEY_SECRET in deployment config}"
+          : "${GEMINI_API_KEY_SECRET:?Missing GEMINI_API_KEY_SECRET in deployment config}"
+          : "${GOOGLE_CALENDAR_PRIVATE_KEY_SECRET:?Missing GOOGLE_CALENDAR_PRIVATE_KEY_SECRET in deployment config}"
+          : "${INTERNAL_SCHEDULER_SECRET_NAME:?Missing INTERNAL_SCHEDULER_SECRET_NAME in deployment config}"
+          : "${BEEHIIV_API_KEY_SECRET:?Missing BEEHIIV_API_KEY_SECRET in deployment config}"
+          : "${TF_STATE_BUCKET:?Missing TF_STATE_BUCKET}"
+          : "${TF_STATE_PREFIX:?Missing TF_STATE_PREFIX}"
+          if [ "$PROJECT_ID" != "nido-api" ]; then
+            echo "Production workflow must target PROJECT_ID=nido-api, got $PROJECT_ID" >&2
+            exit 1
+          fi
+          if [ "$SWAGGER_ENABLED" != "false" ]; then
+            echo "SWAGGER_ENABLED must be false in production" >&2
+            exit 1
+          fi
+          if [ "$DB_MIGRATIONS_RUN" != "false" ]; then
+            echo "DB_MIGRATIONS_RUN must be false in production" >&2
+            exit 1
+          fi
+          case "$VPC_EGRESS" in
+            private-ranges-only|PRIVATE_RANGES_ONLY|all-traffic|ALL_TRAFFIC) ;;
+            *) echo "Invalid VPC_EGRESS in deployment config: $VPC_EGRESS" >&2; exit 1 ;;
+          esac
+          if [ -n "$INPUT_IMAGE_DIGEST" ] && ! [[ "$INPUT_IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "Invalid image_digest input: must match sha256:<64-hex-chars>" >&2
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Install client dependencies
+        run: npm ci --prefix client
+
+      - name: Run API tests
+        run: npm test -- --runInBand
+
+      - name: Run offline newsletter harness
+        run: npm run test:newsletter:harness
+
+      - name: Run Terraform config tests
+        run: npm run test:terraform-config
+
+      - name: Run client tests
+        run: npm test --prefix client
+
+      - name: Build API
+        run: npm run build
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/828404148775/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: github-deployer@nido-api.iam.gserviceaccount.com
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Set up Terraform for prod deploy
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.14.6'
+          terraform_wrapper: false
+
+      - name: Verify Terraform state and imported API service
+        run: |
+          terraform -chdir=terraform init -input=false -lockfile=readonly \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="prefix=${TF_STATE_PREFIX}"
+          terraform -chdir=terraform state show google_cloud_run_v2_service.nido_api >/dev/null
+
+      - name: Resolve client API base URL
+        run: |
+          if [ -z "$VITE_API_BASE_URL" ]; then
+            API_URL="$(gcloud run services describe "$SERVICE" \
+              --project "$PROJECT_ID" \
+              --region "$REGION" \
+              --format 'value(status.url)')"
+            echo "VITE_API_BASE_URL=$API_URL" >> "$GITHUB_ENV"
+            echo "Client API URL: $API_URL"
+          else
+            echo "Client API URL: $VITE_API_BASE_URL"
+          fi
+
+      - name: Build client
+        run: |
+          npm run build --prefix client
+          echo "<!-- Build: $(date +%s) -->" >> client/dist/index.html
+
+      - name: Configure Docker for Artifact Registry
+        if: inputs.image_digest == ''
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Set up Docker Buildx
+        if: inputs.image_digest == ''
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push API container
+        if: inputs.image_digest == ''
+        id: build_api
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Resolve immutable API image digest
+        env:
+          INPUT_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          BUILT_IMAGE_DIGEST: ${{ steps.build_api.outputs.digest }}
+        run: |
+          IMAGE_DIGEST="${INPUT_IMAGE_DIGEST:-${BUILT_IMAGE_DIGEST}}"
+          : "${IMAGE_DIGEST:?Missing immutable container image digest}"
+          TERRAFORM_API_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}@${IMAGE_DIGEST}"
+          echo "IMAGE_DIGEST=${IMAGE_DIGEST}" >> "$GITHUB_ENV"
+          echo "TERRAFORM_API_IMAGE=${TERRAFORM_API_IMAGE}" >> "$GITHUB_ENV"
+          echo "Prod API image: ${TERRAFORM_API_IMAGE}"
+
+      - name: Plan imported Cloud Run service update
+        env:
+          ALLOW_CONFIG_TRANSITION: ${{ inputs.allow_config_transition == true && 'true' || 'false' }}
+        run: |
+          TF_VARS_FILE="${RUNNER_TEMP}/nido-api-prod-${GITHUB_RUN_ID}.tfvars.json"
+          TF_PLAN_FILE="${RUNNER_TEMP}/nido-api-prod-${GITHUB_RUN_ID}.tfplan"
+          node .github/scripts/render-terraform-vars.mjs "$TF_VARS_FILE"
+          echo "TF_VARS_FILE=$TF_VARS_FILE" >> "$GITHUB_ENV"
+          echo "TF_PLAN_FILE=$TF_PLAN_FILE" >> "$GITHUB_ENV"
+
+          terraform -chdir=terraform plan -input=false -lock-timeout=5m \
+            -var-file="$TF_VARS_FILE" -out="$TF_PLAN_FILE" >/dev/null
+          terraform -chdir=terraform show -json "$TF_PLAN_FILE" |
+            node .github/scripts/validate-terraform-plan.mjs "$TERRAFORM_API_IMAGE"
+          echo "Terraform plan validated against prod guard."
+
+      - name: Run database migrations
+        if: inputs.run_migrations == true
+        run: |
+          RUN_ENVS="^|^NODE_ENV=production|DB_HOST=/cloudsql/${SQL_CONNECTION}|DB_PORT=5432|DB_USER=${DB_USER}|DB_NAME=${DB_NAME}|DB_SYNCHRONIZE=false|DB_MIGRATIONS_RUN=false|DB_MIGRATION_TRANSACTION_MODE=${DB_MIGRATION_TRANSACTION_MODE}|FIREBASE_PROJECT_ID=${PROJECT_ID}|FIREBASE_CLIENT_EMAIL=firebase-adminsdk-fbsvc@${PROJECT_ID}.iam.gserviceaccount.com|ADMIN_EMAILS=${ADMIN_EMAILS}|GCS_INGESTION_BUCKET=${GCS_INGESTION_BUCKET}|GEMINI_MODEL=${GEMINI_MODEL}|CONCERT_GENRE_OPTIONS=${CONCERT_GENRE_OPTIONS}|CONCERT_SYNC_GEMINI_ENABLED=${CONCERT_SYNC_GEMINI_ENABLED}|CONCERT_SYNC_MAX_EVENTS_PER_JOB=${CONCERT_SYNC_MAX_EVENTS_PER_JOB}|GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL=${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL}|CORS_ORIGINS=${CORS_ORIGINS}"
+          RUN_SECRETS="DB_PASSWORD=${DB_PASSWORD_SECRET},FIREBASE_PRIVATE_KEY=${FIREBASE_PRIVATE_KEY_SECRET},GEMINI_API_KEY=${GEMINI_API_KEY_SECRET},GOOGLE_CALENDAR_SERVICE_ACCOUNT_PRIVATE_KEY=${GOOGLE_CALENDAR_PRIVATE_KEY_SECRET}"
+
+          gcloud run jobs deploy "$MIGRATION_JOB" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$TERRAFORM_API_IMAGE" \
+            --service-account "$RUNTIME_SERVICE_ACCOUNT" \
+            --set-cloudsql-instances "$SQL_CONNECTION" \
+            --network "$VPC_NETWORK" \
+            --subnet "$VPC_SUBNET" \
+            --vpc-egress "$VPC_EGRESS" \
+            --set-env-vars "$RUN_ENVS" \
+            --set-secrets "$RUN_SECRETS" \
+            --command node \
+            --args dist/scripts/run-migrations.js \
+            --tasks 1 \
+            --parallelism 1 \
+            --max-retries 0 \
+            --task-timeout 10m \
+            --execute-now \
+            --wait
+
+      - name: Deploy API with validated Terraform plan
+        run: terraform -chdir=terraform apply -input=false -lock-timeout=5m "$TF_PLAN_FILE"
+
+      - name: Remove temporary Terraform plan and variables
+        if: always()
+        run: rm -f "${TF_VARS_FILE:-}" "${TF_PLAN_FILE:-}"
+
+      - name: Resolve deployed Cloud Run API URL
+        run: |
+          API_URL="$(gcloud run services describe "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --format 'value(status.url)')"
+          echo "API_URL=$API_URL" >> "$GITHUB_ENV"
+          echo "Cloud Run API URL: $API_URL"
+
+      - name: Verify API health and public concerts feed
+        env:
+          SMOKE_MODE: prod
+          SMOKE_DEEP: 'true'
+          SMOKE_RETRIES: '5'
+          SMOKE_CONCERTS: 'true'
+          SWAGGER_ENABLED: ${{ env.SWAGGER_ENABLED }}
+        run: API_BASE_URL="$API_URL" node scripts/smoke-test-api.mjs
+
+      - name: Verify authenticated concerts feed
+        if: env.PROD_SMOKE_FIREBASE_REFRESH_TOKEN != ''
+        env:
+          FIREBASE_API_KEY: ${{ env.VITE_FIREBASE_API_KEY }}
+          FIREBASE_REFRESH_TOKEN: ${{ env.PROD_SMOKE_FIREBASE_REFRESH_TOKEN }}
+          SMOKE_MODE: prod
+          SMOKE_DEEP: 'true'
+          SMOKE_RETRIES: '5'
+          SMOKE_AUTHENTICATED_CONCERTS: 'true'
+          SWAGGER_ENABLED: ${{ env.SWAGGER_ENABLED }}
+        run: API_BASE_URL="$API_URL" node scripts/smoke-test-api.mjs
+
+      - name: Report skipped authenticated concerts smoke test
+        if: env.PROD_SMOKE_FIREBASE_REFRESH_TOKEN == ''
+        run: echo "Authenticated concerts smoke test skipped because PROD_SMOKE_FIREBASE_REFRESH_TOKEN is not configured."
+
+      - name: Deploy Firebase Hosting
+        run: |
+          FIREBASE_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
+            node .github/scripts/deploy-firebase-hosting.mjs
+
+      - name: Verify Firebase Hosting
+        run: |
+          curl -fsSI "https://nido.ezvibes.us" >/dev/null
+          curl -fsS --retry 3 --retry-delay 3 "https://nido.ezvibes.us/sitemap.xml" | grep -q '<urlset'
