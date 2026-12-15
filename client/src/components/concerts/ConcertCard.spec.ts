@@ -82,7 +82,7 @@ describe('ConcertCard', () => {
     expect(wrapper.text()).not.toContain('Special outdoor headline performance');
   });
 
-  it('renders a genre-aware fallback visual when posterUrl is null', () => {
+  it('renders a tonal initial tile fallback visual when posterUrl is null', () => {
     const wrapper = mountCard(
       buildConcert({
         posterUrl: null,
@@ -93,8 +93,8 @@ describe('ConcertCard', () => {
     expect(wrapper.find('.concert-card__poster img').exists()).toBe(false);
     const fallback = wrapper.get('.concert-card__fallback');
     expect(fallback.classes()).toContain('concert-card__fallback--electronic');
-    expect(fallback.get('.concert-card__fallback-badge').text()).toBe('Electronic');
     expect(fallback.get('.concert-card__fallback-initials').text()).toBe('TF');
+    expect((fallback.element as HTMLElement).style.backgroundColor).toBeTruthy();
   });
 
   it('switches to fallback visual if poster image fails to load', async () => {
@@ -146,8 +146,24 @@ describe('ConcertCard', () => {
     expect(artistLink.attributes('href')).toBe('/concerts/concert-42');
 
     const detailsLink = wrapper.get('.concert-card__details-link');
-    expect(detailsLink.text()).toBe('View Details');
+    expect(detailsLink.text()).toBe('Details →');
     expect(detailsLink.attributes('href')).toBe('/concerts/concert-42');
+  });
+
+  it('orders Top Pick, FREE, and genre tags consistently', () => {
+    const wrapper = mountCard(
+      buildConcert({
+        isTopPick: true,
+        genre: 'Indie Rock',
+        displayTags: ['Indie Rock', 'FREE'],
+        syncSource: null,
+      }),
+    );
+
+    const badgeTexts = wrapper
+      .findAll('.concert-card__badge')
+      .map((el) => el.text());
+    expect(badgeTexts).toEqual(['Top Pick', 'FREE', 'Indie Rock']);
   });
 });
 

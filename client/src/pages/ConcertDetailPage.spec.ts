@@ -5,6 +5,7 @@ import ConcertDetailPage from './ConcertDetailPage.vue';
 
 const api = vi.hoisted(() => ({
   fetchConcertById: vi.fn(),
+  fetchConcerts: vi.fn(),
   upvoteConcert: vi.fn(),
   removeConcertUpvote: vi.fn(),
 }));
@@ -51,6 +52,13 @@ describe('ConcertDetailPage', () => {
     routeState.params = { id: 'concert-101' };
     auth.user!.value = null;
     api.fetchConcertById.mockReset();
+    api.fetchConcerts.mockReset();
+    api.fetchConcerts.mockResolvedValue({
+      data: [],
+      total: 0,
+      page: 1,
+      pageSize: 4,
+    });
     api.upvoteConcert.mockReset();
     api.removeConcertUpvote.mockReset();
   });
@@ -177,7 +185,7 @@ describe('ConcertDetailPage', () => {
     await flushPromises();
 
     const shareBtn = wrapper.get('[data-testid="share-button"]');
-    expect(shareBtn.text()).toBe('Share Show');
+    expect(shareBtn.text()).toBe('Share');
 
     await shareBtn.trigger('click');
     await flushPromises();
@@ -316,6 +324,62 @@ describe('ConcertDetailPage', () => {
     expect(document.title).toBe(
       'Yarn & Friends Holiday Show at Lincoln Theatre | EZ Vibes Concerts',
     );
+  });
+
+  it('renders breadcrumb, 4 fact tiles with TBA fallbacks, editorial take only when editorialized, and more-in-city row', async () => {
+    api.fetchConcertById.mockResolvedValue(buildConcert());
+    api.fetchConcerts.mockResolvedValue({
+      data: [
+        buildConcert({
+          id: 'concert-102',
+          title: 'Local Opener Night',
+          lineup: [],
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 4,
+    });
+
+    const wrapper = mount(ConcertDetailPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    const breadcrumb = wrapper.get('.ez-breadcrumb').text();
+    expect(breadcrumb).toContain('← Calendar');
+    expect(breadcrumb).toContain('Raleigh');
+    expect(breadcrumb).toContain('Sylvan Esso · Night Drive');
+
+    const factText = wrapper.get('.ez-fact-grid').text();
+    expect(factText).toContain('Doors');
+    expect(factText).toContain('Price');
+    expect(factText).toContain('Ages');
+    expect(factText).toContain('TBA');
+
+    expect(wrapper.find('[data-testid="ez-vibes-take"]').exists()).toBe(true);
+    expect(
+      wrapper.get('[data-testid="more-in-city-section"]').text(),
+    ).toContain('More this week in Raleigh');
+    expect(
+      wrapper.get('[data-testid="more-in-city-section"]').text(),
+    ).toContain('Local Opener Night');
+
+    // Community-only listing omits "The EZ Vibes take"
+    api.fetchConcertById.mockResolvedValue(
+      buildConcert({
+        isFeatured: false,
+        isTopPick: false,
+        editorialLockedAt: null,
+      }),
+    );
+    const communityWrapper = mount(ConcertDetailPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+    expect(
+      communityWrapper.find('[data-testid="ez-vibes-take"]').exists(),
+    ).toBe(false);
   });
 });
 

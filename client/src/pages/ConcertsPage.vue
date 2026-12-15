@@ -1,121 +1,261 @@
 <template>
-  <section class="concerts-page">
-    <header class="concerts-page__hero">
-      <div class="concerts-page__hero-overlay">
-        <p class="concerts-page__eyebrow">EZ Vibes live music discovery</p>
-        <h2>Concerts</h2>
+  <section class="ez-concerts">
+    <header class="ez-cal-hero" aria-labelledby="concerts-hero-title">
+      <div class="ez-cal-hero__inner">
+        <p class="ez-cal-hero__eyebrow">NC CONCERT CALENDAR</p>
+        <h1 id="concerts-hero-title" class="ez-cal-hero__title">
+          What's happening in NC live music
+        </h1>
+        <p class="ez-cal-hero__subtitle">
+          Every show worth showing up for, from Raleigh to Wilmington. Curated
+          by EZ Vibes, with help from the community.
+        </p>
+
+        <div class="ez-cal-hero__controls">
+          <div class="ez-cal-hero__search">
+            <label class="sr-only" for="concerts-search-input">
+              Search artists, venues, or cities
+            </label>
+            <input
+              id="concerts-search-input"
+              v-model="searchText"
+              type="search"
+              placeholder="Search artists, venues, or cities"
+              class="ez-cal-hero__input"
+              data-testid="concerts-search-input"
+            />
+          </div>
+
+          <div
+            class="ez-city-pills"
+            role="group"
+            aria-label="Filter concerts by North Carolina city"
+          >
+            <button
+              v-for="cityOption in cityOptions"
+              :key="cityOption.slug"
+              type="button"
+              class="ez-city-pill"
+              :class="{
+                'ez-city-pill--active': isCityActive(cityOption.slug),
+              }"
+              :aria-pressed="isCityActive(cityOption.slug)"
+              @click="handleCityChange(cityOption.slug)"
+            >
+              {{ cityOption.label }}
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
-    <p v-if="pageMessage" :class="pageMessageClass">{{ pageMessage }}</p>
-
-    <section
-      v-if="!user && !isDev"
-      class="concerts-page__partner-cta"
-      aria-label="Venue partner sign in"
-    >
-      <div class="concerts-page__partner-cta-copy">
-        <p class="concerts-page__partner-eyebrow">
-          Venue Partners &amp; Talent Buyers
-        </p>
-        <h3>Posting shows for your venue?</h3>
-        <p>
-          Sign in with Google to claim your venue and upload concert posters in
-          seconds.
-        </p>
-      </div>
-      <router-link
-        to="/login"
-        class="button-primary concerts-page__partner-btn"
-      >
-        Continue with Google
-      </router-link>
-    </section>
-
-    <IngestionUploadPanel v-if="user || isDev" />
-
     <ConcertFiltersBar
-      :search-text="searchText"
-      :city="city"
       :date-range="dateRange"
+      :date-preset="datePreset"
+      :custom-start-date="customStartDate"
+      :custom-end-date="customEndDate"
+      :genre="genre"
+      :available-genres="availableGenres"
+      :free-only="freeOnly"
       :sort="sort"
       :source="source"
-      @update:search-text="searchText = $event"
-      @update:city="handleCityChange"
+      :view-mode="viewMode"
       @update:date-range="dateRange = $event"
+      @update:date-preset="datePreset = $event"
+      @update:custom-start-date="customStartDate = $event"
+      @update:custom-end-date="customEndDate = $event"
+      @update:genre="genre = $event"
+      @update:free-only="freeOnly = $event"
       @update:sort="sort = $event"
       @update:source="source = $event"
+      @update:view-mode="viewMode = $event"
     />
 
-    <section class="concerts-page__results">
-      <div>
-        <p class="concerts-page__results-label">
-          {{ filteredConcerts.length }} concerts
-        </p>
-        <p class="concerts-page__results-subtitle">
-          {{ isLoadingConcerts ? 'Loading upcoming concerts…' : sortSummary }}
-        </p>
-        <p
-          v-if="
-            !isLoadingConcerts &&
-            serverTotal !== null &&
-            persistedConcerts.length < serverTotal
-          "
-          class="concerts-page__results-note"
-        >
-          Showing first {{ persistedConcerts.length }} of
-          {{ serverTotal }} matching concerts — refine filters to narrow results
-        </p>
+    <div class="ez-concerts__body">
+      <p v-if="pageMessage" :class="pageMessageClass">{{ pageMessage }}</p>
+
+      <div class="ez-concerts__layout">
+        <div class="ez-concerts__main">
+          <section class="ez-concerts__results">
+            <div>
+              <p class="ez-concerts__results-label">
+                {{ visibleConcerts.length }} concerts
+              </p>
+              <p class="ez-concerts__results-subtitle">
+                {{
+                  isLoadingConcerts ? 'Loading upcoming concerts…' : sortSummary
+                }}
+              </p>
+              <p
+                v-if="
+                  !isLoadingConcerts &&
+                  serverTotal !== null &&
+                  persistedConcerts.length < serverTotal
+                "
+                class="ez-concerts__results-note"
+              >
+                Showing first {{ persistedConcerts.length }} of
+                {{ serverTotal }} matching concerts — refine filters to narrow
+                results
+              </p>
+            </div>
+            <button
+              class="ez-concerts__reset-btn"
+              type="button"
+              @click="handleResetFilters"
+            >
+              Reset filters
+            </button>
+          </section>
+
+          <div
+            v-if="visibleConcerts.length"
+            class="ez-concerts__groups"
+            :class="`ez-concerts__groups--${viewMode}`"
+            data-testid="concerts-day-groups"
+          >
+            <section
+              v-for="group in dayGroups"
+              :key="group.key"
+              class="ez-day-group"
+              :aria-labelledby="`day-heading-${group.key}`"
+            >
+              <header class="ez-day-group__header">
+                <h2 :id="`day-heading-${group.key}`" class="ez-day-group__day">
+                  {{ group.weekday }}
+                </h2>
+                <span class="ez-day-group__date">{{ group.dateLabel }}</span>
+              </header>
+
+              <div class="ez-day-group__list">
+                <ConcertCard
+                  v-for="concert in group.concerts"
+                  :key="concert.id"
+                  :concert="concert"
+                  :is-upvoting="upvotingConcertIds.has(concert.id)"
+                  :can-upvote="Boolean(user) && isPersistedConcert(concert)"
+                  @toggle-upvote="handleToggleUpvote"
+                />
+              </div>
+            </section>
+          </div>
+
+          <section v-else class="ez-concerts__empty">
+            <template v-if="concertsLoadError">
+              <h2>Unable to load concerts.</h2>
+              <p>{{ concertsLoadError }}</p>
+              <button
+                class="ez-concerts__reset-btn"
+                type="button"
+                @click="loadPersistedConcerts"
+              >
+                Try again
+              </button>
+            </template>
+            <template v-else>
+              <h2>No shows match those filters.</h2>
+              <p>Try a different city, band, venue, or date range.</p>
+            </template>
+          </section>
+        </div>
+
+        <aside class="ez-sidebar" aria-label="Featured actions">
+          <div class="ez-action-card ez-action-card--dark">
+            <p class="ez-action-card__eyebrow ez-action-card__eyebrow--mint">
+              Weekly editorial
+            </p>
+            <h2 class="ez-action-card__title">Top Picks</h2>
+            <p class="ez-action-card__copy">
+              Our editors' shortlist of standout North Carolina shows every
+              week, straight from local stages.
+            </p>
+            <a
+              href="https://ezvibes.us/top-picks"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="ez-card-btn ez-card-btn--mint"
+            >
+              Read Top Picks
+            </a>
+          </div>
+
+          <div class="ez-action-card ez-action-card--mint">
+            <p class="ez-action-card__eyebrow ez-action-card__eyebrow--strong">
+              Community calendar
+            </p>
+            <h2 class="ez-action-card__title">Know a show we're missing?</h2>
+            <p class="ez-action-card__copy">
+              Bands, promoters, and venues can upload concert posters and
+              publish dates in seconds.
+            </p>
+            <a
+              v-if="user || isDev"
+              href="#add-show"
+              class="ez-card-btn ez-card-btn--dark"
+            >
+              Add a show
+            </a>
+            <router-link
+              v-else
+              to="/login"
+              class="ez-card-btn ez-card-btn--dark"
+            >
+              Add a show
+            </router-link>
+          </div>
+
+          <div class="ez-action-card ez-action-card--soft">
+            <p class="ez-action-card__eyebrow ez-action-card__eyebrow--green">
+              Save &amp; submit
+            </p>
+            <h2 class="ez-action-card__title">Take it with you</h2>
+            <p class="ez-action-card__copy">
+              Sign in to bookmark upcoming shows, upvote favorites, and manage
+              your venue submissions.
+            </p>
+            <router-link
+              v-if="!user"
+              to="/login"
+              class="ez-card-btn ez-card-btn--dark"
+            >
+              Continue with Google
+            </router-link>
+            <router-link
+              v-else
+              to="/my-concerts"
+              class="ez-card-btn ez-card-btn--dark"
+            >
+              Open My Concerts
+            </router-link>
+          </div>
+        </aside>
       </div>
-      <button
-        class="button-secondary"
-        type="button"
-        @click="handleResetFilters"
+
+      <section
+        v-if="user || isDev"
+        id="add-show"
+        class="ez-concerts__submit-section"
+        aria-label="Add a show"
       >
-        Reset filters
-      </button>
-    </section>
+        <IngestionUploadPanel />
+      </section>
 
-    <section v-if="filteredConcerts.length" class="concerts-page__list">
-      <ConcertCard
-        v-for="concert in filteredConcerts"
-        :key="concert.id"
-        :concert="concert"
-        :is-upvoting="upvotingConcertIds.has(concert.id)"
-        :can-upvote="Boolean(user) && isPersistedConcert(concert)"
-        @toggle-upvote="handleToggleUpvote"
-      />
-    </section>
-
-    <section v-else class="concerts-page__empty">
-      <template v-if="concertsLoadError">
-        <h2>Unable to load concerts.</h2>
-        <p>{{ concertsLoadError }}</p>
-        <button
-          class="button-secondary"
-          type="button"
-          @click="loadPersistedConcerts"
-        >
-          Try again
-        </button>
-      </template>
-      <template v-else>
-        <h2>No shows match those filters.</h2>
-        <p>Try a different city, band, venue, or date range.</p>
-      </template>
-    </section>
-
-    <NewsletterSignupBanner utm-source="nido_concerts_feed" />
+      <NewsletterSignupBanner utm-source="nido_concerts_feed" />
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { CONCERT_TIME_ZONE } from '../../../src/common/concert-time';
 import ConcertCard from '../components/concerts/ConcertCard.vue';
 import ConcertFiltersBar from '../components/concerts/ConcertFiltersBar.vue';
 import IngestionUploadPanel from '../components/ingestion/IngestionUploadPanel.vue';
 import NewsletterSignupBanner from '../components/newsletter/NewsletterSignupBanner.vue';
-import { useConcertFilters } from '../composables/useConcertFilters';
+import {
+  useConcertFilters,
+  type CalendarViewMode,
+} from '../composables/useConcertFilters';
 import {
   fetchConcerts,
   removeConcertUpvote,
@@ -143,6 +283,15 @@ useDocumentMeta(() => {
   };
 });
 
+const cityOptions = [
+  { label: 'All NC', slug: '' },
+  { label: 'Raleigh', slug: 'raleigh' },
+  { label: 'Durham', slug: 'durham' },
+  { label: 'Chapel Hill', slug: 'chapel-hill' },
+  { label: 'Wilmington', slug: 'wilmington' },
+];
+
+const viewMode = ref<CalendarViewMode>('list');
 const persistedConcerts = ref<ConcertListItem[]>([]);
 const serverTotal = ref<number | null>(null);
 const upvotingConcertIds = ref(new Set<string>());
@@ -159,16 +308,84 @@ const clearSearchDebounceTimer = () => {
     searchDebounceTimer = null;
   }
 };
+
 const {
   searchText,
   city,
   region,
   dateRange,
+  datePreset,
+  customStartDate,
+  customEndDate,
+  genre,
+  freeOnly,
+  availableGenres,
   sort,
   source,
   filteredConcerts,
   clearFilters,
 } = useConcertFilters(persistedConcerts);
+
+const isCityActive = (slug: string) => {
+  const current = city.value.trim().toLowerCase().replace(/\s+/g, '-');
+  return current === slug;
+};
+
+const visibleConcerts = computed(() => {
+  if (viewMode.value === 'week') {
+    const maxTime = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    return filteredConcerts.value.filter(
+      (concert) => new Date(concert.startsAt).getTime() <= maxTime,
+    );
+  }
+  return filteredConcerts.value;
+});
+
+interface DayGroup {
+  key: string;
+  weekday: string;
+  dateLabel: string;
+  concerts: ConcertListItem[];
+}
+
+const dayGroups = computed<DayGroup[]>(() => {
+  const groups = new Map<string, DayGroup>();
+
+  for (const concert of visibleConcerts.value) {
+    const date = new Date(concert.startsAt);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: CONCERT_TIME_ZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === 'year')?.value ?? '1970';
+    const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+    const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+    const key = `${year}-${month}-${day}`;
+
+    if (!groups.has(key)) {
+      const weekday = new Intl.DateTimeFormat('en-US', {
+        timeZone: CONCERT_TIME_ZONE,
+        weekday: 'long',
+      }).format(date);
+      const dateLabel = new Intl.DateTimeFormat('en-US', {
+        timeZone: CONCERT_TIME_ZONE,
+        month: 'short',
+        day: 'numeric',
+      }).format(date);
+      groups.set(key, {
+        key,
+        weekday,
+        dateLabel,
+        concerts: [],
+      });
+    }
+    groups.get(key)!.concerts.push(concert);
+  }
+
+  return [...groups.values()];
+});
 
 function applyInitialUrlFilters() {
   if (typeof window === 'undefined') return;
@@ -248,6 +465,7 @@ const handleResetFilters = () => {
   } finally {
     isResettingFilters = false;
   }
+  viewMode.value = 'list';
   syncFiltersToUrl();
   if (hadServerFilter) {
     void loadPersistedConcerts();
@@ -267,8 +485,8 @@ const sortSummary = computed(() =>
 
 const pageMessageClass = computed(() =>
   pageMessageType.value === 'success'
-    ? 'concerts-page__message concerts-page__message--success'
-    : 'concerts-page__message concerts-page__message--error',
+    ? 'ez-concerts__message ez-concerts__message--success'
+    : 'ez-concerts__message ez-concerts__message--error',
 );
 
 const isPersistedConcert = (concert: ConcertListItem) =>
@@ -393,7 +611,6 @@ const handleToggleUpvote = async (concert: ConcertListItem) => {
   };
 
   updateConcertEngagement(concert.id, nextEngagement);
-
   setUpvoting(concert.id, true);
 
   try {
@@ -473,181 +690,358 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.concerts-page {
-  display: grid;
-  gap: 1.5rem;
+.ez-concerts {
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
 }
 
-.concerts-page__hero {
-  display: grid;
-  place-items: center;
-  min-height: clamp(19rem, 38vw, 30rem);
-  overflow: hidden;
-  border-radius: var(--ez-radius-card, 16px);
-  background-color: var(--ez-ink, #0a0a0a);
-  background-image: url('https://cb68d5340ef83a9d76eb.cdn6.editmysite.com/uploads/b/cb68d5340ef83a9d76eb36aa80e24b2ce574c25effd71d09013454911b4684ee/IMG_0418%202_1755022409.jpg?width=2400&optimize=medium');
-  background-position: center;
-  background-size: cover;
-  border: 1px solid var(--ez-border, #e5e7eb);
-}
-
-.concerts-page__hero-overlay {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 2rem 1.25rem;
-  background: rgba(10, 10, 10, 0.56);
+.ez-cal-hero {
+  background: var(--ez-ink, #0a0a0a);
   color: var(--ez-text-on-dark, #ffffff);
-  text-align: center;
+  padding: 48px 40px 44px;
 }
 
-.concerts-page__hero h2 {
+.ez-cal-hero__inner {
+  max-width: 1160px;
+  margin: 0 auto;
+}
+
+.ez-cal-hero__eyebrow {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ez-mint, #6dd5a5);
+}
+
+.ez-cal-hero__title {
   margin: 0;
-  font-family: var(--font-sans);
-  font-size: clamp(1.75rem, 4.4vw, 3.35rem);
+  max-width: 18ch;
+  font-size: clamp(32px, 5vw, 52px);
   font-weight: 800;
   line-height: 1.05;
   letter-spacing: -0.03em;
-  text-wrap: balance;
+  color: var(--ez-text-on-dark, #ffffff);
 }
 
-.concerts-page__results p,
-.concerts-page__empty h2,
-.concerts-page__empty p {
-  margin: 0;
+.ez-cal-hero__subtitle {
+  margin: 14px 0 0;
+  max-width: 60ch;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--ez-text-muted-on-dark, #c4c4c8);
 }
 
-.concerts-page__eyebrow {
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.76);
-  margin: 0 0 0.45rem;
+.ez-cal-hero__controls {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.button-secondary {
-  border-radius: 999px;
-  padding: 0.75rem 1.1rem;
+.ez-cal-hero__search {
+  max-width: 640px;
+}
+
+.ez-cal-hero__input {
+  width: 100%;
+  min-height: 52px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  box-sizing: border-box;
+}
+
+.ez-city-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ez-city-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--ez-radius-pill, 999px);
+  border: 1px solid #3f3f46;
+  background: transparent;
+  color: var(--ez-text-on-dark, #ffffff);
+  font-size: 14px;
   font-weight: 600;
 }
 
-.button-secondary {
-  border: 1px solid var(--border);
-  background: white;
-  color: var(--text-dark);
+.ez-city-pill:hover {
+  border-color: var(--ez-mint, #6dd5a5);
 }
 
-.concerts-page__results {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1rem;
-}
-
-.concerts-page__results-label {
-  font-size: 0.95rem;
+.ez-city-pill--active {
+  background: var(--ez-mint, #6dd5a5);
+  border-color: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
   font-weight: 700;
 }
 
-.concerts-page__message {
+.ez-concerts__body {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 32px 40px 56px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.ez-concerts__message {
   margin: 0;
-  padding: 0.85rem 1rem;
-  border-radius: 0.8rem;
-  border: 1px solid var(--border);
+  padding: 12px 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  font-size: 14px;
+  font-weight: 600;
 }
 
-.concerts-page__message--success {
-  background: rgba(40, 93, 51, 0.08);
-  color: #285d33;
+.ez-concerts__message--success {
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
 }
 
-.concerts-page__message--error {
-  background: rgba(180, 35, 24, 0.08);
-  color: #b42318;
+.ez-concerts__message--error {
+  background: #fee2e2;
+  color: #991b1b;
 }
 
-.concerts-page__results-subtitle {
-  color: var(--text-light);
-}
-
-.concerts-page__results-note {
-  margin-top: 0.25rem;
-  font-size: 0.85rem;
-  color: var(--text-light);
-}
-
-.concerts-page__list {
-  display: grid;
-  gap: 1.25rem;
-}
-
-.concerts-page__empty {
-  padding: 2.5rem 1.5rem;
-  text-align: center;
-  border: 1px dashed var(--border);
-  border-radius: 1rem;
-  background: rgba(255, 255, 255, 0.6);
-}
-
-.concerts-page__empty p {
-  margin-top: 0.45rem;
-  color: var(--text-light);
-}
-
-.concerts-page__partner-cta {
+.ez-concerts__layout {
   display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  align-items: flex-start;
+}
+
+.ez-concerts__main {
+  flex: 999 1 560px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.ez-concerts__results {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 1.15rem 1.35rem;
-  margin-bottom: 1.25rem;
-  border-radius: 0.9rem;
-  border: 1px solid var(--border);
-  background: var(--card-bg, #ffffff);
+  gap: 12px;
 }
 
-.concerts-page__partner-eyebrow {
-  margin: 0 0 0.2rem;
-  font-size: 0.75rem;
+.ez-concerts__results-label {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-concerts__results-subtitle,
+.ez-concerts__results-note {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-concerts__reset-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 14px;
   font-weight: 700;
+}
+
+.ez-concerts__reset-btn:hover {
+  border-color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-concerts__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.ez-day-group__header {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ez-day-group__day {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-day-group__date {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-day-group__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ez-concerts__empty {
+  padding: 36px 24px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ez-concerts__empty h2,
+.ez-concerts__empty p {
+  margin: 0;
+}
+
+.ez-concerts__empty p {
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-sidebar {
+  flex: 1 1 320px;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ez-action-card {
+  padding: 24px;
+  border-radius: var(--ez-radius-card, 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ez-action-card--dark {
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
+}
+
+.ez-action-card--mint {
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-action-card--soft {
+  background: var(--ez-surface-soft, #f6f7f8);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-action-card__eyebrow {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+}
+
+.ez-action-card__eyebrow--mint {
+  color: var(--ez-mint, #6dd5a5);
+}
+
+.ez-action-card__eyebrow--strong {
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.ez-action-card__eyebrow--green {
   color: var(--ez-green-text, #0b6b47);
 }
 
-.concerts-page__partner-cta-copy h3 {
-  margin: 0 0 0.2rem;
-  font-size: 1.1rem;
-}
-
-.concerts-page__partner-cta-copy p:last-child {
+.ez-action-card__title {
   margin: 0;
-  color: var(--text-light);
-  font-size: 0.92rem;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
 }
 
-.concerts-page__partner-btn {
-  white-space: nowrap;
+.ez-action-card__copy {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  opacity: 0.9;
+}
+
+.ez-card-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 18px;
+  margin-top: 6px;
+  border-radius: var(--ez-radius-control, 12px);
+  font-size: 14px;
+  font-weight: 700;
   text-decoration: none;
 }
 
-@media (max-width: 759px) {
-  .concerts-page__partner-cta {
-    flex-direction: column;
-    align-items: flex-start;
+.ez-card-btn--mint {
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-card-btn--dark {
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
+}
+
+.ez-concerts__submit-section {
+  scroll-margin-top: 84px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 900px) {
+  .ez-sidebar {
+    max-width: 100%;
+    width: 100%;
   }
 }
 
-@media (min-width: 760px) {
-  .concerts-page__hero h2 {
-    font-size: clamp(2.05rem, 4.1vw, 3.25rem);
-    white-space: nowrap;
+@media (max-width: 640px) {
+  .ez-cal-hero {
+    padding: 36px 16px 32px;
   }
-}
 
-@media (max-width: 759px) {
-  .concerts-page__results {
-    flex-direction: column;
-    align-items: stretch;
+  .ez-concerts__body {
+    padding: 24px 16px 40px;
   }
 }
 </style>

@@ -12,61 +12,12 @@
         v-else
         class="concert-card__fallback"
         :class="genreThemeClass"
+        :style="tonalTileStyle"
         aria-hidden="true"
       >
-        <div class="concert-card__fallback-pattern">
-          <svg
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            class="concert-card__fallback-svg"
-          >
-            <circle
-              cx="50"
-              cy="50"
-              r="40"
-              stroke="currentColor"
-              stroke-width="0.5"
-              fill="none"
-              opacity="0.2"
-            />
-            <circle
-              cx="50"
-              cy="50"
-              r="28"
-              stroke="currentColor"
-              stroke-width="0.5"
-              fill="none"
-              opacity="0.25"
-            />
-            <circle
-              cx="50"
-              cy="50"
-              r="16"
-              stroke="currentColor"
-              stroke-width="0.5"
-              fill="none"
-              opacity="0.3"
-            />
-            <path
-              d="M10 50 Q 50 20, 90 50 T 10 50"
-              stroke="currentColor"
-              stroke-width="0.5"
-              fill="none"
-              opacity="0.15"
-            />
-          </svg>
-        </div>
-        <div class="concert-card__fallback-content">
-          <span class="concert-card__fallback-badge">{{
-            posterBadgeText
-          }}</span>
-          <div class="concert-card__fallback-initials">
-            {{ artistInitials }}
-          </div>
-          <div class="concert-card__fallback-footer">
-            <span class="concert-card__fallback-brand">NIDO</span>
-          </div>
-        </div>
+        <span class="concert-card__fallback-initials">
+          {{ artistInitials }}
+        </span>
       </div>
     </div>
 
@@ -83,50 +34,88 @@
         </router-link>
       </h3>
       <p v-if="eventLabel" class="concert-card__event">{{ eventLabel }}</p>
-      <p class="concert-card__venue">{{ primaryVenueName }}</p>
-      <p class="concert-card__location">{{ locationLabel }}</p>
+      <p class="concert-card__venue-line">
+        <span class="concert-card__venue">{{ primaryVenueName }}</span>
+        <span class="concert-card__sep" aria-hidden="true"> · </span>
+        <span class="concert-card__location">{{ locationLabel }}</span>
+      </p>
       <div
-        v-if="cardTags.length"
+        v-if="orderedTags.length"
         class="concert-card__badges"
         aria-label="Concert details"
       >
-        <span v-for="tag in cardTags" :key="tag" class="concert-card__badge">
-          {{ tag }}
+        <span
+          v-for="tag in orderedTags"
+          :key="tag.label"
+          class="concert-card__badge"
+          :class="`concert-card__badge--${tag.variant}`"
+        >
+          {{ tag.label }}
         </span>
       </div>
+    </div>
 
-      <div class="concert-card__actions">
-        <button
-          class="concert-card__upvote"
-          :class="{ 'concert-card__upvote--active': concert.upvotedByMe }"
-          type="button"
-          :aria-pressed="concert.upvotedByMe"
-          :disabled="isUpvoting || !canUpvote"
-          @click="$emit('toggle-upvote', concert)"
+    <div class="concert-card__actions">
+      <button
+        class="concert-card__upvote"
+        :class="{ 'concert-card__upvote--active': concert.upvotedByMe }"
+        type="button"
+        :aria-pressed="Boolean(concert.upvotedByMe)"
+        :aria-label="
+          concert.upvotedByMe
+            ? `Remove save (${concert.upvoteCount ?? 0})`
+            : `Save show (${concert.upvoteCount ?? 0})`
+        "
+        :disabled="isUpvoting || !canUpvote"
+        @click="$emit('toggle-upvote', concert)"
+      >
+        <svg
+          class="concert-card__upvote-icon"
+          viewBox="0 0 24 24"
+          width="18"
+          height="18"
+          fill="none"
+          aria-hidden="true"
         >
-          <span class="concert-card__upvote-icon" aria-hidden="true">♥</span>
-          <span>{{ concert.upvoteCount ?? 0 }}</span>
-        </button>
-        <a
-          v-if="safeTicketUrl"
-          :href="safeTicketUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="concert-card__tickets concert-card__tickets--active"
-          @click="handleTicketClick"
-        >
-          Get Tickets
-        </a>
-        <button v-else class="concert-card__tickets" type="button" disabled>
-          Tickets
-        </button>
-        <router-link
-          :to="`/concerts/${concert.id}`"
-          class="concert-card__details-link"
-        >
-          View Details
-        </router-link>
-      </div>
+          <path
+            d="M12 20.5 4.9 13.8a4.7 4.7 0 0 1 6.6-6.6L12 7.7l.5-.5a4.7 4.7 0 1 1 6.6 6.6L12 20.5Z"
+            :fill="concert.upvotedByMe ? 'currentColor' : 'none'"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="concert-card__upvote-count">{{
+          concert.upvoteCount ?? 0
+        }}</span>
+      </button>
+
+      <a
+        v-if="safeTicketUrl"
+        :href="safeTicketUrl"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="concert-card__tickets concert-card__tickets--active"
+        @click="handleTicketClick"
+      >
+        Get Tickets
+      </a>
+      <button
+        v-else
+        class="concert-card__tickets"
+        type="button"
+        disabled
+        aria-label="Tickets unavailable"
+      >
+        Tickets
+      </button>
+
+      <router-link
+        :to="`/concerts/${concert.id}`"
+        class="concert-card__details-link"
+      >
+        Details →
+      </router-link>
     </div>
   </article>
 </template>
@@ -134,11 +123,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { CONCERT_TIME_ZONE } from '../../../../src/common/concert-time';
+import { isFreeConcert } from '../../composables/useConcertFilters';
 import type { ConcertListItem } from '../../types/concerts';
 import { trackDiscoveryEvent } from '../../utils/analytics';
 import {
   buildOutboundTicketUrl,
   computeArtistInitials,
+  getTonalTileStyle,
   resolveConcertHeadline,
   resolveGenreThemeVariant,
 } from '../../utils/concert-presentation';
@@ -183,10 +174,11 @@ const handleImageError = () => {
 };
 
 const genreThemeClass = computed(
-  () => `concert-card__fallback--${resolveGenreThemeVariant(props.concert.genre)}`,
+  () =>
+    `concert-card__fallback--${resolveGenreThemeVariant(props.concert.genre)}`,
 );
 
-const posterBadgeText = computed(() => props.concert.genre || 'Live Show');
+const tonalTileStyle = computed(() => getTonalTileStyle(props.concert.id));
 
 const artistInitials = computed(() =>
   computeArtistInitials(artistLabel.value || props.concert.title),
@@ -196,40 +188,60 @@ const primaryVenue = computed(() => props.concert.venue);
 const isSynced = computed(
   () => props.concert.syncSource?.source === 'google_calendar',
 );
-const cardTags = computed(() => {
-  const tags = [
-    ...props.concert.displayTags,
-    ...(isSynced.value ? ['Google Calendar Sync'] : []),
-  ];
+
+interface CardTag {
+  label: string;
+  variant: 'pick' | 'free' | 'genre' | 'neutral';
+}
+
+const orderedTags = computed<CardTag[]>(() => {
+  const tags: CardTag[] = [];
   const seen = new Set<string>();
 
-  return tags.filter((tag) => {
-    const normalized = tag.trim().toLowerCase();
-    if (!normalized || seen.has(normalized)) return false;
-    seen.add(normalized);
-    return true;
-  });
+  const pushTag = (label: string, variant: CardTag['variant']) => {
+    const trimmed = label.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    tags.push({ label: trimmed, variant });
+  };
+
+  if (props.concert.isTopPick) {
+    pushTag('Top Pick', 'pick');
+  }
+  if (isFreeConcert(props.concert)) {
+    pushTag('FREE', 'free');
+  }
+  if (props.concert.genre) {
+    pushTag(props.concert.genre, 'genre');
+  }
+  for (const tag of props.concert.displayTags) {
+    pushTag(tag, 'genre');
+  }
+  if (isSynced.value) {
+    pushTag('Google Calendar Sync', 'neutral');
+  }
+
+  return tags;
 });
 
 const headlineInfo = computed(() => resolveConcertHeadline(props.concert));
-
 const artistLabel = computed(() => headlineInfo.value.headline);
-
 const eventLabel = computed(() => headlineInfo.value.distinctTitle);
 
 const primaryVenueName = computed(
-  () => primaryVenue.value?.name ?? 'Venue TBD',
+  () => primaryVenue.value?.name ?? 'Venue TBA',
 );
 
 const locationLabel = computed(() => {
   if (!primaryVenue.value) {
-    return 'Location TBD';
+    return 'Location TBA';
   }
-
   const pieces = [primaryVenue.value.city, primaryVenue.value.region].filter(
     Boolean,
   );
-  return pieces.length ? pieces.join(', ') : 'Location TBD';
+  return pieces.length ? pieces.join(', ') : 'Location TBA';
 });
 
 const formattedStartTime = computed(() =>
@@ -246,172 +258,72 @@ const formattedStartTime = computed(() =>
 
 <style scoped>
 .concert-card {
-  display: grid;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: 0 14px 30px rgba(31, 41, 55, 0.08);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  padding: 16px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
+  border: 1px solid transparent;
+  transition: border-color 0.15s ease;
+}
+
+.concert-card:hover {
+  border-color: var(--ez-border-strong, #d1d5db);
 }
 
 .concert-card__poster {
-  background: #111827; /* Dark charcoal/black framing */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  aspect-ratio: 3 / 4; /* Portrait ratio matching standard show posters */
+  width: 88px;
+  height: 88px;
+  flex-shrink: 0;
+  border-radius: var(--ez-radius-control, 12px);
   overflow: hidden;
+  background: var(--ez-ink, #0a0a0a);
 }
 
 .concert-card__poster img {
   width: 100%;
   height: 100%;
-  object-fit: contain; /* Ensure text/lineups are never cropped */
+  object-fit: cover;
   display: block;
 }
 
 .concert-card__fallback {
   width: 100%;
   height: 100%;
-  min-height: 220px;
-  position: relative;
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 1.25rem 1rem;
-  box-sizing: border-box;
-  overflow: hidden;
-  user-select: none;
-}
-
-.concert-card__fallback--electronic {
-  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #065f46 100%);
-  color: #34d399;
-}
-
-.concert-card__fallback--rock {
-  background: linear-gradient(135deg, #18181b 0%, #450a0a 50%, #27272a 100%);
-  color: #f87171;
-}
-
-.concert-card__fallback--jazz {
-  background: linear-gradient(135deg, #0c1a30 0%, #311b92 50%, #4a148c 100%);
-  color: #fbbf24;
-}
-
-.concert-card__fallback--acoustic {
-  background: linear-gradient(135deg, #14281d 0%, #1c3d28 50%, #3d2d1c 100%);
-  color: #fcd34d;
-}
-
-.concert-card__fallback--hiphop {
-  background: linear-gradient(135deg, #111827 0%, #581c87 50%, #1f2937 100%);
-  color: #c084fc;
-}
-
-.concert-card__fallback--default {
-  background: linear-gradient(135deg, #111827 0%, #1f2937 50%, #064e3b 100%);
-  color: #34d399;
-}
-
-.concert-card__fallback-pattern {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.concert-card__fallback-svg {
-  width: 100%;
-  height: 100%;
-}
-
-.concert-card__fallback-content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  height: 100%;
-  text-align: center;
-}
-
-.concert-card__fallback-badge {
-  font-size: 0.7rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  padding: 0.2rem 0.6rem;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(4px);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  justify-content: center;
 }
 
 .concert-card__fallback-initials {
-  font-size: 2.8rem;
-  font-weight: 900;
-  letter-spacing: -0.03em;
-  line-height: 1;
-  color: #ffffff;
-  text-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-  margin: auto 0;
-}
-
-.concert-card__fallback-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-.concert-card__fallback-brand {
-  font-size: 0.65rem;
+  font-size: 24px;
   font-weight: 800;
-  letter-spacing: 0.15em;
-  opacity: 0.75;
-  color: #ffffff;
-  text-transform: uppercase;
+  letter-spacing: -0.02em;
 }
 
 .concert-card__body {
-  display: grid;
-  gap: 0.5rem;
-  padding: 1rem;
-}
-
-.concert-card__artist,
-.concert-card__event,
-.concert-card__venue,
-.concert-card__location,
-.concert-card__time {
-  margin: 0;
-}
-
-.concert-card__badges {
+  flex: 1 1 240px;
+  min-width: 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 0.15rem;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.concert-card__badge {
-  justify-self: start;
-  width: fit-content;
-  padding: 0.28rem 0.55rem;
-  border: 1px solid rgba(44, 102, 74, 0.22);
-  border-radius: 999px;
-  background: rgba(44, 102, 74, 0.1);
-  color: #285d33;
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0;
-  text-transform: uppercase;
+.concert-card__time {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ez-green-text, #0b6b47);
 }
 
 .concert-card__artist {
-  font-size: 1.2rem;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
   line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ez-ink, #0a0a0a);
 }
 
 .concert-card__artist-link {
@@ -420,128 +332,165 @@ const formattedStartTime = computed(() =>
 }
 
 .concert-card__artist-link:hover {
-  color: var(--primary);
   text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
 }
 
-.concert-card__details-link {
-  justify-self: start;
-  padding: 0.6rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
+.concert-card__event {
+  margin: 0;
+  font-size: 13px;
   font-weight: 600;
-  text-decoration: none;
-  color: var(--text-dark);
+  color: var(--ez-text-muted, #4b5563);
 }
 
-.concert-card__details-link:hover {
-  border-color: var(--primary);
-  color: var(--primary);
+.concert-card__venue-line {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ez-text-muted, #4b5563);
 }
 
-.concert-card__time {
-  color: #34d399;
-  font-size: 0.82rem;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
-.concert-card__event,
 .concert-card__venue {
+  color: var(--ez-ink, #0a0a0a);
   font-weight: 600;
 }
 
-.concert-card__location {
-  color: var(--text-light);
+.concert-card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.concert-card__badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: var(--ez-radius-pill, 999px);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.concert-card__badge--pick {
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.concert-card__badge--free {
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-mint, #6dd5a5);
+}
+
+.concert-card__badge--genre,
+.concert-card__badge--neutral {
+  background: var(--ez-chip-gray-bg, #e5e7eb);
+  color: var(--ez-chip-gray-text, #1f2937);
 }
 
 .concert-card__actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
   align-items: center;
-  margin-top: 0.35rem;
-}
-
-.concert-card__upvote,
-.concert-card__tickets {
-  justify-self: start;
-  padding: 0.6rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.concert-card__tickets--active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: #ffffff;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .concert-card__upvote {
   display: inline-flex;
-  gap: 0.4rem;
   align-items: center;
-  background: transparent;
-  color: var(--text-dark);
-  cursor: pointer;
-  transition:
-    border-color 0.18s ease,
-    background 0.18s ease,
-    box-shadow 0.18s ease,
-    color 0.18s ease;
-}
-
-.concert-card__upvote:hover:not(:disabled) {
-  border-color: var(--primary);
-}
-
-.concert-card__upvote:disabled {
-  cursor: wait;
-  opacity: 0.7;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .concert-card__upvote--active {
-  border-color: #2f8f45;
-  background: rgba(47, 143, 69, 0.14);
-  color: #1f7a38;
-  box-shadow:
-    0 0 0 3px rgba(47, 143, 69, 0.12),
-    0 0 18px rgba(47, 143, 69, 0.42);
+  background: var(--ez-mint-soft, #d9f7e8);
+  border-color: var(--ez-green-strong, #0b5a3c);
+  color: var(--ez-green-strong, #0b5a3c);
 }
 
-.concert-card__upvote-icon {
-  font-size: 1.05rem;
-  line-height: 1;
-}
-
-.concert-card__upvote--active .concert-card__upvote-icon {
-  filter: drop-shadow(0 0 6px rgba(47, 143, 69, 0.72));
-}
-
-.concert-card__tickets {
-  background: transparent;
-  color: var(--text-light);
+.concert-card__upvote:disabled {
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
-@media (min-width: 720px) {
+.concert-card__tickets {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-text-muted, #4b5563);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.concert-card__tickets--active {
+  border-color: var(--ez-ink, #0a0a0a);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.concert-card__tickets--active:hover {
+  background: var(--ez-surface-soft, #f6f7f8);
+}
+
+.concert-card__tickets:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.concert-card__details-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.concert-card__details-link:hover {
+  background: #262626;
+  color: var(--ez-text-on-dark, #ffffff);
+}
+
+@media (max-width: 640px) {
   .concert-card {
-    grid-template-columns: 220px 1fr;
+    align-items: flex-start;
+    gap: 14px;
   }
 
   .concert-card__poster {
-    aspect-ratio: auto;
-    min-height: 100%;
+    width: 72px;
+    height: 72px;
   }
 
-  .concert-card__body {
-    padding: 1.2rem;
+  .concert-card__actions {
+    width: 100%;
+    justify-content: flex-start;
   }
 
-  .concert-card__artist {
-    font-size: 1.35rem;
+  .concert-card__details-link {
+    display: none;
   }
 }
 </style>
