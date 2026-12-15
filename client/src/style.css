@@ -14,6 +14,9 @@
   --ez-text-muted-on-dark: #c4c4c8;
   --ez-chip-gray-bg: #e5e7eb;
   --ez-chip-gray-text: #1f2937;
+  --ez-check-bg: #fef3c7;
+  --ez-check-border: #f59e0b;
+  --ez-check-text: #92400e;
   --ez-radius-card: 16px;
   --ez-radius-control: 12px;
   --ez-radius-pill: 999px;

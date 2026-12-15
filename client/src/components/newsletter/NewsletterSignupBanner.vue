@@ -5,10 +5,14 @@
     data-testid="newsletter-signup-banner"
   >
     <div class="newsletter-banner__copy">
-      <p class="newsletter-banner__eyebrow">Weekly Top Picks</p>
-      <h3 class="newsletter-banner__title">Get the NC live music dispatch</h3>
+      <p class="newsletter-banner__eyebrow">WEEKLY TOP PICKS</p>
+      <h3 class="newsletter-banner__title">
+        Get the Weekly Top Picks in your inbox
+      </h3>
       <p class="newsletter-banner__subtitle">
-        Hand-picked shows from Raleigh to Wilmington delivered every Thursday.
+        Our weekly Top Picks newsletter highlights the best upcoming live music,
+        featured shows, ticket giveaways, and local stories—hand-picked by the
+        EZ Vibes team every week.
       </p>
     </div>
 

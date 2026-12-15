@@ -96,6 +96,28 @@ export function resolveGenreThemeVariant(
   return 'default';
 }
 
+export const EZ_TONAL_PALETTES = [
+  { backgroundColor: '#16312c', color: '#6dd5a5' },
+  { backgroundColor: '#2b1a4a', color: '#d9c2ff' },
+  { backgroundColor: '#3a1d12', color: '#ffc9a8' },
+  { backgroundColor: '#0f2a44', color: '#a8d4ff' },
+  { backgroundColor: '#3d1127', color: '#ffb3d1' },
+  { backgroundColor: '#2d2a0e', color: '#f0e68c' },
+] as const;
+
+export function getTonalTileStyle(id: string): {
+  backgroundColor: string;
+  color: string;
+} {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return (
+    EZ_TONAL_PALETTES[hash % EZ_TONAL_PALETTES.length] ?? EZ_TONAL_PALETTES[0]
+  );
+}
+
 export function computeArtistInitials(label?: string | null): string {
   const text = (label || 'EZ').trim();
   const parts = text.split(/\s+/).filter(Boolean);

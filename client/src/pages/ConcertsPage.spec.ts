@@ -78,7 +78,7 @@ describe('ConcertsPage', () => {
     );
     expect(api.fetchUserConcerts).not.toHaveBeenCalled();
     expect(api.syncUserToBackend).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain('Concerts');
+    expect(wrapper.text()).toContain("What's happening in NC live music");
     expect(wrapper.text()).toContain('The Floozies');
     expect(wrapper.text()).not.toContain('Unable to load concerts');
   });
@@ -172,10 +172,7 @@ describe('ConcertsPage', () => {
     });
     await flushPromises();
 
-    const sortField = wrapper
-      .findAll('.filters-bar__field')
-      .find((field) => field.text().includes('Sort'));
-    await sortField!.get('select').setValue('featured');
+    await wrapper.get('select[aria-label="Sort"]').setValue('featured');
     await flushPromises();
 
     expect(api.fetchConcerts).toHaveBeenLastCalledWith(
@@ -222,18 +219,21 @@ describe('ConcertsPage', () => {
     });
     await flushPromises();
 
-    const citySelect = wrapper.get('[data-testid="city-filter-select"]');
-    await citySelect.setValue('Durham');
+    const durhamButton = wrapper
+      .findAll('.ez-city-pill')
+      .find((btn) => btn.text().trim() === 'Durham');
+    expect(durhamButton).toBeDefined();
+    await durhamButton!.trigger('click');
     await flushPromises();
 
     expect(api.fetchConcerts).toHaveBeenLastCalledWith(
       undefined,
       expect.objectContaining({
-        city: 'Durham',
+        city: 'durham',
         pageSize: 100,
       }),
     );
-    expect(window.location.search).toContain('city=Durham');
+    expect(window.location.search).toContain('city=durham');
   });
 
   it('initializes dateRange from URL query (?dateRange=7) and clears URL query on Reset filters', async () => {
@@ -321,10 +321,7 @@ describe('ConcertsPage', () => {
       }),
     );
 
-    const dateRangeField = wrapper
-      .findAll('.filters-bar__field')
-      .find((field) => field.text().includes('Date Range'));
-    await dateRangeField!.get('select').setValue('all');
+    await wrapper.get('select[aria-label="Date range"]').setValue('all');
     await flushPromises();
 
     expect(api.fetchConcerts).toHaveBeenCalledTimes(2);
@@ -376,6 +373,51 @@ describe('ConcertsPage', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it('groups shows by day, renders sidebar cards, and toggles Free shows and view modes', async () => {
+    api.fetchConcerts.mockResolvedValue({
+      data: [
+        buildConcert({ id: 'paid-1', title: 'Paid Show' }),
+        buildConcert({
+          id: 'free-1',
+          title: 'Free Show in the Park',
+          description: 'Free admission all evening',
+          lineup: [
+            {
+              performanceRole: 'headliner',
+              performanceOrder: 0,
+              band: { id: 'band-2', name: 'Free Band', slug: 'free-band' },
+            },
+          ],
+        }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const wrapper = mount(ConcertsPage, {
+      global: { stubs: defaultStubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.findAll('.ez-day-group').length).toBeGreaterThanOrEqual(1);
+    expect(wrapper.text()).toContain('Top Picks');
+    expect(wrapper.text()).toContain("Know a show we're missing?");
+    expect(wrapper.text()).toContain('Take it with you');
+
+    const freeToggle = wrapper.get('[data-testid="free-shows-toggle"]');
+    expect(freeToggle.attributes('aria-pressed')).toBe('false');
+    await freeToggle.trigger('click');
+    expect(freeToggle.attributes('aria-pressed')).toBe('true');
+    expect(wrapper.text()).toContain('Free Band');
+    expect(wrapper.text()).not.toContain('The Floozies');
+
+    const weekBtn = wrapper
+      .findAll('.ez-segmented__btn')
+      .find((b) => b.text().trim() === 'Week');
+    await weekBtn!.trigger('click');
+    expect(weekBtn!.attributes('aria-pressed')).toBe('true');
   });
 });
 

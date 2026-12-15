@@ -356,7 +356,7 @@ describe('IngestionUploadPanel', () => {
     });
     await flushPromises();
 
-    expect(wrapper.find('.ingestion-panel__partner-pill').text()).toContain(
+    expect(wrapper.find('.ez-partner-pill').text()).toContain(
       'Posting for: Bowstring Brewyard',
     );
     expect(
@@ -371,9 +371,9 @@ describe('IngestionUploadPanel', () => {
       wrapper.get<HTMLInputElement>('input[placeholder="NC"]').element.value,
     ).toBe('NC');
 
-    await wrapper.get('.ingestion-panel__partner-change').trigger('click');
-    expect(wrapper.find('.ingestion-panel__partner-pill').exists()).toBe(false);
-    expect(wrapper.find('.ingestion-panel__hints-body').isVisible()).toBe(true);
+    await wrapper.get('.ez-partner-pill__change').trigger('click');
+    expect(wrapper.find('.ez-partner-pill').exists()).toBe(false);
+    expect(wrapper.find('.ez-details-box__body').isVisible()).toBe(true);
   });
 
   it('shows progress and link to dedicated poster submissions view upon upload', async () => {
@@ -399,15 +399,13 @@ describe('IngestionUploadPanel', () => {
     });
     await flushPromises();
 
-    const toggle = wrapper.get<HTMLButtonElement>(
-      '.ingestion-panel__hints-toggle',
-    );
+    const toggle = wrapper.get<HTMLButtonElement>('.ez-details-box__toggle');
     expect(toggle.attributes('aria-expanded')).toBe('false');
-    expect(toggle.text()).toContain('Add optional details');
+    expect(toggle.text()).toContain('Check or add show details');
 
     await toggle.trigger('click');
     expect(toggle.attributes('aria-expanded')).toBe('true');
-    expect(toggle.text()).toContain('Event Details');
+    expect(toggle.text()).toContain('Hide show details');
   });
 
   it('surfaces a timeout error and retry button when polling stays queued', async () => {
@@ -430,8 +428,11 @@ describe('IngestionUploadPanel', () => {
       await flushPromises();
 
       expect(wrapper.text()).toContain('Reading this poster timed out.');
-      expect(wrapper.find('.ingestion-panel__retry-btn').exists()).toBe(true);
-      expect(wrapper.find('.ingestion-panel__spinner').exists()).toBe(false);
+      const retryBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('Retry reading poster'));
+      expect(retryBtn).toBeDefined();
+      expect(wrapper.find('.ez-spinner').exists()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -451,7 +452,9 @@ describe('IngestionUploadPanel', () => {
     await adminWrapper.get('form').trigger('submit');
     await flushPromises();
 
-    const adminLink = adminWrapper.find('[data-testid="admin-ocr-review-link"]');
+    const adminLink = adminWrapper.find(
+      '[data-testid="admin-ocr-review-link"]',
+    );
     expect(adminLink.exists()).toBe(true);
     expect(adminLink.text()).toContain('Review in OCR Admin');
     expect(adminLink.attributes('href')).toBe('/admin/ingestion/uploads');
@@ -472,6 +475,47 @@ describe('IngestionUploadPanel', () => {
     expect(
       fanWrapper.find('[data-testid="admin-ocr-review-link"]').exists(),
     ).toBe(false);
+  });
+
+  it('renders 3-step stepper, manual entry trigger, Check badge for OCR warnings, and 3-tile status tracker', async () => {
+    api.fetchIngestionJob.mockResolvedValue({
+      ...buildJobResponse(),
+      status: 'needs_review',
+      candidates: [
+        {
+          id: 'cand-1',
+          title: 'Uncertain Flyer Show',
+          venueName: 'Lincoln Theatre',
+          date: '2026-10-20',
+          warnings: ['Check date'],
+        },
+      ],
+    });
+
+    const wrapper = mount(IngestionUploadPanel, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    const stepperText = wrapper.get('[data-testid="add-show-stepper"]').text();
+    expect(stepperText).toContain('Upload flyer');
+    expect(stepperText).toContain('Check details');
+    expect(stepperText).toContain('Submitted');
+
+    await wrapper.get('[data-testid="enter-details-by-hand"]').trigger('click');
+    expect(wrapper.find('.ez-details-box__body').isVisible()).toBe(true);
+
+    await selectValidFile(wrapper);
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+
+    const trackerText = wrapper
+      .get('[data-testid="submission-status-tracker"]')
+      .text();
+    expect(trackerText).toContain('Received');
+    expect(trackerText).toContain('In review');
+    expect(trackerText).toContain('Live');
+    expect(wrapper.get('.ez-confidence-tag--check').text()).toBe('Check');
   });
 });
 

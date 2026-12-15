@@ -1,31 +1,71 @@
 <template>
-  <section class="ingestion-panel">
-    <div class="ingestion-panel__header">
-      <h2 class="ingestion-panel__title">Upload a concert poster</h2>
-      <p class="ingestion-panel__subtitle">
-        Drop your poster below to add it to the local live music calendar
+  <section class="ez-submit-panel" aria-labelledby="add-show-heading">
+    <div class="ez-submit-panel__header">
+      <p class="ez-submit-panel__eyebrow">Add a show</p>
+      <h2 id="add-show-heading" class="ez-submit-panel__title">
+        Upload a concert flyer
+      </h2>
+      <p class="ez-submit-panel__subtitle">
+        Drop your poster below and our team will review and publish it to the NC
+        concert calendar.
       </p>
     </div>
 
-    <form class="ingestion-panel__form" @submit.prevent="handleSubmit">
-      <div v-if="activeClaimedVenueName" class="ingestion-panel__partner-pill">
+    <ol
+      class="ez-stepper"
+      aria-label="Submission steps"
+      data-testid="add-show-stepper"
+    >
+      <li
+        class="ez-stepper__item"
+        :class="{
+          'ez-stepper__item--active': currentStep === 1,
+          'ez-stepper__item--done': currentStep > 1,
+        }"
+      >
+        <span class="ez-stepper__circle" aria-hidden="true">1</span>
+        <span class="ez-stepper__label">Upload flyer</span>
+      </li>
+      <li
+        class="ez-stepper__item"
+        :class="{
+          'ez-stepper__item--active': currentStep === 2,
+          'ez-stepper__item--done': currentStep > 2,
+        }"
+      >
+        <span class="ez-stepper__circle" aria-hidden="true">2</span>
+        <span class="ez-stepper__label">Check details</span>
+      </li>
+      <li
+        class="ez-stepper__item"
+        :class="{
+          'ez-stepper__item--active': currentStep === 3,
+        }"
+      >
+        <span class="ez-stepper__circle" aria-hidden="true">3</span>
+        <span class="ez-stepper__label">Submitted</span>
+      </li>
+    </ol>
+
+    <form class="ez-submit-panel__form" @submit.prevent="handleSubmit">
+      <div v-if="activeClaimedVenueName" class="ez-partner-pill">
         <span>
           Posting for: <strong>{{ activeClaimedVenueName }}</strong>
         </span>
         <button
           type="button"
-          class="ingestion-panel__partner-change"
+          class="ez-partner-pill__change"
           @click="handleChangeClaimedVenue"
         >
-          (Change)
+          Change
         </button>
       </div>
 
       <div
-        class="ingestion-panel__dropzone"
+        class="ez-dropzone"
         :class="{
-          'ingestion-panel__dropzone--active': isDragActive,
-          'ingestion-panel__dropzone--filled': !!selectedFile,
+          'ez-dropzone--active': isDragActive,
+          'ez-dropzone--filled': !!selectedFile,
         }"
         role="button"
         tabindex="0"
@@ -40,79 +80,124 @@
       >
         <input
           ref="fileInput"
-          class="ingestion-panel__file-input"
+          class="ez-dropzone__input"
           type="file"
           :accept="acceptedFileTypes"
           @change="handleFileChange"
         />
-        <div class="ingestion-panel__dropzone-copy">
-          <p class="ingestion-panel__dropzone-eyebrow">Poster image</p>
-          <p class="ingestion-panel__dropzone-title">
+        <input
+          ref="cameraInput"
+          class="ez-dropzone__input"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          @change="handleFileChange"
+        />
+
+        <div class="ez-dropzone__copy">
+          <p class="ez-dropzone__eyebrow">Concert flyer or poster</p>
+          <p class="ez-dropzone__title">
             {{
-              selectedFile ? selectedFile.name : 'Choose a file or drag it here'
+              selectedFile
+                ? selectedFile.name
+                : 'Drop a flyer here, or choose a file'
             }}
           </p>
-          <p class="ingestion-panel__dropzone-subtitle">
+          <p class="ez-dropzone__subtitle">
             Supports JPG, PNG, WEBP, GIF, and HEIC up to 50 MB.
           </p>
+          <span v-if="selectedFile" class="ez-dropzone__file-pill">
+            {{ formattedFileSize }}
+          </span>
         </div>
-        <div class="ingestion-panel__dropzone-meta">
-          <span v-if="selectedFile" class="ingestion-panel__file-pill">{{
-            formattedFileSize
-          }}</span>
+
+        <div class="ez-dropzone__actions">
           <button
             type="button"
-            class="ingestion-panel__file-button"
+            class="ez-submit-btn ez-submit-btn--mint"
             @click.stop="openFilePicker"
           >
-            {{ selectedFile ? 'Replace image' : 'Choose file' }}
+            {{ selectedFile ? 'Replace flyer' : 'Choose a flyer' }}
+          </button>
+          <button
+            type="button"
+            class="ez-submit-btn ez-submit-btn--outline"
+            @click.stop="openCameraPicker"
+          >
+            Take a photo
+          </button>
+          <button
+            type="button"
+            class="ez-submit-btn ez-submit-btn--ghost"
+            data-testid="enter-details-by-hand"
+            @click.stop="enterDetailsByHand"
+          >
+            Enter the details by hand
           </button>
         </div>
       </div>
 
-      <div class="ingestion-panel__hints">
+      <div class="ez-explainer-grid" aria-label="How adding a show works">
+        <div class="ez-explainer-card">
+          <span class="ez-explainer-card__num">1</span>
+          <p class="ez-explainer-card__text">You upload a flyer.</p>
+        </div>
+        <div class="ez-explainer-card">
+          <span class="ez-explainer-card__num">2</span>
+          <p class="ez-explainer-card__text">
+            We read it. You check the details.
+          </p>
+        </div>
+        <div class="ez-explainer-card">
+          <span class="ez-explainer-card__num">3</span>
+          <p class="ez-explainer-card__text">
+            The EZ Vibes team reviews it, then it goes live.
+          </p>
+        </div>
+      </div>
+
+      <div class="ez-details-box">
         <button
           type="button"
-          class="ingestion-panel__hints-toggle"
-          @click="showOptionalDetails = !showOptionalDetails"
+          class="ez-details-box__toggle"
           :aria-expanded="showOptionalDetails"
+          @click="showOptionalDetails = !showOptionalDetails"
         >
-          <span class="ingestion-panel__hints-toggle-left">
-            <span class="ingestion-panel__hints-toggle-icon">{{
-              showOptionalDetails ? '▼' : '▶'
-            }}</span>
-            <span class="ingestion-panel__hints-title">
-              {{
-                showOptionalDetails
-                  ? 'Event Details'
-                  : 'Add optional details (if missing from poster)'
-              }}
-            </span>
+          <span>
+            {{
+              showOptionalDetails
+                ? 'Hide show details'
+                : 'Check or add show details (optional)'
+            }}
           </span>
-          <span class="ingestion-panel__hints-badge">Optional</span>
+          <span class="ez-details-box__badge">
+            {{ showOptionalDetails ? 'Open' : 'Optional' }}
+          </span>
         </button>
 
-        <div v-show="showOptionalDetails" class="ingestion-panel__hints-body">
-          <p class="ingestion-panel__hints-subtitle">
+        <div v-show="showOptionalDetails" class="ez-details-box__body">
+          <p class="ez-details-box__subtitle">
             Provide known details to help our team match and publish the show
             faster.
           </p>
 
-          <div class="ingestion-panel__fields-grid">
-            <label class="ingestion-panel__field">
-              <span>Date</span>
+          <div class="ez-fields-grid">
+            <label class="ez-field">
+              <span class="ez-field__label">Date</span>
               <input
                 v-model="concertDate"
                 type="date"
                 aria-label="Concert date"
+                class="ez-field__input"
               />
             </label>
 
-            <label class="ingestion-panel__field">
-              <span>Venue</span>
+            <label class="ez-field">
+              <span class="ez-field__label">Venue</span>
               <select
                 v-model="venueId"
                 aria-label="Venue"
+                class="ez-field__input"
                 @change="onVenueChange"
               >
                 <option value="">Select a venue (optional)</option>
@@ -122,7 +207,7 @@
               </select>
             </label>
 
-            <div class="ingestion-panel__field ingestion-panel__genre-field">
+            <div class="ez-field ez-field--genre">
               <GenreCombobox
                 v-model="genre"
                 :options="userGenreOptions"
@@ -135,15 +220,19 @@
               <small
                 v-if="genreHelpMessage"
                 id="genre-help"
-                class="ingestion-panel__field-help"
+                class="ez-field__help"
               >
                 {{ genreHelpMessage }}
               </small>
             </div>
 
-            <label class="ingestion-panel__field">
-              <span>Band / Artist</span>
-              <select v-model="bandId" aria-label="Band or artist">
+            <label class="ez-field">
+              <span class="ez-field__label">Band / Artist</span>
+              <select
+                v-model="bandId"
+                aria-label="Band or artist"
+                class="ez-field__input"
+              >
                 <option value="">Select an artist (optional)</option>
                 <option v-for="b in bands" :key="b.id" :value="b.id">
                   {{ b.name }}
@@ -151,27 +240,34 @@
               </select>
             </label>
 
-            <label class="ingestion-panel__field">
-              <span>City</span>
-              <input v-model="city" type="text" placeholder="Raleigh" />
+            <label class="ez-field">
+              <span class="ez-field__label">City</span>
+              <input
+                v-model="city"
+                type="text"
+                placeholder="Raleigh"
+                class="ez-field__input"
+              />
             </label>
 
-            <label class="ingestion-panel__field">
-              <span>State</span>
+            <label class="ez-field">
+              <span class="ez-field__label">State</span>
               <input
                 v-model="state"
                 type="text"
                 maxlength="2"
                 placeholder="NC"
+                class="ez-field__input"
               />
             </label>
 
-            <label class="ingestion-panel__field">
-              <span>Ticket Link / URL</span>
+            <label class="ez-field ez-field--wide">
+              <span class="ez-field__label">Ticket Link / URL</span>
               <input
                 v-model="ticketUrl"
                 type="url"
                 placeholder="https://etix.com/... or https://dice.fm/..."
+                class="ez-field__input"
               />
             </label>
           </div>
@@ -180,130 +276,144 @@
 
       <p v-if="message" :class="messageClass">{{ message }}</p>
 
-      <div class="ingestion-panel__actions">
+      <div class="ez-submit-panel__actions">
         <button
           type="submit"
-          class="ingestion-panel__submit"
+          class="ez-submit-btn ez-submit-btn--mint ez-submit-btn--lg"
           :disabled="isSubmitDisabled"
         >
-          {{ isSubmitting ? 'Uploading…' : 'Upload poster' }}
+          {{ isSubmitting ? 'Submitting…' : 'Submit for review' }}
         </button>
       </div>
     </form>
 
     <div
       v-if="showProgress"
-      class="ingestion-panel__progress"
+      class="ez-progress"
       role="status"
       aria-live="polite"
     >
-      <div
-        v-if="isJobLoading"
-        class="ingestion-panel__spinner"
-        aria-hidden="true"
-      ></div>
-      <div class="ingestion-panel__progress-body">
-        <div class="ingestion-panel__progress-header">
-          <p class="ingestion-panel__progress-title">{{ progressTitle }}</p>
-          <span
-            :class="[
-              'ingestion-status-pill',
-              `ingestion-status-pill--${contributorStatusKey}`,
-            ]"
-          >
-            {{ contributorStatusLabel }}
-          </span>
-        </div>
-        <p class="ingestion-panel__progress-copy">{{ progressCopy }}</p>
-
+      <div class="ez-tracker" data-testid="submission-status-tracker">
         <div
-          v-if="activeCandidates.length > 0"
-          class="ingestion-extracted-list"
+          class="ez-tracker__tile"
+          :class="{
+            'ez-tracker__tile--active': trackerStage === 'received',
+            'ez-tracker__tile--done':
+              trackerStage === 'in_review' || trackerStage === 'live',
+          }"
         >
-          <div
-            v-for="cand in activeCandidates"
-            :key="cand.id"
-            class="ingestion-extracted-card"
-          >
-            <div class="ingestion-extracted-card__top">
-              <strong>{{ cand.title || 'Show Listing' }}</strong>
-              <span
-                :class="[
-                  'ingestion-confidence-tag',
-                  cand.warnings && cand.warnings.length > 0
-                    ? 'ingestion-confidence-tag--warn'
-                    : 'ingestion-confidence-tag--ok',
-                ]"
-              >
-                {{
-                  cand.warnings && cand.warnings.length > 0
-                    ? 'Check this'
-                    : 'Details found'
-                }}
-              </span>
-            </div>
-            <p class="ingestion-extracted-card__meta">
-              {{
-                cand.venueName || selectedVenueName || 'Venue pending review'
-              }}
-              <span v-if="cand.date">
-                · {{ formatSummaryDate(cand.date) }}</span
-              >
-              <span v-if="cand.time"> · {{ cand.time.slice(0, 5) }}</span>
-            </p>
-            <p
-              v-if="cand.bandNames && cand.bandNames.length > 0"
-              class="ingestion-extracted-card__lineup"
-            >
-              Lineup: {{ cand.bandNames.join(', ') }}
-            </p>
-            <p
-              v-if="cand.warnings && cand.warnings.length > 0"
-              class="ingestion-extracted-card__warning"
-            >
-              Note for editor: {{ cand.warnings[0] }}
-            </p>
-          </div>
+          <span class="ez-tracker__title">Received</span>
         </div>
+        <div
+          class="ez-tracker__tile"
+          :class="{
+            'ez-tracker__tile--active': trackerStage === 'in_review',
+            'ez-tracker__tile--done': trackerStage === 'live',
+          }"
+        >
+          <span class="ez-tracker__title">In review</span>
+        </div>
+        <div
+          class="ez-tracker__tile"
+          :class="{
+            'ez-tracker__tile--active': trackerStage === 'live',
+            'ez-tracker__tile--done': trackerStage === 'live',
+          }"
+        >
+          <span class="ez-tracker__title">Live</span>
+        </div>
+      </div>
 
-        <div class="ingestion-panel__progress-actions">
-          <a
-            v-if="publishedConcertId"
-            href="/concerts"
-            class="ingestion-panel__calendar-link"
-          >
-            View on Concert Calendar →
-          </a>
-          <router-link
-            v-if="isAdmin && !isSubmitting && (uploadResult || job)"
-            to="/admin/ingestion/uploads"
-            class="ingestion-panel__admin-link"
-            data-testid="admin-ocr-review-link"
-          >
-            Review in OCR Admin →
-          </router-link>
-          <router-link
-            to="/my-submissions"
-            class="ingestion-panel__submissions-link"
-          >
-            View my poster submissions →
-          </router-link>
-          <button
-            v-if="contributorStatusKey === 'failed' && activeUploadId"
-            type="button"
-            class="ingestion-panel__retry-btn"
-            :disabled="isRetrying"
-            @click="handleRetry(activeUploadId)"
-          >
-            {{ isRetrying ? 'Retrying…' : 'Retry reading poster' }}
-          </button>
+      <div class="ez-progress__header">
+        <div class="ez-progress__title-row">
+          <div v-if="isJobLoading" class="ez-spinner" aria-hidden="true"></div>
+          <p class="ez-progress__title">{{ progressTitle }}</p>
         </div>
+        <span
+          :class="['ez-status-pill', `ez-status-pill--${contributorStatusKey}`]"
+        >
+          {{ contributorStatusLabel }}
+        </span>
+      </div>
+      <p class="ez-progress__copy">{{ progressCopy }}</p>
+
+      <div v-if="activeCandidates.length > 0" class="ez-extracted-list">
+        <div
+          v-for="cand in activeCandidates"
+          :key="cand.id"
+          class="ez-extracted-card"
+        >
+          <div class="ez-extracted-card__top">
+            <strong>{{ cand.title || 'Show Listing' }}</strong>
+            <span
+              :class="[
+                'ez-confidence-tag',
+                cand.warnings && cand.warnings.length > 0
+                  ? 'ez-confidence-tag--check'
+                  : 'ez-confidence-tag--ok',
+              ]"
+            >
+              {{
+                cand.warnings && cand.warnings.length > 0
+                  ? 'Check'
+                  : 'Details found'
+              }}
+            </span>
+          </div>
+          <p class="ez-extracted-card__meta">
+            {{ cand.venueName || selectedVenueName || 'Venue pending review' }}
+            <span v-if="cand.date"> · {{ formatSummaryDate(cand.date) }}</span>
+            <span v-if="cand.time"> · {{ cand.time.slice(0, 5) }}</span>
+          </p>
+          <p
+            v-if="cand.bandNames && cand.bandNames.length > 0"
+            class="ez-extracted-card__lineup"
+          >
+            Lineup: {{ cand.bandNames.join(', ') }}
+          </p>
+          <p
+            v-if="cand.warnings && cand.warnings.length > 0"
+            class="ez-extracted-card__warning"
+          >
+            Note for editor: {{ cand.warnings[0] }}
+          </p>
+        </div>
+      </div>
+
+      <div class="ez-progress__actions">
+        <a
+          v-if="publishedConcertId"
+          href="/concerts"
+          class="ez-progress__link ez-progress__link--primary"
+        >
+          View on Concert Calendar →
+        </a>
+        <router-link
+          v-if="isAdmin && !isSubmitting && (uploadResult || job)"
+          to="/admin/ingestion/uploads"
+          class="ez-progress__link"
+          data-testid="admin-ocr-review-link"
+        >
+          Review in OCR Admin →
+        </router-link>
+        <router-link to="/my-submissions" class="ez-progress__link">
+          View my poster submissions →
+        </router-link>
+        <button
+          v-if="contributorStatusKey === 'failed' && activeUploadId"
+          type="button"
+          class="ez-submit-btn ez-submit-btn--outline"
+          :disabled="isRetrying"
+          @click="handleRetry(activeUploadId)"
+        >
+          {{ isRetrying ? 'Retrying…' : 'Retry reading poster' }}
+        </button>
       </div>
     </div>
 
-    <div v-if="uploadResult" class="ingestion-panel__summary">
-      <p class="ingestion-panel__summary-title">Latest submission details</p>
-      <dl class="ingestion-panel__details">
+    <div v-if="uploadResult" class="ez-summary">
+      <p class="ez-summary__title">Latest submission details</p>
+      <dl class="ez-summary__details">
         <div>
           <dt>Status</dt>
           <dd>{{ contributorStatusLabel }}</dd>
@@ -381,6 +491,7 @@ const acceptedMimeTypes = [
 
 const selectedFile = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
+const cameraInput = ref<HTMLInputElement | null>(null);
 const isDragActive = ref(false);
 const showOptionalDetails = ref(false);
 const concertDate = ref('');
@@ -898,6 +1009,35 @@ const openFilePicker = () => {
   fileInput.value?.click();
 };
 
+const openCameraPicker = () => {
+  cameraInput.value?.click();
+};
+
+const enterDetailsByHand = () => {
+  showOptionalDetails.value = true;
+};
+
+const currentStep = computed(() => {
+  if (uploadResult.value || job.value) {
+    return 3;
+  }
+  if (selectedFile.value || showOptionalDetails.value) {
+    return 2;
+  }
+  return 1;
+});
+
+const trackerStage = computed<'received' | 'in_review' | 'live'>(() => {
+  const key = contributorStatusKey.value;
+  if (key === 'published') {
+    return 'live';
+  }
+  if (key === 'reading' || key === 'awaiting_review') {
+    return 'in_review';
+  }
+  return 'received';
+});
+
 const handleFileChange = (event: Event) => {
   const input = event.target as HTMLInputElement;
   setSelectedFile(input.files?.[0] ?? null);
@@ -1068,661 +1208,596 @@ const handleSubmit = async () => {
 </script>
 
 <style scoped>
-.ingestion-panel {
-  display: grid;
-  gap: 1rem;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: 1rem;
-  background: var(--card-bg);
-}
-
-.ingestion-panel__header h2,
-.ingestion-panel__header p,
-.ingestion-panel__summary-title,
-.ingestion-panel__details dt,
-.ingestion-panel__details dd {
-  margin: 0;
-}
-
-.ingestion-panel__header {
-  display: grid;
-  gap: 0.35rem;
-  justify-items: center;
-  text-align: center;
-  padding: 0.25rem 0 0.25rem;
-}
-
-.ingestion-panel__title {
-  font-size: 1.55rem;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-dark, #1e293b);
-  margin: 0;
-  line-height: 1.25;
-}
-
-.ingestion-panel__subtitle {
-  font-size: 0.92rem;
-  color: var(--text-light, #64748b);
-  max-width: 32rem;
-  margin: 0;
-  line-height: 1.45;
-}
-
-.ingestion-panel__form {
-  display: grid;
-  gap: 0.9rem;
-  justify-items: center;
-}
-
-.ingestion-panel__hints {
-  width: min(100%, 34rem);
-  box-sizing: border-box;
-  padding: 1.15rem;
-  border-radius: 1.25rem;
-  border: 1px solid var(--border);
-  background: var(--background);
-  display: grid;
-  gap: 0.85rem;
-  text-align: left;
-}
-
-.ingestion-panel__hints-toggle {
+.ez-submit-panel {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font: inherit;
-  color: inherit;
-  text-align: left;
+  flex-direction: column;
+  gap: 20px;
+  padding: 28px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface, #ffffff);
+  border: 1px solid var(--ez-border, #e5e7eb);
 }
 
-.ingestion-panel__hints-toggle-left {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.ingestion-panel__hints-toggle-icon {
-  font-size: 0.72rem;
-  color: var(--text-light, #64748b);
-  transition: transform 0.2s ease;
-}
-
-.ingestion-panel__hints-badge {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0.15rem 0.5rem;
-  border-radius: 9999px;
-  background: var(--border);
-  color: var(--text-light, #64748b);
-}
-
-.ingestion-panel__hints-body {
-  display: grid;
-  gap: 0.85rem;
-  margin-top: 0.25rem;
-}
-
-.ingestion-panel__hints-header {
-  display: grid;
-  gap: 0.25rem;
-}
-
-.ingestion-panel__hints-title {
+.ez-submit-panel__eyebrow {
+  margin: 0 0 6px;
+  font-size: 12px;
   font-weight: 700;
-  font-size: 0.95rem;
-  color: var(--text-dark);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ez-green-text, #0b6b47);
+}
+
+.ez-submit-panel__title {
   margin: 0;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ez-ink, #0a0a0a);
 }
 
-.ingestion-panel__hints-subtitle {
-  font-size: 0.82rem;
-  color: var(--text-light);
+.ez-submit-panel__subtitle {
+  margin: 6px 0 0;
+  font-size: 15px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-stepper {
+  list-style: none;
   margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
 }
 
-.ingestion-panel__fields-grid {
-  display: grid;
-  gap: 0.85rem;
-  grid-template-columns: 1fr;
+.ez-stepper__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ez-text-muted, #4b5563);
 }
 
-.ingestion-panel__field {
-  display: grid;
-  gap: 0.35rem;
-  text-align: left !important;
-  width: 100% !important;
+.ez-stepper__circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ez-surface-soft, #f6f7f8);
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 14px;
+  font-weight: 800;
 }
 
-.ingestion-panel__field span,
-.ingestion-panel__genre-field :deep(.genre-combobox__label) {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-dark);
+.ez-stepper__item--active {
+  color: var(--ez-ink, #0a0a0a);
 }
 
-.ingestion-panel__genre-field {
-  width: 100% !important;
+.ez-stepper__item--active .ez-stepper__circle {
+  background: var(--ez-mint, #6dd5a5);
+  border-color: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
 }
 
-.ingestion-panel__dropzone {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  width: min(100%, 34rem);
-  box-sizing: border-box;
-  padding: 1.15rem;
-  border: 1px dashed rgba(240, 85, 55, 0.28);
-  border-radius: 1.25rem;
-  background:
-    linear-gradient(135deg, rgba(53, 211, 153, 0.08), rgba(240, 85, 55, 0.08)),
-    var(--card-bg);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+.ez-stepper__item--done {
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.ez-stepper__item--done .ez-stepper__circle {
+  background: var(--ez-green-strong, #0b5a3c);
+  border-color: var(--ez-green-strong, #0b5a3c);
+  color: var(--ez-text-on-dark, #ffffff);
+}
+
+.ez-submit-panel__form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ez-partner-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: var(--ez-radius-pill, 999px);
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
+  font-size: 14px;
+}
+
+.ez-partner-pill__change {
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ez-green-strong, #0b5a3c);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.ez-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+  padding: 32px 24px;
+  border: 2px dashed var(--ez-border-strong, #d1d5db);
+  border-radius: 20px;
+  background: var(--ez-surface-soft, #f6f7f8);
   cursor: pointer;
   transition:
-    border-color 0.2s ease,
-    transform 0.2s ease,
-    box-shadow 0.2s ease,
-    background-color 0.2s ease;
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
-.ingestion-panel__dropzone:hover,
-.ingestion-panel__dropzone:focus-visible,
-.ingestion-panel__dropzone--active {
-  border-color: rgba(240, 85, 55, 0.65);
-  box-shadow:
-    0 16px 40px rgba(31, 41, 51, 0.08),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.7);
-  transform: translateY(-1px);
+.ez-dropzone--active,
+.ez-dropzone:hover {
+  border-color: var(--ez-ink, #0a0a0a);
 }
 
-.ingestion-panel__dropzone--filled {
-  border-style: solid;
+.ez-dropzone--filled {
+  border-color: var(--ez-green-strong, #0b5a3c);
+  background: var(--ez-mint-soft, #d9f7e8);
 }
 
-.ingestion-panel__file-input {
-  display: none;
+.ez-dropzone__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
-.ingestion-panel__dropzone-copy,
-.ingestion-panel__dropzone-meta {
-  display: grid;
-  gap: 0.35rem;
-  text-align: left;
-}
-
-.ingestion-panel__dropzone-eyebrow,
-.ingestion-panel__dropzone-title,
-.ingestion-panel__dropzone-subtitle {
-  margin: 0;
-}
-
-.ingestion-panel__dropzone-eyebrow {
-  color: var(--accent);
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+.ez-dropzone__eyebrow {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
+  color: var(--ez-green-text, #0b6b47);
 }
 
-.ingestion-panel__dropzone-title {
-  color: var(--text-dark);
-  font-size: 1rem;
+.ez-dropzone__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-dropzone__subtitle {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-dropzone__file-pill {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: var(--ez-radius-pill, 999px);
+  background: var(--ez-surface, #ffffff);
+  font-size: 12px;
   font-weight: 700;
+  color: var(--ez-ink, #0a0a0a);
 }
 
-.ingestion-panel__dropzone-subtitle {
-  color: var(--text-light);
-  font-size: 0.92rem;
-  line-height: 1.45;
-}
-
-.ingestion-panel__dropzone-meta {
-  align-items: center;
-}
-
-.ingestion-panel__file-pill {
-  display: inline-flex;
-  width: fit-content;
-  align-items: center;
-  min-height: 2rem;
-  padding: 0.2rem 0.75rem;
-  border-radius: 999px;
-  background: rgba(53, 211, 153, 0.12);
-  color: #0f766e;
-  font-size: 0.82rem;
-  font-weight: 700;
-}
-
-.ingestion-panel__file-button {
-  width: fit-content;
-  min-height: 2.75rem;
-  padding: 0.7rem 1rem;
-  border: 1px solid rgba(240, 85, 55, 0.25);
-  border-radius: 999px;
-  background: #fff;
-  color: var(--text-dark);
-  font-weight: 700;
-}
-
-.ingestion-panel__file-button:hover {
-  color: var(--accent);
-  border-color: rgba(240, 85, 55, 0.5);
-}
-
-.ingestion-panel__form span {
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
-.ingestion-panel__form input,
-.ingestion-panel__form select {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 0.8rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: 0.85rem;
-  background: #fff;
-  color: var(--text-dark);
-  font: inherit;
-}
-
-.ingestion-panel__form input::placeholder {
-  color: #7a8378;
-  opacity: 1;
-}
-
-.ingestion-panel__field-help {
-  color: var(--text-light);
-  font-size: 0.82rem;
-  line-height: 1.4;
-}
-
-.ingestion-panel__actions {
+.ez-dropzone__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 10px;
 }
 
-.ingestion-panel__submit {
-  border: 1px solid var(--primary);
-  background: var(--primary);
-  color: #fff;
-  border-radius: 999px;
-  padding: 0.75rem 1rem;
-  font-weight: 600;
+.ez-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid transparent;
+  font-size: 14px;
+  font-weight: 700;
 }
 
-.ingestion-panel__submit:disabled {
+.ez-submit-btn--lg {
+  min-height: 48px;
+  padding: 0 24px;
+  font-size: 15px;
+}
+
+.ez-submit-btn--mint {
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-submit-btn--mint:hover:not(:disabled) {
+  background: #59c894;
+}
+
+.ez-submit-btn--outline {
+  border-color: var(--ez-border-strong, #d1d5db);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-submit-btn--outline:hover:not(:disabled) {
+  border-color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-submit-btn--ghost {
+  background: transparent;
+  color: var(--ez-ink, #0a0a0a);
+  text-decoration: underline;
+}
+
+.ez-submit-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
+.ez-explainer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ez-explainer-card {
+  padding: 18px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ez-explainer-card__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.ez-explainer-card__text {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ez-details-box {
+  border: 1px solid var(--ez-border, #e5e7eb);
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface, #ffffff);
+  overflow: hidden;
+}
+
+.ez-details-box__toggle {
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 0;
+  background: var(--ez-surface-soft, #f6f7f8);
+  color: var(--ez-ink, #0a0a0a);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.ez-details-box__badge {
+  padding: 4px 10px;
+  border-radius: var(--ez-radius-pill, 999px);
+  background: var(--ez-chip-gray-bg, #e5e7eb);
+  color: var(--ez-chip-gray-text, #1f2937);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ez-details-box__body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ez-details-box__subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ez-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ez-field--wide {
+  grid-column: 1 / -1;
+}
+
+.ez-field__label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ez-ink, #0a0a0a);
+}
+
+.ez-field__input {
+  width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-field-border, #9ca3af);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+  font-family: inherit;
+  font-size: 15px;
+  box-sizing: border-box;
+}
+
+.ez-field__help {
+  font-size: 12px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
 .ingestion-panel__message {
-  padding: 0.8rem 0.9rem;
-  border-radius: 0.85rem;
-  font-size: 0.9rem;
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .ingestion-panel__message--success {
-  background: #ecfdf3;
-  color: #027a48;
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
 }
 
 .ingestion-panel__message--error {
-  background: #fef3f2;
-  color: #b42318;
+  background: #fee2e2;
+  color: #991b1b;
 }
 
-.ingestion-panel__summary {
-  padding: 0.95rem;
-  border-radius: 0.85rem;
-  background: var(--background);
-  border: 1px solid var(--border);
-}
-
-.ingestion-panel__progress {
+.ez-submit-panel__actions {
   display: flex;
-  align-items: flex-start;
   justify-content: flex-start;
-  gap: 0.85rem;
-  padding: 0.95rem;
-  border-radius: 0.85rem;
-  background: var(--background);
-  border: 1px solid var(--border);
-  text-align: left;
 }
 
-.ingestion-panel__progress-body {
+.ez-progress {
+  padding: 20px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ez-tracker {
   display: grid;
-  gap: 0.55rem;
-  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.ingestion-panel__progress-header {
+.ez-tracker__tile {
+  padding: 12px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  border: 1px solid var(--ez-border, #e5e7eb);
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-tracker__tile--active {
+  background: var(--ez-ink, #0a0a0a);
+  border-color: var(--ez-ink, #0a0a0a);
+  color: var(--ez-mint, #6dd5a5);
+}
+
+.ez-tracker__tile--done {
+  background: var(--ez-mint-soft, #d9f7e8);
+  border-color: var(--ez-green-strong, #0b5a3c);
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.ez-progress__header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 10px;
 }
 
-.ingestion-panel__progress-title,
-.ingestion-panel__progress-copy {
-  margin: 0;
-}
-
-.ingestion-panel__progress-title {
-  font-weight: 700;
-}
-
-.ingestion-panel__progress-copy {
-  margin-top: 0.1rem;
-  color: var(--text-light);
-}
-
-.ingestion-status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.2rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  background: #f1f5f9;
-  color: #334155;
-}
-
-.ingestion-status-pill--published {
-  background: #ecfdf3;
-  color: #027a48;
-}
-
-.ingestion-status-pill--awaiting_review {
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-
-.ingestion-status-pill--reading,
-.ingestion-status-pill--uploading,
-.ingestion-status-pill--submitted {
-  background: #fef9c3;
-  color: #854d0e;
-}
-
-.ingestion-status-pill--failed,
-.ingestion-status-pill--rejected {
-  background: #fef2f2;
-  color: #b91c1c;
-}
-
-.ingestion-extracted-list {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 0.25rem;
-}
-
-.ingestion-extracted-card {
-  padding: 0.7rem 0.85rem;
-  border-radius: 0.65rem;
-  background: var(--card-bg, #fff);
-  border: 1px solid var(--border);
-  display: grid;
-  gap: 0.25rem;
-}
-
-.ingestion-extracted-card__top {
+.ez-progress__title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 10px;
 }
 
-.ingestion-extracted-card__meta,
-.ingestion-extracted-card__lineup,
-.ingestion-extracted-card__warning {
-  margin: 0;
-  font-size: 0.84rem;
-  color: var(--text-light);
+.ez-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--ez-border-strong, #d1d5db);
+  border-top-color: var(--ez-ink, #0a0a0a);
+  border-radius: 50%;
+  animation: ez-spin 0.8s linear infinite;
 }
 
-.ingestion-extracted-card__warning {
-  color: #b45309;
-  font-weight: 600;
-}
-
-.ingestion-confidence-tag {
-  font-size: 0.72rem;
-  font-weight: 700;
-  padding: 0.12rem 0.5rem;
-  border-radius: 999px;
-}
-
-.ingestion-confidence-tag--ok {
-  background: #ecfdf3;
-  color: #027a48;
-}
-
-.ingestion-confidence-tag--warn {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.ingestion-panel__progress-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.2rem;
-}
-
-.ingestion-panel__calendar-link {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.4rem 0.8rem;
-  border-radius: 999px;
-  background: #ecfdf3;
-  color: #027a48;
-  font-size: 0.82rem;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.ingestion-panel__submissions-link {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.4rem 0.8rem;
-  border-radius: 999px;
-  background: #f1f5f9;
-  color: #0f172a;
-  font-size: 0.82rem;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.ingestion-panel__admin-link {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.4rem 0.8rem;
-  border-radius: 999px;
-  background: #ecfdf3;
-  border: 1px solid #16a34a;
-  color: #166534;
-  font-size: 0.82rem;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.ingestion-panel__admin-link:hover {
-  background: #dcfce7;
-}
-
-.ingestion-panel__submissions-link:hover {
-  background: #e2e8f0;
-  color: var(--accent);
-}
-
-.ingestion-panel__retry-btn {
-  padding: 0.4rem 0.8rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: #fff;
-  color: var(--text-dark);
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ingestion-submissions-history {
-  padding: 0.95rem;
-  border-radius: 0.85rem;
-  background: var(--background);
-  border: 1px solid var(--border);
-  display: grid;
-  gap: 0.75rem;
-}
-
-.ingestion-submissions-history__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.ingestion-submissions-history__title {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-.ingestion-submissions-history__refresh {
-  padding: 0.35rem 0.75rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--card-bg, #fff);
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ingestion-submissions-history__list {
-  display: grid;
-  gap: 0.6rem;
-}
-
-.ingestion-submission-row {
-  padding: 0.75rem 0.85rem;
-  border-radius: 0.7rem;
-  background: var(--card-bg, #fff);
-  border: 1px solid var(--border);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  text-align: left;
-}
-
-.ingestion-submission-row__main {
-  display: grid;
-  gap: 0.2rem;
-}
-
-.ingestion-submission-row__title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.ingestion-submission-row__meta,
-.ingestion-submission-row__next {
-  margin: 0;
-  font-size: 0.83rem;
-  color: var(--text-light);
-}
-
-.ingestion-panel__spinner {
-  width: 1.25rem;
-  height: 1.25rem;
-  border: 3px solid var(--border);
-  border-top-color: var(--primary);
-  border-radius: 999px;
-  animation: ingestion-spin 0.75s linear infinite;
-}
-
-@keyframes ingestion-spin {
+@keyframes ez-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-.ingestion-panel__summary-title {
+.ez-progress__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.ez-progress__copy {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-status-pill {
+  padding: 4px 12px;
+  border-radius: var(--ez-radius-pill, 999px);
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--ez-chip-gray-bg, #e5e7eb);
+  color: var(--ez-chip-gray-text, #1f2937);
+}
+
+.ez-status-pill--published {
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.ez-status-pill--failed,
+.ez-status-pill--rejected {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.ez-extracted-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ez-extracted-card {
+  padding: 14px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  border: 1px solid var(--ez-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ez-extracted-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ez-confidence-tag {
+  padding: 3px 10px;
+  border-radius: var(--ez-radius-pill, 999px);
+  font-size: 12px;
   font-weight: 700;
 }
 
-.ingestion-panel__details {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.85rem;
+.ez-confidence-tag--check {
+  background: var(--ez-check-bg, #fef3c7);
+  border: 1px solid var(--ez-check-border, #f59e0b);
+  color: var(--ez-check-text, #92400e);
 }
 
-.ingestion-panel__details dt {
-  font-size: 0.75rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-light);
+.ez-confidence-tag--ok {
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
 }
 
-.ingestion-panel__details dd {
-  margin-top: 0.2rem;
-  word-break: break-word;
+.ez-extracted-card__meta,
+.ez-extracted-card__lineup,
+.ez-extracted-card__warning {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ez-text-muted, #4b5563);
 }
 
-.ingestion-panel__partner-pill {
+.ez-extracted-card__warning {
+  color: var(--ez-check-text, #92400e);
+  font-weight: 600;
+}
+
+.ez-progress__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ez-progress__link {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.85rem;
-  border-radius: 9999px;
-  background: rgba(37, 99, 235, 0.1);
-  color: var(--primary, #1d4ed8);
-  font-size: 0.88rem;
-  width: fit-content;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ez-green-text, #0b6b47);
 }
 
-.ingestion-panel__partner-change {
-  border: none;
-  background: transparent;
-  color: inherit;
+.ez-summary {
+  padding: 18px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
+}
+
+.ez-summary__title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.ez-summary__details {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.ez-summary__details dt {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-summary__details dd {
+  margin: 2px 0 0;
+  font-size: 14px;
   font-weight: 600;
-  text-decoration: underline;
-  cursor: pointer;
-  padding: 0;
 }
 
-@media (min-width: 720px) {
-  .ingestion-panel {
-    padding: 1.5rem;
+@media (max-width: 720px) {
+  .ez-submit-panel {
+    padding: 20px 16px;
   }
 
-  .ingestion-panel__dropzone {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    padding: 1.35rem 1.4rem;
-  }
-
-  .ingestion-panel__header {
+  .ez-explainer-grid,
+  .ez-fields-grid,
+  .ez-tracker {
     grid-template-columns: 1fr;
-  }
-
-  .ingestion-panel__details {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

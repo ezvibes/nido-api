@@ -4,7 +4,8 @@
       <div>
         <h2 class="my-submissions-page__title">My Poster Submissions</h2>
         <p class="my-submissions-page__subtitle">
-          Track your uploaded concert posters and view their live status in the event extraction pipeline.
+          Track your uploaded concert posters and view their live status in the
+          event extraction pipeline.
         </p>
       </div>
       <button
@@ -17,32 +18,47 @@
       </button>
     </header>
 
-    <div v-if="loading && submissions.length === 0" class="my-submissions-page__state">
+    <div
+      v-if="loading && submissions.length === 0"
+      class="my-submissions-page__state"
+    >
       Loading your submissions…
     </div>
 
-    <div v-else-if="error" class="my-submissions-page__state my-submissions-page__state--error">
+    <div
+      v-else-if="error"
+      class="my-submissions-page__state my-submissions-page__state--error"
+    >
       {{ error }}
     </div>
 
-    <div v-else-if="submissions.length === 0" class="my-submissions-page__empty">
+    <div
+      v-else-if="submissions.length === 0"
+      class="my-submissions-page__empty"
+    >
       <h3>No poster submissions yet</h3>
-      <p>When you upload a poster on the Concerts page, your submission history and live extraction status will appear here.</p>
+      <p>
+        When you upload a poster on the Concerts page, your submission history
+        and live extraction status will appear here.
+      </p>
       <router-link to="/concerts" class="my-submissions-page__upload-link">
         Upload a Concert Poster →
       </router-link>
     </div>
 
     <div v-else class="my-submissions-page__list">
-      <div
-        v-for="item in submissions"
-        :key="item.id"
-        class="submission-card"
-      >
+      <div v-for="item in submissions" :key="item.id" class="submission-card">
         <div class="submission-card__main">
           <div class="submission-card__title-row">
-            <h3 class="submission-card__title">{{ getSubmissionTitle(item) }}</h3>
-            <span :class="['ingestion-status-pill', `ingestion-status-pill--${getJobStatusKey(item)}`]">
+            <h3 class="submission-card__title">
+              {{ getSubmissionTitle(item) }}
+            </h3>
+            <span
+              :class="[
+                'ingestion-status-pill',
+                `ingestion-status-pill--${getJobStatusKey(item)}`,
+              ]"
+            >
               {{ getJobStatusLabel(item) }}
             </span>
           </div>
@@ -53,7 +69,45 @@
             {{ getJobNextStepCopy(item) }}
           </p>
 
-          <div v-if="item.candidates && item.candidates.length > 0" class="submission-card__candidates">
+          <div class="ez-sub-tracker" aria-label="Submission progress">
+            <div
+              class="ez-sub-tracker__tile"
+              :class="{
+                'ez-sub-tracker__tile--active':
+                  getTrackerStage(item) === 'received',
+                'ez-sub-tracker__tile--done':
+                  getTrackerStage(item) === 'in_review' ||
+                  getTrackerStage(item) === 'live',
+              }"
+            >
+              Received
+            </div>
+            <div
+              class="ez-sub-tracker__tile"
+              :class="{
+                'ez-sub-tracker__tile--active':
+                  getTrackerStage(item) === 'in_review',
+                'ez-sub-tracker__tile--done': getTrackerStage(item) === 'live',
+              }"
+            >
+              In review
+            </div>
+            <div
+              class="ez-sub-tracker__tile"
+              :class="{
+                'ez-sub-tracker__tile--active':
+                  getTrackerStage(item) === 'live',
+                'ez-sub-tracker__tile--done': getTrackerStage(item) === 'live',
+              }"
+            >
+              Live
+            </div>
+          </div>
+
+          <div
+            v-if="item.candidates && item.candidates.length > 0"
+            class="submission-card__candidates"
+          >
             <div
               v-for="cand in item.candidates"
               :key="cand.id"
@@ -63,7 +117,9 @@
                 <strong>{{ cand.title || 'Show Listing' }}</strong>
                 <span class="submission-cand-row__venue">
                   {{ cand.venueName || 'Venue pending' }}
-                  <span v-if="cand.date"> · {{ formatSummaryDate(cand.date) }}</span>
+                  <span v-if="cand.date">
+                    · {{ formatSummaryDate(cand.date) }}</span
+                  >
                   <span v-if="cand.time"> · {{ cand.time.slice(0, 5) }}</span>
                 </span>
               </div>
@@ -80,7 +136,9 @@
             View Live Show →
           </router-link>
           <button
-            v-else-if="getJobStatusKey(item) === 'failed' && item.concertUpload?.id"
+            v-else-if="
+              getJobStatusKey(item) === 'failed' && item.concertUpload?.id
+            "
             type="button"
             class="submission-card__retry-btn"
             :disabled="retryingJobId === item.id"
@@ -130,11 +188,17 @@ const getJobStatusKey = (targetJob?: IngestionJobResponse | null) => {
     targetJob.candidates?.some((c) => c.status === 'published');
   if (hasPublished) return 'published';
   if (FAILED_JOB_STATUSES.includes(targetJob.status)) return 'failed';
-  if (targetJob.status === 'rejected' || targetJob.concertUpload?.reviewStatus === 'rejected') {
+  if (
+    targetJob.status === 'rejected' ||
+    targetJob.concertUpload?.reviewStatus === 'rejected'
+  ) {
     return 'rejected';
   }
   if (targetJob.status === 'needs_review') return 'awaiting_review';
-  if (IN_FLIGHT_JOB_STATUSES.includes(targetJob.status) && targetJob.status !== 'queued') {
+  if (
+    IN_FLIGHT_JOB_STATUSES.includes(targetJob.status) &&
+    targetJob.status !== 'queued'
+  ) {
     return 'reading';
   }
   return 'submitted';
@@ -172,7 +236,10 @@ const getJobNextStepCopy = (targetJob: IngestionJobResponse) => {
     return 'Reading show details from your poster graphic.';
   }
   if (key === 'failed') {
-    return targetJob.errorMessage || 'We could not finish reading this poster. Click Retry to try again.';
+    return (
+      targetJob.errorMessage ||
+      'We could not finish reading this poster. Click Retry to try again.'
+    );
   }
   if (key === 'rejected') {
     return 'This upload was reviewed and not added to the concert calendar.';
@@ -181,7 +248,9 @@ const getJobNextStepCopy = (targetJob: IngestionJobResponse) => {
 };
 
 const getPublishedConcertIdForJob = (item: IngestionJobResponse) => {
-  const fromCand = item.candidates?.find((c) => c.publishedConcertId)?.publishedConcertId;
+  const fromCand = item.candidates?.find(
+    (c) => c.publishedConcertId,
+  )?.publishedConcertId;
   return fromCand || item.concertUpload?.concertId || null;
 };
 
@@ -220,7 +289,11 @@ const getSubmissionMeta = (item: IngestionJobResponse) => {
   if (firstCand?.venueName) {
     parts.push(firstCand.venueName);
   } else if (item.concertUpload?.city) {
-    parts.push([item.concertUpload.city, item.concertUpload.state].filter(Boolean).join(', '));
+    parts.push(
+      [item.concertUpload.city, item.concertUpload.state]
+        .filter(Boolean)
+        .join(', '),
+    );
   }
   if (firstCand?.date) {
     parts.push(formatSummaryDate(firstCand.date));
@@ -344,6 +417,15 @@ watch(
   { immediate: true },
 );
 
+const getTrackerStage = (
+  targetJob: IngestionJobResponse,
+): 'received' | 'in_review' | 'live' => {
+  const key = getJobStatusKey(targetJob);
+  if (key === 'published') return 'live';
+  if (key === 'reading' || key === 'awaiting_review') return 'in_review';
+  return 'received';
+};
+
 onMounted(() => {
   void loadSubmissions();
 });
@@ -358,209 +440,237 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .my-submissions-page {
-  display: grid;
-  gap: 1.5rem;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 32px 40px 56px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
 }
 
 .my-submissions-page__header {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
 .my-submissions-page__title {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 30px;
   font-weight: 800;
-  color: var(--text-dark, #1e293b);
+  letter-spacing: -0.02em;
+  color: var(--ez-ink, #0a0a0a);
 }
 
 .my-submissions-page__subtitle {
-  margin: 0.25rem 0 0;
-  font-size: 0.92rem;
-  color: var(--text-light, #64748b);
+  margin: 6px 0 0;
+  font-size: 15px;
+  color: var(--ez-text-muted, #4b5563);
 }
 
 .my-submissions-page__refresh {
-  padding: 0.45rem 0.85rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--card-bg, #fff);
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--ez-radius-control, 12px);
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 14px;
+  font-weight: 700;
 }
 
-.my-submissions-page__state {
-  padding: 2rem;
+.my-submissions-page__refresh:hover:not(:disabled) {
+  border-color: var(--ez-ink, #0a0a0a);
+}
+
+.my-submissions-page__state,
+.my-submissions-page__empty {
+  padding: 36px 24px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
   text-align: center;
-  color: var(--text-light);
-  border: 1px dashed var(--border);
-  border-radius: 1rem;
-  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .my-submissions-page__state--error {
-  color: #b42318;
-}
-
-.my-submissions-page__empty {
-  padding: 3rem 1.5rem;
-  text-align: center;
-  border: 1px dashed var(--border);
-  border-radius: 1rem;
-  background: var(--card-bg);
-  display: grid;
-  gap: 0.75rem;
-  justify-items: center;
-}
-
-.my-submissions-page__empty h3 {
-  margin: 0;
-  font-size: 1.25rem;
-}
-
-.my-submissions-page__empty p {
-  margin: 0;
-  color: var(--text-light);
-  max-width: 28rem;
+  background: #fee2e2;
+  color: #991b1b;
 }
 
 .my-submissions-page__upload-link {
-  margin-top: 0.5rem;
   display: inline-flex;
   align-items: center;
-  padding: 0.6rem 1.2rem;
-  border-radius: 999px;
-  background: var(--primary, #f05537);
-  color: #fff;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-mint, #6dd5a5);
+  color: var(--ez-ink, #0a0a0a);
+  font-size: 14px;
   font-weight: 700;
-  text-decoration: none;
 }
 
 .my-submissions-page__list {
-  display: grid;
-  gap: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .submission-card {
-  padding: 1.15rem;
-  border: 1px solid var(--border);
-  border-radius: 1rem;
-  background: var(--card-bg, #fff);
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 18px;
+  padding: 20px;
+  border-radius: var(--ez-radius-card, 16px);
+  background: var(--ez-surface-soft, #f6f7f8);
 }
 
 .submission-card__main {
-  display: grid;
-  gap: 0.35rem;
-  flex: 1;
-  min-width: 260px;
+  flex: 1 1 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .submission-card__title-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
+  gap: 10px;
 }
 
 .submission-card__title {
   margin: 0;
-  font-size: 1.1rem;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--ez-ink, #0a0a0a);
 }
 
 .submission-card__meta,
 .submission-card__next {
   margin: 0;
-  font-size: 0.88rem;
-  color: var(--text-light);
-}
-
-.submission-card__candidates {
-  margin-top: 0.5rem;
-  display: grid;
-  gap: 0.4rem;
-}
-
-.submission-cand-row {
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
-  background: var(--background, #f8fafc);
-  font-size: 0.85rem;
-}
-
-.submission-cand-row__venue {
-  display: block;
-  color: var(--text-light);
-  font-size: 0.8rem;
-}
-
-.submission-card__actions {
-  display: flex;
-  align-items: center;
-}
-
-.submission-card__link--published {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.45rem 0.9rem;
-  border-radius: 999px;
-  background: #ecfdf3;
-  color: #027a48;
-  font-size: 0.85rem;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.submission-card__retry-btn {
-  padding: 0.45rem 0.9rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: #fff;
-  color: var(--text-dark);
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
+  font-size: 14px;
+  color: var(--ez-text-muted, #4b5563);
 }
 
 .ingestion-status-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.2rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.75rem;
+  padding: 4px 12px;
+  border-radius: var(--ez-radius-pill, 999px);
+  font-size: 12px;
   font-weight: 700;
-  background: #f1f5f9;
-  color: #334155;
+  background: var(--ez-chip-gray-bg, #e5e7eb);
+  color: var(--ez-chip-gray-text, #1f2937);
 }
 
 .ingestion-status-pill--published {
-  background: #ecfdf3;
-  color: #027a48;
-}
-
-.ingestion-status-pill--awaiting_review {
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-
-.ingestion-status-pill--reading,
-.ingestion-status-pill--submitted {
-  background: #fef9c3;
-  color: #854d0e;
+  background: var(--ez-mint-soft, #d9f7e8);
+  color: var(--ez-green-strong, #0b5a3c);
 }
 
 .ingestion-status-pill--failed,
 .ingestion-status-pill--rejected {
-  background: #fef2f2;
-  color: #b91c1c;
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.ez-sub-tracker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ez-sub-tracker__tile {
+  padding: 10px 12px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  border: 1px solid var(--ez-border, #e5e7eb);
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.ez-sub-tracker__tile--active {
+  background: var(--ez-ink, #0a0a0a);
+  border-color: var(--ez-ink, #0a0a0a);
+  color: var(--ez-mint, #6dd5a5);
+}
+
+.ez-sub-tracker__tile--done {
+  background: var(--ez-mint-soft, #d9f7e8);
+  border-color: var(--ez-green-strong, #0b5a3c);
+  color: var(--ez-green-strong, #0b5a3c);
+}
+
+.submission-card__candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.submission-cand-row {
+  padding: 12px;
+  border-radius: var(--ez-radius-control, 12px);
+  background: var(--ez-surface, #ffffff);
+  border: 1px solid var(--ez-border, #e5e7eb);
+}
+
+.submission-cand-row__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.submission-cand-row__venue {
+  font-size: 13px;
+  color: var(--ez-text-muted, #4b5563);
+}
+
+.submission-card__actions {
+  display: flex;
+  align-items: flex-start;
+}
+
+.submission-card__link,
+.submission-card__retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--ez-radius-control, 12px);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.submission-card__link--published {
+  background: var(--ez-ink, #0a0a0a);
+  color: var(--ez-text-on-dark, #ffffff);
+}
+
+.submission-card__retry-btn {
+  border: 1px solid var(--ez-border-strong, #d1d5db);
+  background: var(--ez-surface, #ffffff);
+  color: var(--ez-ink, #0a0a0a);
+}
+
+@media (max-width: 640px) {
+  .my-submissions-page {
+    padding: 24px 16px 40px;
+  }
+
+  .ez-sub-tracker {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
