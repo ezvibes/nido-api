@@ -141,6 +141,25 @@ function assertValidProdConfig(filePath, { requireConcreteValues }) {
         `${filePath} still has placeholder value for ${key}`,
       );
     }
+
+    if (entries.INGESTION_ASYNC_DISPATCH_ENABLED === 'true') {
+      for (const workerKey of [
+        'INGESTION_WORKER_URL',
+        'INGESTION_WORKER_AUDIENCE',
+      ]) {
+        const workerVal = entries[workerKey];
+        assert(
+          workerVal,
+          `${filePath} must set ${workerKey} when INGESTION_ASYNC_DISPATCH_ENABLED=true`,
+        );
+        const parsed = new URL(workerVal);
+        assert.equal(
+          parsed.protocol,
+          'https:',
+          `${filePath} ${workerKey} must use https://`,
+        );
+      }
+    }
   }
 }
 
@@ -195,4 +214,93 @@ test('renderTerraformVars wires SWAGGER_ENABLED and DB_POOL_MAX cleanly', () => 
   assert.equal(vars.runtime_env.SWAGGER_ENABLED, 'false');
   assert.equal(vars.runtime_env.DB_POOL_MAX, '5');
   assert.equal(vars.runtime_env.CORS_ORIGINS, 'https://nido.ezvibes.us');
+});
+
+test('renderTerraformVars rejects missing or non-https worker endpoints when async dispatch is enabled', () => {
+  const baseProdEnv = {
+    PROJECT_ID: 'nido-api',
+    REGION: 'us-east1',
+    SERVICE: 'nido-api',
+    TERRAFORM_API_IMAGE: `us-east1-docker.pkg.dev/nido-api/nido-api-repo/nido-api@sha256:${'b'.repeat(64)}`,
+    RUNTIME_SERVICE_ACCOUNT:
+      'nido-api-runtime@nido-api.iam.gserviceaccount.com',
+    SQL_CONNECTION: 'nido-api:us-east1:nido-postgres-prod',
+    CLOUD_RUN_MEMORY: '1Gi',
+    CLOUD_RUN_CPU: '1',
+    CLOUD_RUN_CONCURRENCY: '80',
+    CLOUD_RUN_TIMEOUT: '300',
+    CLOUD_RUN_MIN_INSTANCES: '1',
+    CLOUD_RUN_MAX_INSTANCES: '5',
+    DB_USER: 'nido_api',
+    DB_NAME: 'nido',
+    DB_POOL_MAX: '5',
+    DB_MIGRATIONS_RUN: 'false',
+    DB_MIGRATION_TRANSACTION_MODE: 'each',
+    ADMIN_EMAILS: 'admin@ezvibes.us',
+    GCS_INGESTION_BUCKET: 'nido-concert-image-ingestion-prod',
+    GEMINI_MODEL: 'gemini-3.6-flash',
+    CONCERT_GENRE_OPTIONS: 'Jazz,Rock',
+    CONCERT_SYNC_GEMINI_ENABLED: 'false',
+    CONCERT_SYNC_MAX_EVENTS_PER_JOB: '25',
+    GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:
+      'sync-doctor-calendar@nido-api.iam.gserviceaccount.com',
+    CORS_ORIGINS: 'https://nido.ezvibes.us',
+    SWAGGER_ENABLED: 'false',
+    BEEHIIV_PUBLICATION_ID: 'pub_83e3968e-2648-46bd-b71b-ac9a35e4bab4',
+    DB_PASSWORD_SECRET: 'nido-db-password:1',
+    FIREBASE_PRIVATE_KEY_SECRET: 'nido-firebase-private-key:1',
+    GEMINI_API_KEY_SECRET: 'nido-gemini-api-key:1',
+    GOOGLE_CALENDAR_PRIVATE_KEY_SECRET: 'nido-google-calendar-private-key:1',
+    BEEHIIV_API_KEY_SECRET: 'nido-beehiiv-api-key:1',
+    INTERNAL_SCHEDULER_SECRET_NAME: 'nido-scheduler-secret:1',
+  };
+
+  assert.throws(
+    () =>
+      renderTerraformVars({
+        ...baseProdEnv,
+        INGESTION_ASYNC_DISPATCH_ENABLED: 'true',
+        INGESTION_WORKER_URL: '',
+        INGESTION_WORKER_AUDIENCE: '',
+      }),
+    /Missing or placeholder deployment value: INGESTION_WORKER_URL/,
+  );
+
+  assert.throws(
+    () =>
+      renderTerraformVars({
+        ...baseProdEnv,
+        INGESTION_ASYNC_DISPATCH_ENABLED: 'true',
+        INGESTION_WORKER_URL:
+          'http://nido-ingestion-worker.run.app/internal/ingestion/process-job',
+        INGESTION_WORKER_AUDIENCE: 'https://nido-ingestion-worker.run.app',
+      }),
+    /INGESTION_WORKER_URL must use https:\/\//,
+  );
+
+  assert.throws(
+    () =>
+      renderTerraformVars({
+        ...baseProdEnv,
+        INGESTION_ASYNC_DISPATCH_ENABLED: 'true',
+        INGESTION_WORKER_URL:
+          'https://nido-ingestion-worker.run.app/internal/ingestion/process-job',
+        INGESTION_WORKER_AUDIENCE: 'not-a-url',
+      }),
+    /Invalid URL deployment value: INGESTION_WORKER_AUDIENCE/,
+  );
+
+  const valid = renderTerraformVars({
+    ...baseProdEnv,
+    INGESTION_ASYNC_DISPATCH_ENABLED: 'true',
+    INGESTION_WORKER_URL:
+      'https://nido-ingestion-worker-828404148775.us-east1.run.app/internal/ingestion/process-job',
+    INGESTION_WORKER_AUDIENCE:
+      'https://nido-ingestion-worker-828404148775.us-east1.run.app',
+  });
+  assert.equal(valid.runtime_env.INGESTION_ASYNC_DISPATCH_ENABLED, 'true');
+  assert.equal(
+    valid.runtime_env.INGESTION_WORKER_AUDIENCE,
+    'https://nido-ingestion-worker-828404148775.us-east1.run.app',
+  );
 });

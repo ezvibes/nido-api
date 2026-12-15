@@ -23,6 +23,11 @@ on:
         required: false
         default: false
         type: boolean
+      run_paid_smoke:
+        description: 'Run paid Gemini newsletter generation check during authenticated smoke test.'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-prod
@@ -55,6 +60,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.git_ref || 'main' }}
+
+      - name: Record checked-out release SHA
+        run: |
+          RELEASE_SHA="$(git rev-parse HEAD)"
+          echo "RELEASE_SHA=${RELEASE_SHA}" >> "$GITHUB_ENV"
+          echo "Release commit SHA: ${RELEASE_SHA}"
 
       - name: Load environment deploy config
         run: |
@@ -150,7 +161,7 @@ jobs:
           else
             echo "SQL_CONNECTION=${PROJECT_ID}:${REGION}:${SQL_INSTANCE}" >> "$GITHUB_ENV"
           fi
-          echo "IMAGE=${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "IMAGE=${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}:${RELEASE_SHA}" >> "$GITHUB_ENV"
 
       - name: Validate deploy configuration
         env:
@@ -310,6 +321,9 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.RELEASE_SHA }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -324,6 +338,75 @@ jobs:
           echo "IMAGE_DIGEST=${IMAGE_DIGEST}" >> "$GITHUB_ENV"
           echo "TERRAFORM_API_IMAGE=${TERRAFORM_API_IMAGE}" >> "$GITHUB_ENV"
           echo "Prod API image: ${TERRAFORM_API_IMAGE}"
+
+      - name: Verify supplied image digest matches checked-out release SHA
+        if: inputs.image_digest != ''
+        run: |
+          gcloud artifacts docker images describe "${TERRAFORM_API_IMAGE}" \
+            --project "${PROJECT_ID}" \
+            --format json >/dev/null
+          AR_TOKEN="$(gcloud auth print-access-token)"
+          export AR_TOKEN
+          node - <<'EOF'
+            const token = process.env.AR_TOKEN;
+            const region = process.env.REGION;
+            const projectId = process.env.PROJECT_ID;
+            const repo = process.env.REPO;
+            const service = process.env.SERVICE;
+            const digest = process.env.IMAGE_DIGEST;
+            const expectedSha = process.env.RELEASE_SHA;
+            const base = `https://${region}-docker.pkg.dev/v2/${projectId}/${repo}/${service}`;
+            const headers = {
+              Authorization: `Bearer ${token}`,
+              Accept: [
+                'application/vnd.oci.image.manifest.v1+json',
+                'application/vnd.docker.distribution.manifest.v2+json',
+                'application/vnd.oci.image.index.v1+json',
+                'application/vnd.docker.distribution.manifest.list.v2+json',
+              ].join(', '),
+            };
+
+            async function fetchJson(url) {
+              const res = await fetch(url, { headers });
+              if (!res.ok) {
+                throw new Error(`Artifact Registry request failed (${res.status}) for ${url}`);
+              }
+              return res.json();
+            }
+
+            let manifest = await fetchJson(`${base}/manifests/${digest}`);
+            if (Array.isArray(manifest.manifests)) {
+              const amd64 =
+                manifest.manifests.find(
+                  (m) =>
+                    m.platform?.os === 'linux' &&
+                    m.platform?.architecture === 'amd64',
+                ) ?? manifest.manifests[0];
+              if (!amd64?.digest) {
+                throw new Error('No linux/amd64 manifest found in image index');
+              }
+              manifest = await fetchJson(`${base}/manifests/${amd64.digest}`);
+            }
+
+            const configDigest = manifest?.config?.digest;
+            if (!configDigest) {
+              throw new Error('Image manifest is missing config.digest');
+            }
+            const config = await fetchJson(`${base}/blobs/${configDigest}`);
+            const revision =
+              config?.config?.Labels?.['org.opencontainers.image.revision'];
+            if (!revision) {
+              throw new Error(
+                `Image ${digest} is missing org.opencontainers.image.revision label; expected ${expectedSha}`,
+              );
+            }
+            if (revision !== expectedSha) {
+              throw new Error(
+                `Image ${digest} revision (${revision}) does not match checked-out RELEASE_SHA (${expectedSha})`,
+              );
+            }
+            console.log(`Verified image revision matches RELEASE_SHA: ${revision}`);
+          EOF
 
       - name: Plan imported Cloud Run service update
         env:
@@ -401,6 +484,7 @@ jobs:
           SMOKE_DEEP: 'true'
           SMOKE_RETRIES: '5'
           SMOKE_AUTHENTICATED_CONCERTS: 'true'
+          SMOKE_SKIP_PAID_GENERATION: ${{ inputs.run_paid_smoke == true && 'false' || 'true' }}
           SWAGGER_ENABLED: ${{ env.SWAGGER_ENABLED }}
         run: API_BASE_URL="$API_URL" node scripts/smoke-test-api.mjs
 
@@ -409,6 +493,8 @@ jobs:
         run: echo "Authenticated concerts smoke test skipped because PROD_SMOKE_FIREBASE_REFRESH_TOKEN is not configured."
 
       - name: Deploy Firebase Hosting
+        env:
+          GITHUB_SHA: ${{ env.RELEASE_SHA }}
         run: |
           FIREBASE_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
             node .github/scripts/deploy-firebase-hosting.mjs
