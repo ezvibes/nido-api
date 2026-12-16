@@ -323,8 +323,11 @@ const onSourceChange = (event: Event) => {
 }
 
 .ez-filters__select {
+  height: 44px;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 10px 14px;
+  line-height: 1.3;
+  box-sizing: border-box;
   border-radius: var(--ez-radius-control, 12px);
   border: 1px solid var(--ez-field-border, #9ca3af);
   background: var(--ez-surface, #ffffff);
@@ -346,7 +349,7 @@ const onSourceChange = (event: Event) => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
+  min-height: 44px;
   min-width: 56px;
   padding: 0 14px;
   border: 0;
@@ -381,8 +384,11 @@ const onSourceChange = (event: Event) => {
 
 .ez-filters__date-field input,
 .ez-filters__date-field select {
+  height: 44px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 10px 12px;
+  line-height: 1.3;
+  box-sizing: border-box;
   border-radius: var(--ez-radius-control, 12px);
   border: 1px solid var(--ez-field-border, #9ca3af);
   background: var(--ez-surface, #ffffff);

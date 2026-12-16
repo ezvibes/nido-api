@@ -28,6 +28,26 @@ const routes = [
     component: LoginPage,
   },
   {
+    path: '/signup',
+    redirect: '/login',
+  },
+  {
+    path: '/register',
+    redirect: '/login',
+  },
+  {
+    path: '/signin',
+    redirect: '/login',
+  },
+  {
+    path: '/auth',
+    redirect: '/login',
+  },
+  {
+    path: '/submit',
+    redirect: '/concerts#add-show',
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: ProfilePage,
@@ -102,11 +122,27 @@ const routes = [
     component: AdminAgentSupervisorPage,
     meta: { requiresAuth: true, requiresAdmin: true },
   },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/concerts',
+  },
 ];
 
 const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, _from, savedPosition) {
+    if (savedPosition) {
+      return savedPosition;
+    }
+    if (to.hash) {
+      return {
+        el: to.hash,
+        behavior: 'smooth',
+      };
+    }
+    return { top: 0 };
+  },
 });
 
 router.beforeEach((to, _from, next) => {

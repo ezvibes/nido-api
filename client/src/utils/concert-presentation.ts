@@ -120,12 +120,16 @@ export function getTonalTileStyle(id: string): {
 
 export function computeArtistInitials(label?: string | null): string {
   const text = (label || 'EZ').trim();
-  const parts = text.split(/\s+/).filter(Boolean);
+  const parts = text
+    .split(/[\s·&/\\|,;:–—-]+/)
+    .map((part) => part.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, ''))
+    .filter((part) => /[a-zA-Z0-9]/.test(part));
   if (parts.length === 0) {
     return 'EZ';
   }
   if (parts.length === 1) {
-    return (parts[0] || 'EZ').slice(0, 2).toUpperCase();
+    const alnum = (parts[0] || 'EZ').replace(/[^a-zA-Z0-9]/g, '');
+    return (alnum || 'EZ').slice(0, 2).toUpperCase();
   }
   const first = parts[0]?.[0] || 'E';
   const second = parts[1]?.[0] || 'Z';

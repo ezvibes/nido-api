@@ -18,7 +18,7 @@
 
       <nav class="ez-footer__links" aria-label="Footer">
         <a
-          href="https://ezvibes.us/top-picks"
+          href="https://www.ezvibes.us/top-picks"
           target="_blank"
           rel="noopener noreferrer"
           class="ez-footer__link"
@@ -26,7 +26,7 @@
           Top Picks
         </a>
         <a
-          href="https://ezvibes.us/about"
+          href="https://www.ezvibes.us/about"
           target="_blank"
           rel="noopener noreferrer"
           class="ez-footer__link"
@@ -34,7 +34,7 @@
           About
         </a>
         <a
-          href="https://ezvibes.us/partnerships"
+          href="https://www.ezvibes.us/partnerships"
           target="_blank"
           rel="noopener noreferrer"
           class="ez-footer__link"
@@ -42,7 +42,7 @@
           Partnerships
         </a>
         <a
-          href="https://discord.gg/ezvibes"
+          href="https://discord.gg/QyGMywap"
           target="_blank"
           rel="noopener noreferrer"
           class="ez-footer__link"

@@ -1,8 +1,4 @@
-import {
-  enableAutoUnmount,
-  flushPromises,
-  mount,
-} from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MySubmissionsPage from './MySubmissionsPage.vue';
 
@@ -88,7 +84,9 @@ describe('MySubmissionsPage', () => {
       },
     ]);
 
-    const wrapper = mount(MySubmissionsPage, { global: { stubs: routerStubs } });
+    const wrapper = mount(MySubmissionsPage, {
+      global: { stubs: routerStubs },
+    });
     await flushPromises();
 
     expect(wrapper.text()).toContain('My Poster Submissions');
@@ -130,7 +128,9 @@ describe('MySubmissionsPage', () => {
       updatedAt: '2026-07-26T16:00:00.000Z',
     });
 
-    const wrapper = mount(MySubmissionsPage, { global: { stubs: routerStubs } });
+    const wrapper = mount(MySubmissionsPage, {
+      global: { stubs: routerStubs },
+    });
     await flushPromises();
 
     expect(wrapper.text()).toContain('Needs retry');
@@ -140,6 +140,48 @@ describe('MySubmissionsPage', () => {
     await retryBtn.trigger('click');
     await flushPromises();
 
-    expect(api.createIngestionJob).toHaveBeenCalledWith('firebase-token', 'upload-1');
+    expect(api.createIngestionJob).toHaveBeenCalledWith(
+      'firebase-token',
+      'upload-1',
+    );
+  });
+
+  it('formats raw JSON validation error payloads into readable messages', async () => {
+    api.fetchMyIngestionSubmissions.mockResolvedValue([
+      {
+        id: 'job-fail-json',
+        status: 'terminal_failure',
+        stage: 'validation_failed',
+        errorMessage: JSON.stringify([
+          { field: 'startsAt', message: 'must be a valid ISO date' },
+          { field: 'venueName', message: 'is required' },
+        ]),
+        createdAt: '2026-07-26T16:00:00.000Z',
+        updatedAt: '2026-07-26T16:00:00.000Z',
+        concertUpload: {
+          id: 'upload-2',
+          storageUri: 'gs://test-bucket/poster2.jpg',
+          objectName: 'poster2.jpg',
+          bucket: 'test-bucket',
+          mimeType: 'image/jpeg',
+          originalFilename: 'poster2.jpg',
+          source: 'flyer_upload',
+          size: 6,
+          uploadedByUid: 'uid-1',
+          createdAt: '2026-07-26T16:00:00.000Z',
+        },
+      },
+    ]);
+
+    const wrapper = mount(MySubmissionsPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain(
+      'startsAt: must be a valid ISO date · venueName: is required',
+    );
+    expect(text).not.toContain('[{"field"');
   });
 });

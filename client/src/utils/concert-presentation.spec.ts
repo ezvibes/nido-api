@@ -46,9 +46,12 @@ describe('concert-presentation utilities', () => {
     expect(resolveGenreThemeVariant('Experimental')).toBe('default');
   });
 
-  it('computes artist initials cleanly', () => {
+  it('computes artist initials cleanly and strips punctuation delimiters', () => {
     expect(computeArtistInitials('Shadowgrass')).toBe('SH');
     expect(computeArtistInitials('The Floozies')).toBe('TF');
+    expect(computeArtistInitials('Weedeater · Valient Thorr · ASG')).toBe('WV');
+    expect(computeArtistInitials('Beer & Banjos')).toBe('BB');
+    expect(computeArtistInitials('A/B Testing')).toBe('AB');
     expect(computeArtistInitials('')).toBe('EZ');
   });
 

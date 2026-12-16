@@ -1441,7 +1441,10 @@ const handleSubmit = async () => {
 }
 
 .ez-submit-btn:disabled {
-  opacity: 0.55;
+  opacity: 1;
+  background: #e5e7eb;
+  border-color: #d1d5db;
+  color: #374151;
   cursor: not-allowed;
 }
 
@@ -1558,6 +1561,12 @@ const handleSubmit = async () => {
   font-family: inherit;
   font-size: 15px;
   box-sizing: border-box;
+}
+
+select.ez-field__input {
+  height: 50px;
+  padding: 12px 14px;
+  line-height: 1.3;
 }
 
 .ez-field__help {

@@ -12,15 +12,20 @@ const accountMenuOpen = ref(false);
 const accountMenuRef = ref<HTMLElement | null>(null);
 
 const homeRoute = computed(() => (user.value ? '/concerts' : '/'));
-const addShowRoute = computed(() => (user.value ? '/concerts' : '/login'));
+const addShowRoute = '/concerts#add-show';
 const displayName = computed(
   () => user.value?.displayName || user.value?.email || 'Account',
 );
 const isAdmin = computed(() => isAdminEmail(user.value?.email ?? null));
 const currentPath = computed(() => route?.path ?? '');
-const isHomeActive = computed(() => currentPath.value === '/');
 const isCalendarActive = computed(() =>
   currentPath.value.startsWith('/concerts'),
+);
+const isMyConcertsActive = computed(() =>
+  currentPath.value.startsWith('/my-concerts'),
+);
+const isMySubmissionsActive = computed(() =>
+  currentPath.value.startsWith('/my-submissions'),
 );
 
 const closeMenu = () => {
@@ -98,24 +103,6 @@ onBeforeUnmount(() => {
       >
         <nav class="ez-nav" aria-label="Primary">
           <router-link
-            to="/"
-            class="ez-nav__link"
-            :class="{ 'ez-nav__link--active': isHomeActive }"
-            :aria-current="isHomeActive ? 'page' : undefined"
-            @click="closeMenu"
-          >
-            Home
-          </router-link>
-          <a
-            href="https://ezvibes.us/top-picks"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="ez-nav__link"
-            @click="closeMenu"
-          >
-            Top Picks
-          </a>
-          <router-link
             to="/concerts"
             class="ez-nav__link"
             :class="{ 'ez-nav__link--active': isCalendarActive }"
@@ -124,24 +111,26 @@ onBeforeUnmount(() => {
           >
             Calendar
           </router-link>
-          <a
-            href="https://ezvibes.us/about"
-            target="_blank"
-            rel="noopener noreferrer"
+          <router-link
+            v-if="user"
+            to="/my-concerts"
             class="ez-nav__link"
+            :class="{ 'ez-nav__link--active': isMyConcertsActive }"
+            :aria-current="isMyConcertsActive ? 'page' : undefined"
             @click="closeMenu"
           >
-            About
-          </a>
-          <a
-            href="https://ezvibes.us/partnerships"
-            target="_blank"
-            rel="noopener noreferrer"
+            My Concerts
+          </router-link>
+          <router-link
+            v-if="user"
+            to="/my-submissions"
             class="ez-nav__link"
+            :class="{ 'ez-nav__link--active': isMySubmissionsActive }"
+            :aria-current="isMySubmissionsActive ? 'page' : undefined"
             @click="closeMenu"
           >
-            Partnerships
-          </a>
+            My Submissions
+          </router-link>
         </nav>
 
         <div class="ez-header__actions">
@@ -171,13 +160,6 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else>
-            <router-link
-              to="/my-submissions"
-              class="ez-nav__link"
-              @click="closeMenu"
-            >
-              My submissions
-            </router-link>
             <div ref="accountMenuRef" class="account-menu">
               <button
                 type="button"
