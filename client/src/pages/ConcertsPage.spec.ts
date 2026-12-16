@@ -30,6 +30,18 @@ vi.mock('../composables/useAuth', async () => {
   };
 });
 
+const routeState = vi.hoisted(() => ({
+  hash: '',
+}));
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>();
+  return {
+    ...actual,
+    useRoute: () => routeState,
+  };
+});
+
 vi.mock('../composables/useApi', () => api);
 
 enableAutoUnmount(afterEach);
@@ -44,6 +56,7 @@ const defaultStubs = {
 
 describe('ConcertsPage', () => {
   beforeEach(() => {
+    routeState.hash = '';
     window.history.replaceState({}, '', '/concerts');
     auth.user!.value = null;
     api.fetchConcerts.mockReset();
@@ -168,6 +181,7 @@ describe('ConcertsPage', () => {
       pageSize: 100,
     });
     const wrapper = mount(ConcertsPage, {
+      attachTo: document.body,
       global: { stubs: defaultStubs },
     });
     await flushPromises();
@@ -282,6 +296,7 @@ describe('ConcertsPage', () => {
     });
 
     const wrapper = mount(ConcertsPage, {
+      attachTo: document.body,
       global: { stubs: defaultStubs },
     });
     await flushPromises();
@@ -307,6 +322,7 @@ describe('ConcertsPage', () => {
     });
 
     const wrapper = mount(ConcertsPage, {
+      attachTo: document.body,
       global: { stubs: defaultStubs },
     });
     await flushPromises();
@@ -397,6 +413,7 @@ describe('ConcertsPage', () => {
     });
 
     const wrapper = mount(ConcertsPage, {
+      attachTo: document.body,
       global: { stubs: defaultStubs },
     });
     await flushPromises();
@@ -418,6 +435,36 @@ describe('ConcertsPage', () => {
       .find((b) => b.text().trim() === 'Week');
     await weekBtn!.trigger('click');
     expect(weekBtn!.attributes('aria-pressed')).toBe('true');
+
+    const topPicksLink = wrapper.find(
+      'a[href="https://www.ezvibes.us/top-picks"]',
+    );
+    expect(topPicksLink.exists()).toBe(true);
+  });
+
+  it('updates Take it with you copy when signed in and scrolls to #add-show on mount', async () => {
+    auth.user!.value = { getIdToken: vi.fn().mockResolvedValue('token-123') };
+    routeState.hash = '#add-show';
+    api.fetchConcerts.mockResolvedValue(buildConcertResponse());
+    api.fetchUserConcerts.mockResolvedValue([]);
+
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const wrapper = mount(ConcertsPage, {
+      attachTo: document.body,
+      global: { stubs: defaultStubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain('Sign in to bookmark upcoming shows');
+    expect(wrapper.text()).toContain(
+      'Bookmark upcoming shows, upvote favorites, and manage your venue submissions in one place.',
+    );
+    expect(scrollSpy).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'start',
+    });
   });
 });
 

@@ -30,9 +30,7 @@ describe('ConcertCard', () => {
     expect(bodyText.indexOf('Raleigh, NC')).toBeLessThan(
       bodyText.indexOf('Electronic'),
     );
-    expect(bodyText.indexOf('Electronic')).toBeLessThan(
-      bodyText.indexOf('Google Calendar Sync'),
-    );
+    expect(bodyText).not.toContain('Google Calendar Sync');
   });
 
   it('keeps a distinct event title beneath the prominent artist lineup', () => {
@@ -79,7 +77,9 @@ describe('ConcertCard', () => {
     );
 
     expect(wrapper.find('.concert-card__description').exists()).toBe(false);
-    expect(wrapper.text()).not.toContain('Special outdoor headline performance');
+    expect(wrapper.text()).not.toContain(
+      'Special outdoor headline performance',
+    );
   });
 
   it('renders a tonal initial tile fallback visual when posterUrl is null', () => {
@@ -94,7 +94,9 @@ describe('ConcertCard', () => {
     const fallback = wrapper.get('.concert-card__fallback');
     expect(fallback.classes()).toContain('concert-card__fallback--electronic');
     expect(fallback.get('.concert-card__fallback-initials').text()).toBe('TF');
-    expect((fallback.element as HTMLElement).style.backgroundColor).toBeTruthy();
+    expect(
+      (fallback.element as HTMLElement).style.backgroundColor,
+    ).toBeTruthy();
   });
 
   it('switches to fallback visual if poster image fails to load', async () => {
@@ -136,7 +138,9 @@ describe('ConcertCard', () => {
     );
 
     expect(wrapper.find('a.concert-card__tickets').exists()).toBe(false);
-    expect(wrapper.get('button.concert-card__tickets').attributes('disabled')).toBeDefined();
+    expect(
+      wrapper.get('button.concert-card__tickets').attributes('disabled'),
+    ).toBeDefined();
   });
 
   it('links the artist heading and View Details button to the concert detail page', () => {

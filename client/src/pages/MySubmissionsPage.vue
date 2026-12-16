@@ -224,6 +224,71 @@ const getJobStatusLabel = (targetJob?: IngestionJobResponse | null) => {
   }
 };
 
+const extractFormattedErrorMessages = (value: unknown): string[] => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => extractFormattedErrorMessages(entry));
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const nested =
+      record.errors ??
+      record.issues ??
+      record.message ??
+      record.msg ??
+      record.error ??
+      record.detail;
+    if (Array.isArray(nested)) {
+      return extractFormattedErrorMessages(nested);
+    }
+    if (typeof nested === 'string' && nested.trim()) {
+      const field =
+        typeof record.field === 'string'
+          ? record.field.trim()
+          : Array.isArray(record.path)
+            ? record.path.map(String).join('.').trim()
+            : '';
+      const msg = nested.trim();
+      if (field && !msg.toLowerCase().startsWith(field.toLowerCase())) {
+        return [`${field}: ${msg}`];
+      }
+      return [msg];
+    }
+  }
+  return [];
+};
+
+const formatSubmissionError = (rawError?: string | null): string => {
+  const trimmed = rawError?.trim();
+  if (!trimmed) return '';
+
+  const parseJsonPayload = (candidate: string): string | null => {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      const messages = extractFormattedErrorMessages(parsed);
+      return messages.length > 0 ? messages.join(' · ') : null;
+    } catch {
+      return null;
+    }
+  };
+
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    const formatted = parseJsonPayload(trimmed);
+    if (formatted) return formatted;
+  }
+
+  const jsonStart = trimmed.search(/[[{]/);
+  if (jsonStart > 0) {
+    const formatted = parseJsonPayload(trimmed.slice(jsonStart));
+    if (formatted) return formatted;
+  }
+
+  return trimmed;
+};
+
 const getJobNextStepCopy = (targetJob: IngestionJobResponse) => {
   const key = getJobStatusKey(targetJob);
   if (key === 'published') {
@@ -237,7 +302,7 @@ const getJobNextStepCopy = (targetJob: IngestionJobResponse) => {
   }
   if (key === 'failed') {
     return (
-      targetJob.errorMessage ||
+      formatSubmissionError(targetJob.errorMessage) ||
       'We could not finish reading this poster. Click Retry to try again.'
     );
   }

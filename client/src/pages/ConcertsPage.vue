@@ -170,7 +170,7 @@
               week, straight from local stages.
             </p>
             <a
-              href="https://ezvibes.us/top-picks"
+              href="https://www.ezvibes.us/top-picks"
               target="_blank"
               rel="noopener noreferrer"
               class="ez-card-btn ez-card-btn--mint"
@@ -210,8 +210,11 @@
             </p>
             <h2 class="ez-action-card__title">Take it with you</h2>
             <p class="ez-action-card__copy">
-              Sign in to bookmark upcoming shows, upvote favorites, and manage
-              your venue submissions.
+              {{
+                user
+                  ? 'Bookmark upcoming shows, upvote favorites, and manage your venue submissions in one place.'
+                  : 'Sign in to bookmark upcoming shows, upvote favorites, and manage your venue submissions.'
+              }}
             </p>
             <router-link
               v-if="!user"
@@ -232,12 +235,28 @@
       </div>
 
       <section
-        v-if="user || isDev"
         id="add-show"
         class="ez-concerts__submit-section"
         aria-label="Add a show"
       >
-        <IngestionUploadPanel />
+        <IngestionUploadPanel v-if="user || isDev" />
+        <div v-else class="ez-concerts__submit-gate">
+          <div class="ez-concerts__submit-gate-copy">
+            <p class="ez-action-card__eyebrow ez-action-card__eyebrow--green">
+              Add a show
+            </p>
+            <h2 class="ez-action-card__title">
+              Sign in to submit a show or poster
+            </h2>
+            <p class="ez-action-card__copy">
+              Bands, promoters, and venues can upload concert posters or submit
+              show details for review on the NC calendar.
+            </p>
+          </div>
+          <router-link to="/login" class="ez-card-btn ez-card-btn--dark">
+            Sign in to add a show →
+          </router-link>
+        </div>
       </section>
 
       <NewsletterSignupBanner utm-source="nido_concerts_feed" />
@@ -246,7 +265,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
+import { useRoute } from 'vue-router';
 import { CONCERT_TIME_ZONE } from '../../../src/common/concert-time';
 import ConcertCard from '../components/concerts/ConcertCard.vue';
 import ConcertFiltersBar from '../components/concerts/ConcertFiltersBar.vue';
@@ -266,6 +293,7 @@ import { useDocumentMeta } from '../composables/useDocumentMeta';
 import { mapConcertToListItem, type ConcertListItem } from '../types/concerts';
 
 const { user } = useAuth();
+const route = useRoute();
 const isDev = import.meta.env.DEV;
 
 useDocumentMeta(() => {
@@ -679,8 +707,30 @@ watch(
   { flush: 'sync' },
 );
 
+const scrollToHashTarget = async (hash?: string) => {
+  if (hash !== '#add-show') {
+    return;
+  }
+  await nextTick();
+  const target = document.getElementById('add-show');
+  if (target && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+};
+
+watch(
+  () =>
+    route?.hash ?? (typeof window !== 'undefined' ? window.location.hash : ''),
+  (hash) => {
+    void scrollToHashTarget(hash);
+  },
+);
+
 onMounted(() => {
   window.addEventListener('concerts:changed', handleConcertsChanged);
+  const initialHash =
+    route?.hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  void scrollToHashTarget(initialHash);
 });
 
 onBeforeUnmount(() => {
@@ -1014,6 +1064,25 @@ onBeforeUnmount(() => {
 
 .ez-concerts__submit-section {
   scroll-margin-top: 84px;
+}
+
+.ez-concerts__submit-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 24px 28px;
+  border-radius: var(--ez-radius-card, 16px);
+  border: 1px solid var(--ez-border, #e5e7eb);
+  background: var(--ez-surface-soft, #f6f7f8);
+}
+
+.ez-concerts__submit-gate-copy {
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .sr-only {
