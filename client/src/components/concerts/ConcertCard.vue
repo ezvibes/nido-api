@@ -185,9 +185,6 @@ const artistInitials = computed(() =>
 );
 
 const primaryVenue = computed(() => props.concert.venue);
-const isSynced = computed(
-  () => props.concert.syncSource?.source === 'google_calendar',
-);
 
 interface CardTag {
   label: string;
@@ -218,9 +215,6 @@ const orderedTags = computed<CardTag[]>(() => {
   }
   for (const tag of props.concert.displayTags) {
     pushTag(tag, 'genre');
-  }
-  if (isSynced.value) {
-    pushTag('Google Calendar Sync', 'neutral');
   }
 
   return tags;

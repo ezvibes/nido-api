@@ -242,7 +242,10 @@ const handleSubmit = async () => {
 }
 
 .newsletter-banner__btn:disabled {
-  opacity: 0.6;
+  opacity: 1;
+  background: #374151;
+  border-color: #4b5563;
+  color: #f3f4f6;
   cursor: not-allowed;
 }
 

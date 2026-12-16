@@ -343,8 +343,8 @@ function normalizeBaseUrl(value) {
 }
 
 function parseBoolean(value, fallback) {
-  if (value === undefined) return fallback;
-  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+  if (value === undefined || value.trim() === '') return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
 }
 
 function assertEqual(actual, expected, label) {

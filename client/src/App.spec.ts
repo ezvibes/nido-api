@@ -35,7 +35,7 @@ vi.mock('./composables/useAuth', async () => {
 enableAutoUnmount(afterEach);
 
 describe('App navigation', () => {
-  it('renders EZ Vibes public header links, active Home state, and Sign Up when signed out', () => {
+  it('renders in-app Calendar nav, Add a show, Login/Sign Up, and footer links when signed out', () => {
     authUser.value = null;
     const wrapper = mount(App, {
       global: {
@@ -50,23 +50,28 @@ describe('App navigation', () => {
     });
 
     const navLinks = wrapper.findAll('.ez-nav a');
-    expect(navLinks.map((link) => link.text())).toEqual([
-      'Home',
-      'Top Picks',
-      'Calendar',
-      'About',
-      'Partnerships',
-    ]);
-    expect(navLinks[0]?.attributes('aria-current')).toBe('page');
+    expect(navLinks.map((link) => link.text())).toEqual(['Calendar']);
+    expect(navLinks[0]?.attributes('href')).toBe('/concerts');
     expect(wrapper.get('.ez-header__actions').text()).toContain('Add a show');
+    expect(
+      wrapper.get('.ez-header__actions a[href="/concerts#add-show"]').text(),
+    ).toBe('Add a show');
     expect(wrapper.get('.ez-header__actions').text()).toContain('Login');
     expect(wrapper.get('.ez-header__actions').text()).toContain('Sign Up');
+
+    const footerLinks = wrapper.findAll('.ez-footer__links a');
+    expect(footerLinks.map((link) => link.attributes('href'))).toEqual([
+      'https://www.ezvibes.us/top-picks',
+      'https://www.ezvibes.us/about',
+      'https://www.ezvibes.us/partnerships',
+      'https://discord.gg/QyGMywap',
+    ]);
     expect(wrapper.get('.ez-footer').text()).toContain(
       'Calendar powered by Nido',
     );
   });
 
-  it('hides Sync Doctor and admin tools from non-admin venue partners in the account menu', async () => {
+  it('renders My Concerts and My Submissions in primary nav when signed in and hides admin tools from non-admins', async () => {
     authUser.value = { email: 'member@example.com', displayName: 'Member' };
     const wrapper = mount(App, {
       global: {
@@ -80,11 +85,14 @@ describe('App navigation', () => {
       },
     });
 
+    const navLinks = wrapper.findAll('.ez-nav a');
+    expect(navLinks.map((link) => link.text())).toEqual([
+      'Calendar',
+      'My Concerts',
+      'My Submissions',
+    ]);
     expect(
       wrapper.find('.header-menu > a[href="/concert-sync"]').exists(),
-    ).toBe(false);
-    expect(
-      wrapper.find('.header-menu > a[href="/my-submissions"]').exists(),
     ).toBe(false);
 
     await wrapper.get('.account-menu__button').trigger('click');

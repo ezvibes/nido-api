@@ -135,7 +135,12 @@
             >
               <p class="concert-detail__venue-summary">
                 <strong>{{ concert.venue.name }}</strong>
-                <span v-if="venueCityState"> · {{ venueCityState }}</span>
+                <span
+                  v-if="venueCityState"
+                  class="concert-detail__venue-location"
+                >
+                  <span aria-hidden="true">·&nbsp;</span>{{ venueCityState }}
+                </span>
               </p>
               <p v-if="fullVenueAddress" class="concert-detail__venue-address">
                 {{ fullVenueAddress }}
@@ -1071,6 +1076,10 @@ onMounted(() => {
   color: var(--ez-ink, #0a0a0a);
 }
 
+.concert-detail__venue-location {
+  white-space: nowrap;
+}
+
 .concert-detail__maps-link {
   display: inline-flex;
   align-items: center;
@@ -1317,6 +1326,8 @@ onMounted(() => {
   font-size: 14px;
   font-weight: 700;
   color: var(--ez-green-text, #0b6b47);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ez-related__grid {
@@ -1421,14 +1432,52 @@ onMounted(() => {
   object-fit: contain;
 }
 
+@media (max-width: 960px) {
+  .ez-detail-page__inner {
+    padding: 28px 24px 56px;
+  }
+
+  .concert-detail__hero {
+    gap: 28px;
+  }
+
+  .concert-detail__left {
+    flex: 0 1 320px;
+    min-width: 260px;
+  }
+
+  .concert-detail__main {
+    flex: 1 1 380px;
+  }
+}
+
 @media (max-width: 760px) {
   .ez-detail-page__inner {
     padding: 20px 16px 40px;
   }
 
+  .concert-detail__hero {
+    flex-direction: column;
+  }
+
   .concert-detail__left {
-    max-width: 100%;
-    flex-basis: 100%;
+    display: contents;
+  }
+
+  .concert-detail__poster {
+    order: 1;
+  }
+
+  .concert-detail__main {
+    order: 2;
+    width: 100%;
+    flex-basis: auto;
+  }
+
+  .ez-detail-contributor {
+    order: 3;
+    width: 100%;
+    box-sizing: border-box;
   }
 
   .ez-fact-grid {
