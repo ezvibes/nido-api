@@ -46,7 +46,9 @@ jobs:
 
     env:
       DEPLOY_ENV: prod
-      CORS_ORIGINS_OVERRIDE: ${{ vars.CORS_ORIGINS }}
+      # Never read shared repo-level vars.CORS_ORIGINS here (dev depends on it);
+      # prod.env is authoritative unless an explicit PROD_CORS_ORIGINS variable is set.
+      CORS_ORIGINS_OVERRIDE: ${{ vars.PROD_CORS_ORIGINS || '' }}
       VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
       VITE_GOOGLE_SITE_VERIFICATION: ${{ vars.VITE_GOOGLE_SITE_VERIFICATION || '' }}
       VITE_ADMIN_EMAILS: ${{ vars.VITE_ADMIN_EMAILS }}
@@ -205,6 +207,7 @@ jobs:
           : "${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:?Missing GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL in deployment config}"
           : "${CORS_ORIGINS:?Missing CORS_ORIGINS in deployment config}"
           : "${BEEHIIV_PUBLICATION_ID:?Missing BEEHIIV_PUBLICATION_ID in deployment config}"
+          node .github/scripts/validate-prod-cors.mjs
           : "${DB_PASSWORD_SECRET:?Missing DB_PASSWORD_SECRET in deployment config}"
           : "${FIREBASE_PRIVATE_KEY_SECRET:?Missing FIREBASE_PRIVATE_KEY_SECRET in deployment config}"
           : "${GEMINI_API_KEY_SECRET:?Missing GEMINI_API_KEY_SECRET in deployment config}"
@@ -472,6 +475,8 @@ jobs:
           SMOKE_DEEP: 'true'
           SMOKE_RETRIES: '5'
           SMOKE_CONCERTS: 'true'
+          SMOKE_CORS_ORIGIN: 'https://nido.ezvibes.us'
+          SMOKE_UNAPPROVED_CORS_ORIGIN: 'https://unapproved.example.com'
           SWAGGER_ENABLED: ${{ env.SWAGGER_ENABLED }}
         run: API_BASE_URL="$API_URL" node scripts/smoke-test-api.mjs
 

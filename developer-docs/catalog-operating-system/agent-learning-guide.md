@@ -34,14 +34,14 @@ environment. Neither means merged or deployed unless that is explicitly recorded
 
 ## Where The Improvement Belongs
 
-| Finding | Preferred durable change |
-| --- | --- |
-| A deterministic defect or missing boundary | Regression test and the smallest implementation fix |
-| A release or operational failure | Deployment check or relevant runbook, with environment-specific evidence kept private |
-| A repeated routing or context mistake | Context-map entry, adapter reference, or narrowly scoped skill instruction |
-| An unresolved architecture tradeoff | ADR proposal and maintainer decision, with a revisit trigger |
-| A prompt or extraction-quality regression | Representative fixture and evaluation criterion; measure before promoting a new prompt |
-| A product or usability observation | Bounded issue or existing issue update, backed by the observed user behavior |
+| Finding                                    | Preferred durable change                                                               |
+| ------------------------------------------ | -------------------------------------------------------------------------------------- |
+| A deterministic defect or missing boundary | Regression test and the smallest implementation fix                                    |
+| A release or operational failure           | Deployment check or relevant runbook, with environment-specific evidence kept private  |
+| A repeated routing or context mistake      | Context-map entry, adapter reference, or narrowly scoped skill instruction             |
+| An unresolved architecture tradeoff        | ADR proposal and maintainer decision, with a revisit trigger                           |
+| A prompt or extraction-quality regression  | Representative fixture and evaluation criterion; measure before promoting a new prompt |
+| A product or usability observation         | Bounded issue or existing issue update, backed by the observed user behavior           |
 
 Keep each rule in one canonical location and link to it elsewhere. Public-safe
 lessons belong in `developer-docs/`; credentials, private submissions, operational
@@ -101,3 +101,35 @@ rework, time to a verified handoff, unnecessary model calls, or fixture results.
 Record a baseline before claiming a speed or quality improvement. Use offline
 checks where they answer the question; record the configured budget and limits
 for any authorized live evaluation.
+
+## Recorded Operational Lessons
+
+### Lesson: GitHub variable precedence can defeat environment isolation
+
+- Status: Applied
+- Observed: 2026-12-15 on production revision `nido-api-00002-42r` (run `49457550788`, issue `#260`).
+- Evidence: `gh variable list` contained repo-level `CORS_ORIGINS` (dev + `http://localhost:5173`), while `gh variable list --env prod` had no `CORS_ORIGINS` override. Live `nido-api` ran with dev/localhost `CORS_ORIGINS` despite `.github/deploy/environments/prod.env` setting `https://nido.ezvibes.us`.
+- Cause: `.github/workflows/deploy-prod.yml` read `vars.CORS_ORIGINS`, which falls back to the repository-level variable when unset on the `prod` environment, clobbering `prod.env`.
+- Change: Scoped production overrides to `vars.PROD_CORS_ORIGINS` in `.github/workflows/deploy-prod.yml` and added preflight guard `.github/scripts/validate-prod-cors.mjs` (+ unit tests) rejecting dev/localhost/wildcard origins before build or deploy.
+- Verification: `npm run test:terraform-config` (local); live production verification pending approved prod release.
+- Revisit: Whenever adding any new GitHub variable to a multi-environment workflow, verify whether a repo-level variable of the same name exists.
+
+### Lesson: HTTP 200 does not prove browser usability — test CORS
+
+- Status: Applied
+- Observed: 2026-12-15 on `https://nido.ezvibes.us` and `https://nido-api-j6rae2qnpa-ue.a.run.app` (issue `#260`).
+- Evidence: `/health`, `/concerts`, and `https://nido.ezvibes.us` all returned HTTP 200, yet `OPTIONS /concerts` with `Origin: https://nido.ezvibes.us` returned `204` without `Access-Control-Allow-Origin`, blocking real browsers from reading API responses.
+- Cause: `scripts/smoke-test-api.mjs` probed server-to-server HTTP status codes without sending `Origin` or `Access-Control-Request-Headers: Authorization` headers.
+- Change: Added origin-aware `GET`, `OPTIONS` (`Authorization`), and unapproved-origin rejection checks to `scripts/smoke-test-api.mjs` + `scripts/smoke-cors-validators.mjs` (auto-enabled in `SMOKE_MODE=prod`).
+- Verification: `.github/scripts/smoke-cors.test.mjs` passes locally; live prod verification pending approved release.
+- Revisit: Keep browser-origin CORS probes mandatory for every public frontend/API release.
+
+### Lesson: A merged PR or green deployment is not launch acceptance
+
+- Status: Applied
+- Observed: 2026-12-15 during `#260` production readiness review after release `49457550788` and subsequent UI PRs `#266`/`#267`.
+- Evidence: Release `49457550788` succeeded green in GitHub Actions, yet production still had broken CORS, zero concerts, skipped authenticated smoke checks, and predated `#266`/`#267`.
+- Cause: CI deployment gates verify build, migration, and basic health—not end-to-end browser auth, admin boundaries, recovery rehearsal, or launch content readiness.
+- Change: Updated `developer-docs/DEPLOYMENT.md` with the explicit `#260` launch acceptance checklist and kept `#260` open until live post-deploy evidence is recorded.
+- Verification: Documented in `developer-docs/DEPLOYMENT.md`; live acceptance checklist tracked on `#260`.
+- Revisit: Require explicit post-deploy acceptance evidence on every mission or launch issue before closing.

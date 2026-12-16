@@ -114,3 +114,22 @@ The current deployment design is appropriate for dev and staged feedback. Before
 
 See [`../.github/DEPLOYMENT_SETUP.md`](../.github/DEPLOYMENT_SETUP.md) for the detailed operational deployment setup.
 See [`runbook-cloud-tasks-ocr-worker.md`](runbook-cloud-tasks-ocr-worker.md) for the Cloud Tasks dispatcher and extraction worker operational runbook (covering stuck dispatch, paused queue, worker rollback, and safe replay).
+
+## Production Launch Runbook & Acceptance Status (#260)
+
+- **Production surface:** `https://nido.ezvibes.us` -> Cloud Run `nido-api` in GCP project `nido-api` (`us-east1`, `https://nido-api-j6rae2qnpa-ue.a.run.app`).
+- **Verified baseline (2026-12-15, read-only probe):**
+  - Last production release: GitHub Actions run `49457550788` -> revision `nido-api-00002-42r` (`sha256:9b4a8d403a8fd8cd32629732955e0e9ed52819a05522b4df7bfbea99b58a891b`).
+  - **Confirmed blocker before CORS fix deployment:** Live revision `nido-api-00002-42r` served dev/localhost `CORS_ORIGINS` because `.github/workflows/deploy-prod.yml` read the shared repository variable `vars.CORS_ORIGINS` (which dev depends on), overriding `.github/deploy/environments/prod.env` (`https://nido.ezvibes.us`). Live `OPTIONS /concerts` with `Origin: https://nido.ezvibes.us` returned `204` without `Access-Control-Allow-Origin`.
+  - **Frontend drift:** UI PRs `#266` and `#267` merged to `main` after release `49457550788` (`https://nido.ezvibes.us` `Last-Modified: 2026-12-15T04:43:29Z`). The next approved prod release updates both API CORS and the redesigned frontend.
+- **Root-cause fix (repo):**
+  - `.github/workflows/deploy-prod.yml` now uses `.github/deploy/environments/prod.env` as the authoritative default and only accepts an explicit `vars.PROD_CORS_ORIGINS` override (never shared `vars.CORS_ORIGINS`).
+  - `.github/scripts/validate-prod-cors.mjs` runs preflight before build/deploy and rejects dev, localhost, wildcard, non-HTTPS, or missing `https://nido.ezvibes.us` origins.
+  - `scripts/smoke-test-api.mjs` runs origin-aware `GET` + `OPTIONS` (`Authorization`) CORS checks and verifies an unapproved origin receives no `Access-Control-Allow-Origin`.
+- **Remaining launch acceptance gates (keep `#260` open until verified post-deploy):**
+  1. **Browser & auth:** Verify `https://nido.ezvibes.us` loads updated UI, calls prod API without CORS errors, Google sign-in works, authorized admin succeeds, and anonymous/non-admin users are blocked from admin routes.
+  2. **Catalog publication (isolated fixture):** Verify pending proposals remain private, approve/reject/stale-edit checks work, public visibility matches contract, and delete recorded synthetic fixture IDs afterward.
+  3. **Poster ingestion scope:** Production currently has `ENABLE_WORKER_PIPELINE=false` and `INGESTION_ASYNC_DISPATCH_ENABLED=false` (no private worker provisioned). Either keep poster OCR explicitly deferred for initial launch (ensuring UI does not promise unavailable processing) or complete approved worker provisioning + end-to-end test before enabling.
+  4. **Recovery & cost safeguards:** Cloud SQL backups, PITR, and deletion protection are configured; application rollback (`gcloud run services update-traffic nido-api --project nido-api --region us-east1 --to-revisions <REV>=100`) and database recovery rehearsal, plus budget alerts and provider quotas, must be recorded as tested vs. configured.
+  5. **Initial content seeding:** Never copy dev Cloud SQL or run `seed:dev:concerts` in production. Follow the human-reviewed seeding playbook on `#260`: canonical NC venues first, then bounded calendar sync -> human review in `/admin/concerts` Proposal Queue after maintainer approval.
+- **Rollback reference:** Previous live Cloud Run revision `nido-api-00002-42r` (or revert the release commit on `main` and re-run `deploy-prod.yml`).
