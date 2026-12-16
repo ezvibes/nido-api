@@ -1040,7 +1040,30 @@ describe('ConcertService', () => {
           clusterCityNames: expect.arrayContaining([
             'asheville',
             'black mountain',
+            'black-mountain',
             'hendersonville',
+          ]),
+        }),
+      );
+
+      await service.findAll({
+        city: 'greensboro',
+        page: 1,
+        pageSize: 20,
+      });
+
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        '(venue.citySlug IN (:...clusterSlugs) OR LOWER(venue.city) IN (:...clusterCityNames))',
+        expect.objectContaining({
+          clusterSlugs: expect.arrayContaining([
+            'greensboro',
+            'winston-salem',
+            'high-point',
+          ]),
+          clusterCityNames: expect.arrayContaining([
+            'greensboro',
+            'winston salem',
+            'winston-salem',
           ]),
         }),
       );

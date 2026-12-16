@@ -339,8 +339,10 @@ export class ConcertService {
         .replace(/^-|-$/g, '');
       const clusterSlugs = CITY_METRO_CLUSTERS[citySlug];
       if (clusterSlugs?.length) {
-        const clusterCityNames = clusterSlugs.map((slug) =>
-          slug.replace(/-/g, ' '),
+        const clusterCityNames = Array.from(
+          new Set(
+            clusterSlugs.flatMap((slug) => [slug, slug.replace(/-/g, ' ')]),
+          ),
         );
         qb.andWhere(
           '(venue.citySlug IN (:...clusterSlugs) OR LOWER(venue.city) IN (:...clusterCityNames))',
