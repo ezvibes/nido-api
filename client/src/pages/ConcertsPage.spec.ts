@@ -440,6 +440,13 @@ describe('ConcertsPage', () => {
       'a[href="https://www.ezvibes.us/top-picks"]',
     );
     expect(topPicksLink.exists()).toBe(true);
+
+    const cityPillLabels = wrapper
+      .findAll('.ez-city-pill')
+      .map((pill) => pill.text().trim());
+    expect(cityPillLabels).toContain('Charlotte');
+    expect(cityPillLabels).toContain('Asheville');
+    expect(cityPillLabels).toContain('Greensboro');
   });
 
   it('updates Take it with you copy when signed in and scrolls to #add-show on mount', async () => {
