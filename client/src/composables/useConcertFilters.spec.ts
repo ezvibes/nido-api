@@ -129,6 +129,52 @@ describe('useConcertFilters', () => {
       'nc-without-slug',
     ]);
   });
+
+  it('matches 50-mile metro city clusters for charlotte, asheville, and greensboro', async () => {
+    const concerts = ref([
+      {
+        ...buildConcert('clt-concord', 'Avett Brothers'),
+        venue: { id: 'v-1', name: 'Venue 1', city: 'Concord', region: 'NC' },
+      },
+      {
+        ...buildConcert('avl-black-mtn', 'Steep Canyon Rangers'),
+        venue: {
+          id: 'v-2',
+          name: 'White Horse',
+          city: 'Black Mountain',
+          region: 'NC',
+        },
+      },
+      {
+        ...buildConcert('gso-winston', 'Ben Folds'),
+        venue: {
+          id: 'v-3',
+          name: 'The Ramkat',
+          city: 'Winston-Salem',
+          citySlug: 'winston-salem',
+          region: 'NC',
+        },
+      },
+      {
+        ...buildConcert('ral-show', 'Sylvan Esso'),
+        venue: { id: 'v-4', name: 'Pour House', city: 'Raleigh', region: 'NC' },
+      },
+    ]);
+
+    const { city, filteredConcerts } = useConcertFilters(concerts);
+
+    city.value = 'charlotte';
+    await nextTick();
+    expect(filteredConcerts.value.map((c) => c.id)).toEqual(['clt-concord']);
+
+    city.value = 'asheville';
+    await nextTick();
+    expect(filteredConcerts.value.map((c) => c.id)).toEqual(['avl-black-mtn']);
+
+    city.value = 'greensboro';
+    await nextTick();
+    expect(filteredConcerts.value.map((c) => c.id)).toEqual(['gso-winston']);
+  });
 });
 
 function buildConcert(id: string, bandName: string): ConcertListItem {

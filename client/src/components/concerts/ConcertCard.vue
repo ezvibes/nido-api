@@ -254,7 +254,7 @@ const formattedStartTime = computed(() =>
 .concert-card {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 18px;
   padding: 16px;
   border-radius: var(--ez-radius-card, 16px);
@@ -268,8 +268,8 @@ const formattedStartTime = computed(() =>
 }
 
 .concert-card__poster {
-  width: 88px;
-  height: 88px;
+  width: 112px;
+  height: 150px;
   flex-shrink: 0;
   border-radius: var(--ez-radius-control, 12px);
   overflow: hidden;
@@ -279,7 +279,7 @@ const formattedStartTime = computed(() =>
 .concert-card__poster img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
@@ -474,8 +474,8 @@ const formattedStartTime = computed(() =>
   }
 
   .concert-card__poster {
-    width: 72px;
-    height: 72px;
+    width: 96px;
+    height: 128px;
   }
 
   .concert-card__actions {

@@ -169,6 +169,14 @@ describe('ConcertCard', () => {
       .map((el) => el.text());
     expect(badgeTexts).toEqual(['Top Pick', 'FREE', 'Indie Rock']);
   });
+
+  it('renders poster image inside the portrait poster frame', () => {
+    const wrapper = mountCard(buildConcert());
+    const posterImg = wrapper.get('.concert-card__poster img');
+    expect(posterImg.attributes('src')).toBe(
+      'https://placehold.co/720x900?text=Concert',
+    );
+  });
 });
 
 function buildConcert(
