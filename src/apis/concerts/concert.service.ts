@@ -59,6 +59,52 @@ export interface GenreOption {
   name: string;
 }
 
+const CITY_METRO_CLUSTERS: Record<string, string[]> = {
+  charlotte: [
+    'charlotte',
+    'concord',
+    'gastonia',
+    'huntersville',
+    'cornelius',
+    'davidson',
+    'matthews',
+    'monroe',
+    'mint-hill',
+    'mooresville',
+    'statesville',
+    'shelby',
+    'rock-hill',
+  ],
+  asheville: [
+    'asheville',
+    'black-mountain',
+    'brevard',
+    'hendersonville',
+    'weaverville',
+    'waynesville',
+    'swannanoa',
+    'sylva',
+    'marshall',
+    'canton',
+    'fletcher',
+    'arden',
+    'morganton',
+  ],
+  greensboro: [
+    'greensboro',
+    'winston-salem',
+    'high-point',
+    'burlington',
+    'kernersville',
+    'gibsonville',
+    'clemmons',
+    'elon',
+    'lexington',
+    'thomasville',
+    'reidsville',
+  ],
+};
+
 @Injectable()
 export class ConcertService {
   constructor(
@@ -291,13 +337,27 @@ export class ConcertService {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-      qb.andWhere(
-        '(venue.citySlug = :citySlug OR venue.city ILIKE :cityName)',
-        {
-          citySlug,
-          cityName,
-        },
-      );
+      const clusterSlugs = CITY_METRO_CLUSTERS[citySlug];
+      if (clusterSlugs?.length) {
+        const clusterCityNames = clusterSlugs.map((slug) =>
+          slug.replace(/-/g, ' '),
+        );
+        qb.andWhere(
+          '(venue.citySlug IN (:...clusterSlugs) OR LOWER(venue.city) IN (:...clusterCityNames))',
+          {
+            clusterSlugs,
+            clusterCityNames,
+          },
+        );
+      } else {
+        qb.andWhere(
+          '(venue.citySlug = :citySlug OR venue.city ILIKE :cityName)',
+          {
+            citySlug,
+            cityName,
+          },
+        );
+      }
     }
 
     if (query.region?.trim()) {

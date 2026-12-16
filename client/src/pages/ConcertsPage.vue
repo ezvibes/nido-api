@@ -316,6 +316,9 @@ const cityOptions = [
   { label: 'Raleigh', slug: 'raleigh' },
   { label: 'Durham', slug: 'durham' },
   { label: 'Chapel Hill', slug: 'chapel-hill' },
+  { label: 'Charlotte', slug: 'charlotte' },
+  { label: 'Asheville', slug: 'asheville' },
+  { label: 'Greensboro', slug: 'greensboro' },
   { label: 'Wilmington', slug: 'wilmington' },
 ];
 

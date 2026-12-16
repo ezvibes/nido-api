@@ -53,6 +53,52 @@ export function isFreeConcert(concert: ConcertListItem): boolean {
   );
 }
 
+const CITY_METRO_CLUSTERS: Record<string, string[]> = {
+  charlotte: [
+    'charlotte',
+    'concord',
+    'gastonia',
+    'huntersville',
+    'cornelius',
+    'davidson',
+    'matthews',
+    'monroe',
+    'mint-hill',
+    'mooresville',
+    'statesville',
+    'shelby',
+    'rock-hill',
+  ],
+  asheville: [
+    'asheville',
+    'black-mountain',
+    'brevard',
+    'hendersonville',
+    'weaverville',
+    'waynesville',
+    'swannanoa',
+    'sylva',
+    'marshall',
+    'canton',
+    'fletcher',
+    'arden',
+    'morganton',
+  ],
+  greensboro: [
+    'greensboro',
+    'winston-salem',
+    'high-point',
+    'burlington',
+    'kernersville',
+    'gibsonville',
+    'clemmons',
+    'elon',
+    'lexington',
+    'thomasville',
+    'reidsville',
+  ],
+};
+
 function normalizeLocationToken(val?: string | null): string {
   return (val || '')
     .trim()
@@ -156,11 +202,22 @@ export function useConcertFilters(
 
     const activeCityToken = normalizeLocationToken(city.value);
     if (activeCityToken) {
-      result = result.filter(
-        (concert) =>
-          normalizeLocationToken(concert.venue?.citySlug) === activeCityToken ||
-          normalizeLocationToken(concert.venue?.city) === activeCityToken,
-      );
+      const clusterTokens = CITY_METRO_CLUSTERS[activeCityToken];
+      if (clusterTokens?.length) {
+        const allowed = new Set(clusterTokens);
+        result = result.filter(
+          (concert) =>
+            allowed.has(normalizeLocationToken(concert.venue?.citySlug)) ||
+            allowed.has(normalizeLocationToken(concert.venue?.city)),
+        );
+      } else {
+        result = result.filter(
+          (concert) =>
+            normalizeLocationToken(concert.venue?.citySlug) ===
+              activeCityToken ||
+            normalizeLocationToken(concert.venue?.city) === activeCityToken,
+        );
+      }
     }
 
     const activeRegionToken = normalizeRegionSlug(region.value);

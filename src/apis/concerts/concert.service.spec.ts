@@ -1017,6 +1017,35 @@ describe('ConcertService', () => {
       );
     });
 
+    it('expands metro city clusters for charlotte, asheville, and greensboro', async () => {
+      const qb = createQueryBuilderMock();
+      concertRepository.createQueryBuilder.mockReturnValue(qb);
+      qb.getCount.mockResolvedValue(0);
+      qb.getRawAndEntities.mockResolvedValue({ entities: [], raw: [] });
+
+      await service.findAll({
+        city: 'asheville',
+        page: 1,
+        pageSize: 20,
+      });
+
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        '(venue.citySlug IN (:...clusterSlugs) OR LOWER(venue.city) IN (:...clusterCityNames))',
+        expect.objectContaining({
+          clusterSlugs: expect.arrayContaining([
+            'asheville',
+            'black-mountain',
+            'hendersonville',
+          ]),
+          clusterCityNames: expect.arrayContaining([
+            'asheville',
+            'black mountain',
+            'hendersonville',
+          ]),
+        }),
+      );
+    });
+
     it('tokenizes multi-word free-text q queries with AND semantics and resolves 2-letter region codes to full state names', async () => {
       const qb = createQueryBuilderMock();
       concertRepository.createQueryBuilder.mockReturnValue(qb);
