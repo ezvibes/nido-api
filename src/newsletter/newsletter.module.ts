@@ -21,6 +21,9 @@ import { SocialConceptGeneratorService } from './social-concept-generator.servic
 import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
 import { AgentSession } from '../apis/agents/entities/agent-session.entity';
 import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.service';
+import { InstagramModule } from '../instagram/instagram.module';
+import { NewsletterEdition } from './entities/newsletter-edition.entity';
+import { PriorWeekRundownService } from './prior-week-rundown.service';
 
 @Module({
   imports: [
@@ -30,8 +33,10 @@ import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.se
       AgentSession,
       Band,
       ConcertUpload,
+      NewsletterEdition,
     ]),
     AuthModule,
+    InstagramModule,
   ],
   controllers: [NewsletterController],
   providers: [
@@ -49,6 +54,7 @@ import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.se
     SocialConceptGeneratorService,
     VenueScoutCoBillCacheService,
     TypeOrmSessionService,
+    PriorWeekRundownService,
   ],
   exports: [
     NewsletterService,
@@ -65,6 +71,7 @@ import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.se
     SocialConceptGeneratorService,
     VenueScoutCoBillCacheService,
     TypeOrmSessionService,
+    PriorWeekRundownService,
   ],
 })
 export class NewsletterModule {}

@@ -16,6 +16,7 @@ import { ConcertBandLineup } from './apis/concerts/entities/concert-band-lineup.
 import { ConcertSet } from './apis/concerts/entities/concert-set.entity';
 import { CatalogChangeProposal } from './apis/concerts/entities/catalog-change-proposal.entity';
 import { CatalogSource } from './apis/concerts/entities/catalog-source.entity';
+import { NewsletterEdition } from './newsletter/entities/newsletter-edition.entity';
 
 dotenv.config();
 
@@ -42,6 +43,7 @@ export default new DataSource({
     AgentMemory,
     CatalogChangeProposal,
     CatalogSource,
+    NewsletterEdition,
   ],
   migrations: [__dirname + '/migrations/*{.ts,.js}'],
   synchronize: false,

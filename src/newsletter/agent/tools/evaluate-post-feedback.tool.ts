@@ -62,13 +62,15 @@ export function createEvaluatePostFeedbackTool(
       }
 
       // 3. Compute affinities and curation advice
-      const affinityReport = feedbackService.calculateEngagementAffinities(stats);
+      const affinityReport =
+        feedbackService.calculateEngagementAffinities(stats);
 
       return evaluatePostFeedbackOutputSchema.parse({
         postId,
-        openRate: stats.open_rate || 0,
-        clickRate: stats.click_rate || 0,
-        totalClicks: stats.total_clicks || 0,
+        openRate: typeof stats.open_rate === 'number' ? stats.open_rate : 0,
+        clickRate: typeof stats.click_rate === 'number' ? stats.click_rate : 0,
+        totalClicks:
+          typeof stats.total_clicks === 'number' ? stats.total_clicks : 0,
         retainedShows: diffReport.retainedShows,
         addedShows: diffReport.addedShows,
         removedShows: diffReport.removedShows,

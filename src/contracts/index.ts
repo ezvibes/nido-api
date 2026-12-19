@@ -40,3 +40,4 @@ export * from './instagram.contract';
 export * from './agent-ops.contract';
 export * from './workflow-execution.contract';
 export * from './catalog-proposal.contract';
+export * from './prior-week-rundown.contract';

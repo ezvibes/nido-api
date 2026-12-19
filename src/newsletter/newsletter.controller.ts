@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Optional,
   Param,
   Post,
   Query,
@@ -31,6 +32,7 @@ import { NewsletterLineupHarvesterService } from './newsletter-lineup-harvester.
 import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.service';
 import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
+import { PriorWeekRundownService } from './prior-week-rundown.service';
 import { GenerateNewsletterDto } from './dto/generate-newsletter.dto';
 import { GenerateNewsletterResponseDto } from './dto/generate-newsletter-response.dto';
 import { NewsletterSourcePreviewResponseDto } from './dto/newsletter-source-preview-response.dto';
@@ -105,6 +107,8 @@ export class NewsletterController {
     private readonly feedbackService: NewsletterFeedbackLoopService,
     private readonly weeklyContentBriefService: WeeklyContentBriefService,
     private readonly socialConceptGeneratorService: SocialConceptGeneratorService,
+    @Optional()
+    private readonly priorWeekRundownService?: PriorWeekRundownService,
   ) {}
 
   @Get('weekly-brief')
@@ -645,6 +649,34 @@ export class NewsletterController {
   async getPostFeedbackStats(@Param('postId') postId: string) {
     const stats = await this.beehiivService.getPostStats(postId);
     return this.feedbackService.calculateEngagementAffinities(stats);
+  }
+
+  @Get('rundown/prior-week')
+  @UseGuards(SchedulerOrAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Compile deterministic (0% LLM) Prior-Week EZ Vibes Rundown (Admin & Scheduler)',
+  })
+  @ApiQuery({ name: 'windowKey', required: false, type: String })
+  @ApiQuery({ name: 'beehiivPostId', required: false, type: String })
+  @ApiOkResponse({
+    description:
+      'Deterministic prior-week rundown with verifiedFacts, measuredSignals, unavailableSignals, and markdownSummary.',
+  })
+  async getPriorWeekRundown(
+    @Query('windowKey') windowKey?: string,
+    @Query('beehiivPostId') beehiivPostId?: string,
+  ) {
+    if (!this.priorWeekRundownService) {
+      throw new BadRequestException(
+        'PriorWeekRundownService is not configured.',
+      );
+    }
+    return this.priorWeekRundownService.compileRundown({
+      windowKey,
+      beehiivPostId,
+    });
   }
 
   @Post('subscribe')

@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { BeehiivService, BeehiivPostStats } from './beehiiv.service';
-import { EZ_VIBES_CORE_ARTISTS, EZ_VIBES_CORE_VENUES } from './newsletter.constants';
+import {
+  EZ_VIBES_CORE_ARTISTS,
+  EZ_VIBES_CORE_VENUES,
+} from './newsletter.constants';
 
 export interface EditorialDiffReport {
   postId: string;
@@ -76,7 +79,10 @@ export class NewsletterFeedbackLoopService {
     const found: string[] = [];
 
     for (const venue of EZ_VIBES_CORE_VENUES) {
-      const pureVenue = venue.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+      const pureVenue = venue
+        .replace(/\s*\([^)]*\)/g, '')
+        .trim()
+        .toLowerCase();
       if (lower.includes(pureVenue)) {
         found.push(venue);
       }
@@ -92,13 +98,17 @@ export class NewsletterFeedbackLoopService {
     draftContent: string,
     publishedHtml: string,
   ): EditorialDiffReport {
-    this.logger.log(`Executing ground-truth editorial diff for post ${postId}...`);
+    this.logger.log(
+      `Executing ground-truth editorial diff for post ${postId}...`,
+    );
 
     const cleanDraft = this.stripHtml(draftContent);
     const cleanPublished = this.stripHtml(publishedHtml);
 
     const draftWordCount = cleanDraft.split(/\s+/).filter(Boolean).length;
-    const publishedWordCount = cleanPublished.split(/\s+/).filter(Boolean).length;
+    const publishedWordCount = cleanPublished
+      .split(/\s+/)
+      .filter(Boolean).length;
 
     const draftArtists = new Set(this.findMentionedArtists(cleanDraft));
     const publishedArtists = new Set(this.findMentionedArtists(cleanPublished));
@@ -166,20 +176,32 @@ export class NewsletterFeedbackLoopService {
     stats: BeehiivPostStats,
     postTextOrHtml = '',
   ): EngagementAffinityReport {
-    const totalClicks = stats.total_clicks || 0;
+    const totalClicks =
+      typeof stats.total_clicks === 'number' ? stats.total_clicks : 0;
     const links = stats.links || [];
 
     let ticketLinkClicks = 0;
     let spotifyClicks = 0;
 
-    const affinitiesMap = new Map<string, { clicks: number; uniqueClicks: number; type: 'artist' | 'venue' | 'general' }>();
+    const affinitiesMap = new Map<
+      string,
+      {
+        clicks: number;
+        uniqueClicks: number;
+        type: 'artist' | 'venue' | 'general';
+      }
+    >();
 
     for (const link of links) {
       const url = link.url.toLowerCase();
       const clicks = link.clicks || 0;
       const uniqueClicks = link.unique_clicks || clicks;
 
-      if (/etix|ticketmaster|dice\.fm|axs|eventbrite|seetickets|prekindle/i.test(url)) {
+      if (
+        /etix|ticketmaster|dice\.fm|axs|eventbrite|seetickets|prekindle/i.test(
+          url,
+        )
+      ) {
         ticketLinkClicks += clicks;
       }
       if (/spotify\.com/i.test(url)) {
@@ -192,7 +214,11 @@ export class NewsletterFeedbackLoopService {
         const slug = artist.toLowerCase().replace(/[^a-z0-9]+/g, '');
         const hyphenSlug = artist.toLowerCase().replace(/[^a-z0-9]+/g, '-');
         if (cleanUrl.includes(slug) || url.includes(hyphenSlug)) {
-          const curr = affinitiesMap.get(artist) || { clicks: 0, uniqueClicks: 0, type: 'artist' };
+          const curr = affinitiesMap.get(artist) || {
+            clicks: 0,
+            uniqueClicks: 0,
+            type: 'artist',
+          };
           affinitiesMap.set(artist, {
             clicks: curr.clicks + clicks,
             uniqueClicks: curr.uniqueClicks + uniqueClicks,
@@ -207,7 +233,11 @@ export class NewsletterFeedbackLoopService {
         const venueSlug = pureVenue.replace(/[^a-z0-9]+/g, '');
         const venueHyphenSlug = pureVenue.replace(/[^a-z0-9]+/g, '-');
         if (cleanUrl.includes(venueSlug) || url.includes(venueHyphenSlug)) {
-          const curr = affinitiesMap.get(venue) || { clicks: 0, uniqueClicks: 0, type: 'venue' };
+          const curr = affinitiesMap.get(venue) || {
+            clicks: 0,
+            uniqueClicks: 0,
+            type: 'venue',
+          };
           affinitiesMap.set(venue, {
             clicks: curr.clicks + clicks,
             uniqueClicks: curr.uniqueClicks + uniqueClicks,
@@ -218,12 +248,16 @@ export class NewsletterFeedbackLoopService {
     }
 
     const entityAffinities: EntityClickAffinity[] = [];
-    const avgClicks = totalClicks > 0 && links.length > 0 ? totalClicks / links.length : 1;
+    const avgClicks =
+      totalClicks > 0 && links.length > 0 ? totalClicks / links.length : 1;
 
     for (const [entityName, data] of affinitiesMap.entries()) {
       // Affinity weight scales from 1.0 (baseline) to 2.5 (hot engagement)
       const ratio = avgClicks > 0 ? data.clicks / avgClicks : 1;
-      const affinityWeight = Math.min(2.5, Math.max(1.0, Math.round((1.0 + (ratio - 1) * 0.3) * 100) / 100));
+      const affinityWeight = Math.min(
+        2.5,
+        Math.max(1.0, Math.round((1.0 + (ratio - 1) * 0.3) * 100) / 100),
+      );
 
       entityAffinities.push({
         entityName,
@@ -238,7 +272,10 @@ export class NewsletterFeedbackLoopService {
 
     const topPerformers = entityAffinities
       .slice(0, 5)
-      .map((e) => `${e.entityName} (${e.clicks} clicks, weight: ${e.affinityWeight})`);
+      .map(
+        (e) =>
+          `${e.entityName} (${e.clicks} clicks, weight: ${e.affinityWeight})`,
+      );
 
     const curationAdvice: string[] = [];
     if (ticketLinkClicks > 0) {
@@ -261,8 +298,8 @@ export class NewsletterFeedbackLoopService {
 
     return {
       postId: stats.id,
-      openRate: stats.open_rate || 0,
-      clickRate: stats.click_rate || 0,
+      openRate: typeof stats.open_rate === 'number' ? stats.open_rate : 0,
+      clickRate: typeof stats.click_rate === 'number' ? stats.click_rate : 0,
       totalClicks,
       ticketLinkClicks,
       spotifyClicks,
