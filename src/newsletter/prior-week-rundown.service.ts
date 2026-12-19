@@ -1,6 +1,11 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, LessThanOrEqual, Repository } from 'typeorm';
 import { Concert } from '../apis/concerts/entities/concert.entity';
 import {
   PriorWeekRundown,
@@ -27,6 +32,7 @@ export interface CompilePriorWeekRundownOptions {
   draftContent?: string;
   instagramMediaLimit?: number;
   includeInstagram?: boolean;
+  reportingCutoff?: Date;
 }
 
 const DEFAULT_INSTAGRAM_MEDIA_LIMIT = 5;
@@ -112,27 +118,96 @@ export class PriorWeekRundownService {
     featuredConcertIds: string[];
     spotlights: Record<string, unknown> | null;
   }> {
+    const reportingCutoff = options.reportingCutoff ?? new Date();
+    const requestedWindowKey = options.windowKey?.trim() || null;
+    const explicitPostId = options.beehiivPostId?.trim() || null;
+
     let ledgerEdition: NewsletterEdition | null = null;
 
-    if (options.windowKey?.trim()) {
-      ledgerEdition = await this.editionRepository.findOne({
-        where: { windowKey: options.windowKey.trim() },
+    if (requestedWindowKey && explicitPostId) {
+      const byWindow = await this.editionRepository.findOne({
+        where: {
+          windowKey: requestedWindowKey,
+          publishedAt: LessThanOrEqual(reportingCutoff),
+        },
       });
-    } else {
-      ledgerEdition = await this.editionRepository.findOne({
-        where: { status: 'confirmed' },
+      if (
+        byWindow &&
+        byWindow.beehiivPostId &&
+        byWindow.beehiivPostId !== explicitPostId
+      ) {
+        throw new BadRequestException(
+          `Conflicting identifiers: windowKey "${requestedWindowKey}" belongs to Beehiiv post "${byWindow.beehiivPostId}", not "${explicitPostId}".`,
+        );
+      }
+
+      if (!byWindow) {
+        const byPost = await this.editionRepository.findOne({
+          where: {
+            beehiivPostId: explicitPostId,
+            publishedAt: LessThanOrEqual(reportingCutoff),
+          },
+        });
+        if (byPost && byPost.windowKey !== requestedWindowKey) {
+          throw new BadRequestException(
+            `Conflicting identifiers: beehiivPostId "${explicitPostId}" belongs to windowKey "${byPost.windowKey}", not "${requestedWindowKey}".`,
+          );
+        }
+        ledgerEdition = this.isEligibleLedgerEdition(byPost, reportingCutoff)
+          ? byPost
+          : null;
+      } else {
+        ledgerEdition = this.isEligibleLedgerEdition(byWindow, reportingCutoff)
+          ? byWindow
+          : null;
+      }
+    } else if (explicitPostId) {
+      const byPost = await this.editionRepository.findOne({
+        where: {
+          beehiivPostId: explicitPostId,
+          publishedAt: LessThanOrEqual(reportingCutoff),
+        },
         order: { publishedAt: 'DESC', createdAt: 'DESC' },
       });
+      ledgerEdition = this.isEligibleLedgerEdition(byPost, reportingCutoff)
+        ? byPost
+        : null;
+    } else if (requestedWindowKey) {
+      const byWindow = await this.editionRepository.findOne({
+        where: {
+          windowKey: requestedWindowKey,
+          publishedAt: LessThanOrEqual(reportingCutoff),
+        },
+      });
+      ledgerEdition = this.isEligibleLedgerEdition(byWindow, reportingCutoff)
+        ? byWindow
+        : null;
+    } else {
+      const latestConfirmed = await this.editionRepository.findOne({
+        where: {
+          status: 'confirmed',
+          publishedAt: LessThanOrEqual(reportingCutoff),
+        },
+        order: { publishedAt: 'DESC', createdAt: 'DESC' },
+      });
+      ledgerEdition = this.isEligibleLedgerEdition(
+        latestConfirmed,
+        reportingCutoff,
+      )
+        ? latestConfirmed
+        : null;
     }
 
     let discoveredPost: BeehiivPostDetails | null = null;
-    const explicitPostId = options.beehiivPostId?.trim() || null;
     const ledgerPostId = ledgerEdition?.beehiivPostId?.trim() || null;
 
-    if (!explicitPostId && !ledgerPostId) {
+    if (!explicitPostId && !ledgerPostId && !requestedWindowKey) {
       try {
         discoveredPost =
-          await this.beehiivService.findLatestConfirmedTuesdayEdition();
+          await this.beehiivService.findLatestConfirmedTuesdayEdition(
+            undefined,
+            reportingCutoff,
+          );
       } catch (err: any) {
         unavailableSignals.push({
           source: 'beehiiv',
@@ -168,8 +243,7 @@ export class PriorWeekRundownService {
     return {
       edition: {
         source,
-        windowKey:
-          ledgerEdition?.windowKey ?? options.windowKey?.trim() ?? null,
+        windowKey: ledgerEdition?.windowKey ?? requestedWindowKey ?? null,
         beehiivPostId,
         status:
           ledgerEdition?.status ??
@@ -193,6 +267,23 @@ export class PriorWeekRundownService {
           ? ledgerEdition.spotlightMetadata
           : null,
     };
+  }
+
+  private isEligibleLedgerEdition(
+    edition: NewsletterEdition | null,
+    reportingCutoff: Date,
+  ): edition is NewsletterEdition {
+    if (!edition || !edition.publishedAt) {
+      return false;
+    }
+    const publishedAt =
+      edition.publishedAt instanceof Date
+        ? edition.publishedAt
+        : new Date(edition.publishedAt);
+    return (
+      Number.isFinite(publishedAt.getTime()) &&
+      publishedAt.getTime() <= reportingCutoff.getTime()
+    );
   }
 
   private async loadFeaturedConcerts(

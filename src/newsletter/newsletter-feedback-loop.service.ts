@@ -26,9 +26,9 @@ export interface EntityClickAffinity {
 
 export interface EngagementAffinityReport {
   postId: string;
-  openRate: number;
-  clickRate: number;
-  totalClicks: number;
+  openRate: number | 'unavailable';
+  clickRate: number | 'unavailable';
+  totalClicks: number | 'unavailable';
   ticketLinkClicks: number;
   spotifyClicks: number;
   entityAffinities: EntityClickAffinity[];
@@ -176,8 +176,21 @@ export class NewsletterFeedbackLoopService {
     stats: BeehiivPostStats,
     postTextOrHtml = '',
   ): EngagementAffinityReport {
-    const totalClicks =
-      typeof stats.total_clicks === 'number' ? stats.total_clicks : 0;
+    const openRate: number | 'unavailable' =
+      typeof stats.open_rate === 'number' && Number.isFinite(stats.open_rate)
+        ? stats.open_rate
+        : 'unavailable';
+    const clickRate: number | 'unavailable' =
+      typeof stats.click_rate === 'number' && Number.isFinite(stats.click_rate)
+        ? stats.click_rate
+        : 'unavailable';
+    const totalClicks: number | 'unavailable' =
+      typeof stats.total_clicks === 'number' &&
+      Number.isFinite(stats.total_clicks)
+        ? stats.total_clicks
+        : 'unavailable';
+    const numericTotalClicks =
+      typeof totalClicks === 'number' ? totalClicks : 0;
     const links = stats.links || [];
 
     let ticketLinkClicks = 0;
@@ -249,7 +262,9 @@ export class NewsletterFeedbackLoopService {
 
     const entityAffinities: EntityClickAffinity[] = [];
     const avgClicks =
-      totalClicks > 0 && links.length > 0 ? totalClicks / links.length : 1;
+      numericTotalClicks > 0 && links.length > 0
+        ? numericTotalClicks / links.length
+        : 1;
 
     for (const [entityName, data] of affinitiesMap.entries()) {
       // Affinity weight scales from 1.0 (baseline) to 2.5 (hot engagement)
@@ -298,8 +313,8 @@ export class NewsletterFeedbackLoopService {
 
     return {
       postId: stats.id,
-      openRate: typeof stats.open_rate === 'number' ? stats.open_rate : 0,
-      clickRate: typeof stats.click_rate === 'number' ? stats.click_rate : 0,
+      openRate,
+      clickRate,
       totalClicks,
       ticketLinkClicks,
       spotifyClicks,

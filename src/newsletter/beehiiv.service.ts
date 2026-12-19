@@ -331,10 +331,12 @@ export class BeehiivService {
   }
 
   /**
-   * Discovers the most recent confirmed Tuesday Beehiiv edition in America/New_York time.
+   * Discovers the most recent confirmed Tuesday Beehiiv edition in America/New_York time
+   * whose publish_date is valid and on or before reportingCutoff (excluding future scheduled posts).
    */
   async findLatestConfirmedTuesdayEdition(
     publicationId?: string,
+    reportingCutoff: Date = new Date(),
   ): Promise<BeehiivPostDetails | null> {
     const posts = await this.listPosts({
       status: 'confirmed',
@@ -345,12 +347,26 @@ export class BeehiivService {
     });
 
     for (const post of posts) {
-      if (this.isTuesdayInNewYork(post.publish_date)) {
+      if (
+        this.isPublishedOnOrBefore(post.publish_date, reportingCutoff) &&
+        this.isTuesdayInNewYork(post.publish_date)
+      ) {
         return post;
       }
     }
 
     return null;
+  }
+
+  private isPublishedOnOrBefore(
+    publishDate: number | null | undefined,
+    cutoff: Date,
+  ): boolean {
+    if (typeof publishDate !== 'number' || !Number.isFinite(publishDate)) {
+      return false;
+    }
+    const ms = publishDate > 1e12 ? publishDate : publishDate * 1000;
+    return ms <= cutoff.getTime();
   }
 
   private isTuesdayInNewYork(publishDate?: number | null): boolean {

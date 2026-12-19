@@ -400,6 +400,44 @@ describe('BeehiivService', () => {
       const edition = await service.findLatestConfirmedTuesdayEdition();
       expect(edition).toBeNull();
     });
+
+    it('excludes future scheduled confirmed Tuesday posts after reportingCutoff', async () => {
+      const cutoff = new Date(Date.UTC(2026, 11, 16, 12, 0, 0)); // Wed Dec 16 2026 12:00 UTC
+      const futureTuesdayTs = Math.floor(
+        Date.UTC(2026, 11, 22, 15, 0, 0) / 1000, // Tue Dec 22 2026 (scheduled future)
+      );
+      const pastTuesdayTs = Math.floor(
+        Date.UTC(2026, 11, 15, 15, 0, 0) / 1000, // Tue Dec 15 2026 (already sent)
+      );
+
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              id: 'post_tue_scheduled_future',
+              title: 'Future Scheduled Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: futureTuesdayTs,
+            },
+            {
+              id: 'post_tue_past',
+              title: 'Sent Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: pastTuesdayTs,
+            },
+          ],
+        }),
+      });
+
+      const edition = await service.findLatestConfirmedTuesdayEdition(
+        undefined,
+        cutoff,
+      );
+
+      expect(edition?.id).toBe('post_tue_past');
+      expect(edition?.title).toBe('Sent Tuesday Top Picks');
+    });
   });
 
   describe('subscribeEmail', () => {

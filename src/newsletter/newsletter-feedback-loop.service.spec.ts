@@ -87,5 +87,21 @@ describe('NewsletterFeedbackLoopService', () => {
       expect(dogsAffinity?.affinityWeight).toBeGreaterThan(1.0);
       expect(report.curationAdvice.length).toBeGreaterThan(0);
     });
+
+    it('preserves unavailable metrics instead of coercing them to 0', () => {
+      const stats: BeehiivPostStats = {
+        id: 'post_unavail',
+        open_rate: 'unavailable',
+        click_rate: 'unavailable',
+        total_clicks: 'unavailable',
+        links: [],
+      };
+
+      const report = service.calculateEngagementAffinities(stats);
+
+      expect(report.openRate).toBe('unavailable');
+      expect(report.clickRate).toBe('unavailable');
+      expect(report.totalClicks).toBe('unavailable');
+    });
   });
 });

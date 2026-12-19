@@ -37,6 +37,10 @@ export class CreateNewsletterEditions1760000030000 implements MigrationInterface
     `);
   }
 
+  /**
+   * Note: In a populated production database, rollback should normally retain
+   * `newsletter_editions` history rather than running `down()` destructively.
+   */
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
       `DROP INDEX IF EXISTS "public"."IDX_newsletter_editions_status_published_at"`,

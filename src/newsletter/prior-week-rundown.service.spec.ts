@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { PriorWeekRundownService } from './prior-week-rundown.service';
 import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.service';
 import { BeehiivService } from './beehiiv.service';
@@ -219,6 +219,127 @@ describe('PriorWeekRundownService', () => {
         'DROP INDEX IF EXISTS "public"."UQ_newsletter_editions_window_key"',
         'DROP TABLE IF EXISTS "newsletter_editions"',
       ]);
+    });
+  });
+
+  describe('Prior-week isolation & future-cutoff regression guards', () => {
+    it('does not mix edition A ledger facts with edition B stats when explicit beehiivPostId is passed', async () => {
+      mockEditionRepository.findOne.mockResolvedValue(null);
+      mockBeehiivService.getPostStats.mockResolvedValue({
+        id: 'post-B',
+        recipients_count: 300,
+        open_rate: 0.5,
+        click_rate: 0.15,
+        total_clicks: 45,
+        unique_clicks: 40,
+        unsubscribes: 0,
+        links: [],
+      });
+
+      const service = new PriorWeekRundownService(
+        mockEditionRepository as any,
+        mockConcertRepository as any,
+        mockBeehiivService as any,
+        feedbackLoopService,
+        undefined,
+      );
+
+      const rundown = await service.compileRundown({
+        beehiivPostId: 'post-B',
+      });
+
+      expect(mockEditionRepository.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            beehiivPostId: 'post-B',
+          }),
+        }),
+      );
+      expect(rundown.verifiedFacts.edition.beehiivPostId).toBe('post-B');
+      expect(rundown.verifiedFacts.edition.windowKey).toBeNull();
+      expect(rundown.verifiedFacts.edition.publishedAt).toBeNull();
+      expect(rundown.verifiedFacts.featuredConcerts).toEqual([]);
+      expect(rundown.verifiedFacts.spotlights).toBeNull();
+      expect(rundown.measuredSignals.beehiiv.postId).toBe('post-B');
+      expect(rundown.measuredSignals.beehiiv.recipientsCount).toBe(300);
+    });
+
+    it('rejects conflicting windowKey and beehiivPostId identifiers', async () => {
+      mockEditionRepository.findOne.mockResolvedValue({
+        id: 'ed_a',
+        windowKey: '2026-12-08',
+        beehiivPostId: 'post-A',
+        status: 'confirmed',
+        featuredConcertIds: [],
+        spotlightMetadata: {},
+        publishedAt: new Date('2026-12-08T15:00:00.000Z'),
+      });
+
+      const service = new PriorWeekRundownService(
+        mockEditionRepository as any,
+        mockConcertRepository as any,
+        mockBeehiivService as any,
+        feedbackLoopService,
+        undefined,
+      );
+
+      await expect(
+        service.compileRundown({
+          windowKey: '2026-12-08',
+          beehiivPostId: 'post-B',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('excludes future scheduled ledger rows (publishedAt > reportingCutoff) and passes cutoff to Beehiiv discovery', async () => {
+      const cutoff = new Date('2026-12-16T12:00:00.000Z');
+      // Even if a mock returns a future row, JS guard rejects it
+      mockEditionRepository.findOne.mockResolvedValue({
+        id: 'ed_future',
+        windowKey: '2026-12-22',
+        beehiivPostId: 'post_future',
+        status: 'confirmed',
+        featuredConcertIds: ['concert_future'],
+        spotlightMetadata: {},
+        publishedAt: new Date('2026-12-22T15:00:00.000Z'),
+      });
+      mockBeehiivService.findLatestConfirmedTuesdayEdition.mockResolvedValue({
+        id: 'post_past_tue',
+        title: 'Sent Tuesday Edition',
+        status: 'confirmed',
+        publish_date: Math.floor(
+          new Date('2026-12-15T15:00:00.000Z').getTime() / 1000,
+        ),
+      });
+      mockBeehiivService.getPostStats.mockResolvedValue({
+        id: 'post_past_tue',
+        recipients_count: 100,
+        open_rate: 0.4,
+        click_rate: 0.1,
+        total_clicks: 10,
+        unique_clicks: 9,
+        unsubscribes: 0,
+        links: [],
+      });
+
+      const service = new PriorWeekRundownService(
+        mockEditionRepository as any,
+        mockConcertRepository as any,
+        mockBeehiivService as any,
+        feedbackLoopService,
+        undefined,
+      );
+
+      const rundown = await service.compileRundown({
+        reportingCutoff: cutoff,
+      });
+
+      expect(
+        mockBeehiivService.findLatestConfirmedTuesdayEdition,
+      ).toHaveBeenCalledWith(undefined, cutoff);
+      expect(rundown.verifiedFacts.edition.source).toBe('beehiiv_discovery');
+      expect(rundown.verifiedFacts.edition.beehiivPostId).toBe('post_past_tue');
+      expect(rundown.verifiedFacts.featuredConcerts).toEqual([]);
     });
   });
 });

@@ -28,9 +28,9 @@ export function createEvaluatePostFeedbackTool(
       // 1. Fetch post stats
       let stats: BeehiivPostStats = {
         id: postId,
-        open_rate: 0,
-        click_rate: 0,
-        total_clicks: 0,
+        open_rate: 'unavailable',
+        click_rate: 'unavailable',
+        total_clicks: 'unavailable',
         links: [],
       };
       try {
@@ -67,10 +67,16 @@ export function createEvaluatePostFeedbackTool(
 
       return evaluatePostFeedbackOutputSchema.parse({
         postId,
-        openRate: typeof stats.open_rate === 'number' ? stats.open_rate : 0,
-        clickRate: typeof stats.click_rate === 'number' ? stats.click_rate : 0,
+        openRate:
+          typeof stats.open_rate === 'number' ? stats.open_rate : 'unavailable',
+        clickRate:
+          typeof stats.click_rate === 'number'
+            ? stats.click_rate
+            : 'unavailable',
         totalClicks:
-          typeof stats.total_clicks === 'number' ? stats.total_clicks : 0,
+          typeof stats.total_clicks === 'number'
+            ? stats.total_clicks
+            : 'unavailable',
         retainedShows: diffReport.retainedShows,
         addedShows: diffReport.addedShows,
         removedShows: diffReport.removedShows,

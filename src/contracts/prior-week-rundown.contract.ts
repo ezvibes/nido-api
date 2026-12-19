@@ -64,9 +64,9 @@ export const RundownBeehiivSignalsSchema = z.object({
   engagementAffinity: z
     .object({
       postId: z.string(),
-      openRate: z.number(),
-      clickRate: z.number(),
-      totalClicks: z.number(),
+      openRate: NumericOrUnavailableSchema,
+      clickRate: NumericOrUnavailableSchema,
+      totalClicks: NumericOrUnavailableSchema,
       ticketLinkClicks: z.number(),
       spotifyClicks: z.number(),
       entityAffinities: z.array(
