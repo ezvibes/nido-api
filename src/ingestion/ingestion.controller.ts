@@ -26,6 +26,7 @@ import { memoryStorage } from 'multer';
 import { UserService } from '../apis/users/user.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { FirebaseAuthGuard } from '../auth/firebase-auth/firebase-auth.guard';
+import { OptionalFirebaseAuthGuard } from '../auth/firebase-auth/optional-firebase-auth.guard';
 import { CreateIngestionJobDto } from './dto/create-ingestion-job.dto';
 import { CreateIngestionUploadDto } from './dto/create-ingestion-upload.dto';
 import { IngestionUploadResponseDto } from './dto/ingestion-response.dto';
@@ -159,17 +160,23 @@ export class IngestionController {
   }
 
   @Get('uploads/:id/image')
+  @UseGuards(OptionalFirebaseAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Stream an uploaded concert flyer image publicly',
+    summary: 'Stream an uploaded concert flyer image',
     description:
-      'Streams the original uploaded flyer image from GCS for public feed display.',
+      'Streams the original uploaded flyer image from GCS. Publicly accessible only when linked to an active, admin-approved concert; otherwise restricted to the original submitter or an admin.',
   })
   @ApiParam({
     name: 'id',
     description: 'Concert upload id',
     example: '87c28620-0a38-4187-89c8-c83a0246e828',
   })
-  async streamUploadImage(@Param('id') id: string, @Res() res: Response) {
-    return this.ingestionService.adminStreamUploadImage(id, res);
+  async streamUploadImage(
+    @Param('id') id: string,
+    @Res() res: Response,
+    @CurrentUser() user?: DecodedIdToken,
+  ) {
+    return this.ingestionService.streamUploadImage(id, res, user);
   }
 }

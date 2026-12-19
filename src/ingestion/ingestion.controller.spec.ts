@@ -6,6 +6,7 @@ describe('IngestionController', () => {
     uploadImage: jest.fn(),
     createJob: jest.fn(),
     getJob: jest.fn(),
+    streamUploadImage: jest.fn(),
   };
   const userService = {
     syncFromToken: jest.fn(),
@@ -87,5 +88,18 @@ describe('IngestionController', () => {
 
     expect(ingestionService.getJob).toHaveBeenCalledWith('job-1', 'uid-1');
     expect(result).toEqual({ id: 'job-1' });
+  });
+
+  it('should delegate upload image streaming with optional current user', async () => {
+    const res = {} as any;
+    const user = { uid: 'uid-1', email: 'user@example.com' } as any;
+
+    await controller.streamUploadImage('upload-1', res, user);
+
+    expect(ingestionService.streamUploadImage).toHaveBeenCalledWith(
+      'upload-1',
+      res,
+      user,
+    );
   });
 });
