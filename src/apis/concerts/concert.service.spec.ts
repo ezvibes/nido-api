@@ -893,8 +893,8 @@ describe('ConcertService', () => {
 
       const result = await service.findOneForViewer('concert-1');
 
-      expect(qb.where).toHaveBeenCalledWith('concert.id = :id', {
-        id: 'concert-1',
+      expect(qb.where).toHaveBeenCalledWith('concert.slug = :slug', {
+        slug: 'concert-1',
       });
       expect(qb.andWhere).toHaveBeenCalledWith(
         'concert.catalogStatus = :activeCatalogStatus',
@@ -916,6 +916,37 @@ describe('ConcertService', () => {
       );
       expect(result).not.toHaveProperty('catalogStatus');
       expect(result).not.toHaveProperty('version');
+    });
+
+    it('matches either UUID or slug when given a UUID in findOneForViewer', async () => {
+      const uuid = '74c3bcf1-f13e-40d6-bf25-3c27954f5f1e';
+      const qb = createQueryBuilderMock();
+      concertRepository.createQueryBuilder.mockReturnValue(qb);
+      qb.getCount.mockResolvedValue(1);
+      qb.getRawAndEntities.mockResolvedValue({
+        entities: [
+          {
+            id: uuid,
+            slug: '2026-08-15-sylvan-esso',
+            title: 'Sylvan Esso',
+            genre: 'Electronic',
+            startsAt: new Date('2026-08-15T23:00:00.000Z'),
+            catalogStatus: ConcertCatalogStatus.ACTIVE,
+            isAdminApproved: true,
+            lineup: [],
+            sets: [],
+          },
+        ],
+        raw: [{ concert_id: uuid }],
+      });
+
+      const result = await service.findOneForViewer(uuid);
+
+      expect(qb.where).toHaveBeenCalledWith(
+        '(concert.id = :id OR concert.slug = :slug)',
+        { id: uuid, slug: uuid },
+      );
+      expect(result.id).toBe(uuid);
     });
 
     it('allows the owner to view their own unapproved active concert', async () => {
@@ -945,8 +976,8 @@ describe('ConcertService', () => {
 
       const result = await service.findOneForViewer('concert-owner-1', owner);
 
-      expect(qb.where).toHaveBeenCalledWith('concert.id = :id', {
-        id: 'concert-owner-1',
+      expect(qb.where).toHaveBeenCalledWith('concert.slug = :slug', {
+        slug: 'concert-owner-1',
       });
       expect(qb.andWhere).toHaveBeenCalledWith(
         '((concert.catalogStatus = :activeCatalogStatus AND concert.isAdminApproved = :isAdminApproved) OR (concert.owner_id = :ownerId AND concert.catalogStatus = :activeCatalogStatus))',
@@ -1157,6 +1188,29 @@ describe('ConcertService', () => {
         '<loc>https://nido-api-9ed65.web.app/concerts/concert-abc</loc>',
       );
       expect(xml).toContain('<lastmod>2026-09-01T12:00:00.000Z</lastmod>');
+    });
+
+    it('emits concert.slug in XML sitemap when present and falls back to PUBLIC_WEB_ORIGIN', async () => {
+      const qb = createQueryBuilderMock();
+      concertRepository.createQueryBuilder.mockReturnValue(qb);
+      configService.get.mockImplementation((key: string) =>
+        key === 'PUBLIC_WEB_ORIGIN' ? 'https://nido.ezvibes.us' : undefined,
+      );
+      qb.getMany.mockResolvedValue([
+        {
+          id: '74c3bcf1-f13e-40d6-bf25-3c27954f5f1e',
+          slug: '2026-09-18-sylvan-esso',
+          startsAt: new Date('2026-09-18T23:30:00.000Z'),
+          updatedAt: new Date('2026-09-01T12:00:00.000Z'),
+        },
+      ]);
+
+      const xml = await service.generatePublicSitemapXml();
+
+      expect(xml).toContain('<loc>https://nido.ezvibes.us/</loc>');
+      expect(xml).toContain(
+        '<loc>https://nido.ezvibes.us/concerts/2026-09-18-sylvan-esso</loc>',
+      );
     });
 
     it('paginates sitemap XML beyond page 1 and omits root URLs on subsequent pages', async () => {

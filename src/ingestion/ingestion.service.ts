@@ -26,6 +26,7 @@ import { IngestionOutbox } from './entities/ingestion-outbox.entity';
 import { IngestionStage } from './interfaces/ingestion-enums';
 import { IngestionJobResponse } from './interfaces/ingestion-job-response.interface';
 import { IngestionUploadResult } from './interfaces/ingestion-upload-result.interface';
+import { generateUniqueConcertSlug } from '../apis/concerts/concert-slug.util';
 import type {
   AdminConcertUploadListItem,
   AdminConcertUploadListResponse,
@@ -682,9 +683,16 @@ export class IngestionService {
       });
     }
 
+    const slug = await generateUniqueConcertSlug(
+      concertRepository,
+      title,
+      parsedStartsAt,
+    );
+
     const concert = concertRepository.create({
       owner: { id: ownerId },
       title,
+      slug,
       genre,
       startsAt: parsedStartsAt,
       endsAt: null,

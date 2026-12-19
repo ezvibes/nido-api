@@ -276,6 +276,41 @@ describe('ConcertDetailPage', () => {
     expect(document.title).toBe('EZ Vibes Concerts');
   });
 
+  it('uses concert.slug for canonical link, og:url, and schema.org url when present', async () => {
+    api.fetchConcertById.mockResolvedValue(
+      buildConcert({
+        id: '74c3bcf1-f13e-40d6-bf25-3c27954f5f1e',
+        slug: '2026-12-22-a-clockwork-christmas',
+      }),
+    );
+
+    const wrapper = mount(ConcertDetailPage, {
+      global: { stubs: routerStubs },
+    });
+    await flushPromises();
+
+    const canonical = document.head.querySelector<HTMLLinkElement>(
+      'link[rel="canonical"]',
+    );
+    expect(canonical?.getAttribute('href')).toContain(
+      '/concerts/2026-12-22-a-clockwork-christmas',
+    );
+
+    const ogUrl = document.head.querySelector<HTMLMetaElement>(
+      'meta[property="og:url"]',
+    );
+    expect(ogUrl?.getAttribute('content')).toContain(
+      '/concerts/2026-12-22-a-clockwork-christmas',
+    );
+
+    const parsed = JSON.parse(
+      document.getElementById('nido-event-jsonld')?.textContent || '{}',
+    );
+    expect(parsed.url).toContain('/concerts/2026-12-22-a-clockwork-christmas');
+
+    wrapper.unmount();
+  });
+
   it('prioritizes clean concert.title over stale JamBase-polluted lineup band names in h1 and document title', async () => {
     api.fetchConcertById.mockResolvedValue(
       buildConcert({

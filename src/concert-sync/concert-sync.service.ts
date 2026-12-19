@@ -9,6 +9,7 @@ import { createHash } from 'crypto';
 import { Between, In, Repository } from 'typeorm';
 import { Concert } from '../apis/concerts/entities/concert.entity';
 import { ConcertCatalogStatus } from '../apis/concerts/entities/concert.entity';
+import { generateUniqueConcertSlug } from '../apis/concerts/concert-slug.util';
 import { CatalogSource } from '../apis/concerts/entities/catalog-source.entity';
 import {
   ConcertBandLineup,
@@ -707,11 +708,18 @@ export class ConcertSyncService {
     const shouldAutoApprove = autoApproveQualified && completeness.isComplete;
 
     if (!concert) {
+      const parsedStartsAt = new Date(extraction.startsAt);
+      const slug = await generateUniqueConcertSlug(
+        this.concertRepository,
+        extraction.title,
+        parsedStartsAt,
+      );
       concert = this.concertRepository.create({
         owner,
         title: extraction.title,
+        slug,
         genre: extraction.genre,
-        startsAt: new Date(extraction.startsAt),
+        startsAt: parsedStartsAt,
         endsAt: extraction.endsAt ? new Date(extraction.endsAt) : null,
         venue: resolvedVenue,
         lineup: buildLineup(),

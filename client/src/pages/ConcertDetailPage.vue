@@ -370,7 +370,7 @@
             <router-link
               v-for="item in relatedConcerts"
               :key="item.id"
-              :to="`/concerts/${item.id}`"
+              :to="getConcertDetailPath(item)"
               class="ez-related-card"
             >
               <div class="ez-related-card__media">
@@ -462,6 +462,7 @@ import {
   buildOutboundTicketUrl,
   computeArtistInitials,
   formatFullVenueAddress,
+  getConcertDetailPath,
   getTonalTileStyle,
   resolveConcertHeadline,
   resolveGenreThemeVariant,
@@ -636,7 +637,7 @@ const canonicalConcertUrl = computed(() => {
       ? window.location.origin
       : 'https://nido-api-9ed65.web.app';
   return concert.value?.id
-    ? `${origin}/concerts/${encodeURIComponent(concert.value.id)}`
+    ? `${origin}${getConcertDetailPath(concert.value)}`
     : `${origin}/concerts`;
 });
 

@@ -17,7 +17,6 @@ import {
   Header,
   HttpCode,
   Param,
-  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -36,10 +35,7 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { ConcertService } from './concert.service';
 import { CreateConcertDto } from './dto/create-concert.dto';
 import { UpdateConcertDto } from './dto/update-concert.dto';
-import {
-  concertSortOptions,
-  ListConcertsDto,
-} from './dto/list-concerts.dto';
+import { concertSortOptions, ListConcertsDto } from './dto/list-concerts.dto';
 import { UserService } from '../users/user.service';
 import {
   ConcertEngagementResponseDto,
@@ -269,20 +265,27 @@ export class ConcertController {
   @Get(':id')
   @UseGuards(OptionalFirebaseAuthGuard)
   @ApiOperation({
-    summary: 'Get one concert by id for public discovery or its owner',
+    summary: 'Get one concert by id or slug for public discovery or its owner',
   })
-  @ApiParam({ name: 'id', description: 'Concert id', example: 'concert-uuid' })
+  @ApiParam({
+    name: 'id',
+    description: 'Concert id or URL slug',
+    example: '2026-06-15-doctor-s-presents-neon-tide',
+  })
   @ApiOkResponse({ type: ConcertResponseDto })
   async getConcert(
     @CurrentUser() user: DecodedIdToken | undefined,
-    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('id') idOrSlug: string,
     @Req() req?: Request,
   ) {
     this.publicReadRateLimiter.enforce(extractClientIp(req));
     const currentUser = user
       ? await this.userService.findExistingFromToken(user)
       : null;
-    return this.concertService.findOneForViewer(id, currentUser ?? undefined);
+    return this.concertService.findOneForViewer(
+      idOrSlug,
+      currentUser ?? undefined,
+    );
   }
 
   @Patch(':id')

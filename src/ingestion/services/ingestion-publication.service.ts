@@ -21,6 +21,7 @@ import { Venue } from '../../apis/venues/entities/venue.entity';
 import { Band } from '../../apis/bands/entities/band.entity';
 import { parseEasternDateTime } from '../../common/concert-time';
 import { IngestionStage } from '../interfaces/ingestion-enums';
+import { generateUniqueConcertSlug } from '../../apis/concerts/concert-slug.util';
 
 export interface PublishCandidateDto {
   title: string;
@@ -261,12 +262,18 @@ export class IngestionPublicationService {
 
     // 3. Create canonical Concert entity
     const concertRepository = manager.getRepository(Concert);
+    const slug = await generateUniqueConcertSlug(
+      concertRepository,
+      dto.title,
+      startsAt,
+    );
 
     const newConcert = concertRepository.create({
       owner: {
         id: job.concertUpload?.uploadedByUserId || reviewedByUserId,
       } as any,
       title: dto.title,
+      slug,
       genre: resolvedGenre,
       venueId: resolvedVenueId ?? undefined,
       venue: resolvedVenueId ? ({ id: resolvedVenueId } as any) : null,

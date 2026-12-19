@@ -169,14 +169,28 @@ describe('ConcertController HTTP contract', () => {
       .expect(429);
   });
 
-  it('validates UUID on GET /concerts/:id and enforces public rate limiting', async () => {
+  it('resolves both UUID and slug on GET /concerts/:id, returns 404 when missing, and enforces public rate limiting', async () => {
     const validConcertId = '74c3bcf1-f13e-40d6-bf25-3c27954f5f1e';
-    concertService.findOneForViewer.mockResolvedValue({
-      id: validConcertId,
-      title: 'Public Show',
+    const validSlug = '2026-12-22-a-clockwork-christmas';
+    concertService.findOneForViewer.mockImplementation(async (idOrSlug) => {
+      if (idOrSlug === validConcertId || idOrSlug === validSlug) {
+        return {
+          id: validConcertId,
+          slug: validSlug,
+          title: 'Public Show',
+        };
+      }
+      const { NotFoundException } = await import('@nestjs/common');
+      throw new NotFoundException('Concert not found');
     });
 
-    await request(app.getHttpServer()).get('/concerts/not-a-uuid').expect(400);
+    await request(app.getHttpServer())
+      .get('/concerts/missing-slug')
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .get(`/concerts/${validSlug}`)
+      .expect(200);
 
     await request(app.getHttpServer())
       .get(`/concerts/${validConcertId}`)

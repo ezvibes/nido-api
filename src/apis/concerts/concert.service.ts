@@ -8,6 +8,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { Concert, ConcertCatalogStatus } from './entities/concert.entity';
+import { generateUniqueConcertSlug, isConcertUuid } from './concert-slug.util';
 import { ConcertUpvote } from './entities/concert-upvote.entity';
 import { Genre } from './entities/genre.entity';
 import { User } from '../users/entities/user.entity';
@@ -193,7 +194,12 @@ export class ConcertService {
 
     const concerts = await this.concertRepository
       .createQueryBuilder('concert')
-      .select(['concert.id', 'concert.updatedAt', 'concert.startsAt'])
+      .select([
+        'concert.id',
+        'concert.slug',
+        'concert.updatedAt',
+        'concert.startsAt',
+      ])
       .where('concert.catalogStatus = :activeCatalogStatus', {
         activeCatalogStatus: ConcertCatalogStatus.ACTIVE,
       })
@@ -230,7 +236,7 @@ export class ConcertService {
           lastModSource instanceof Date
             ? lastModSource.toISOString()
             : new Date(lastModSource).toISOString();
-        const loc = `${normalizedBase}/concerts/${encodeURIComponent(concert.id)}`;
+        const loc = `${normalizedBase}/concerts/${encodeURIComponent(concert.slug || concert.id)}`;
         return `  <url>\n    <loc>${escapeXml(loc)}</loc>\n    <lastmod>${lastMod}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
       }),
     ];
@@ -580,11 +586,20 @@ export class ConcertService {
       });
     }
 
+    const normalizedTitle = this.normalizeRequiredString(dto.title);
+    const parsedStartsAt = new Date(dto.startsAt);
+    const slug = await generateUniqueConcertSlug(
+      this.concertRepository,
+      normalizedTitle,
+      parsedStartsAt,
+    );
+
     const concert = this.concertRepository.create({
       owner,
-      title: this.normalizeRequiredString(dto.title),
+      title: normalizedTitle,
+      slug,
       genre: this.normalizeRequiredString(dto.genre),
-      startsAt: new Date(dto.startsAt),
+      startsAt: parsedStartsAt,
       endsAt: dto.endsAt ? new Date(dto.endsAt) : null,
       venue,
       lineup,
@@ -618,10 +633,17 @@ export class ConcertService {
     return concert;
   }
 
-  async findOneForViewer(id: string, currentUser?: User) {
-    const qb = this.concertRepository
-      .createQueryBuilder('concert')
-      .where('concert.id = :id', { id });
+  async findOneForViewer(idOrSlug: string, currentUser?: User) {
+    const normalizedIdOrSlug = idOrSlug.trim();
+    const qb = this.concertRepository.createQueryBuilder('concert');
+    if (isConcertUuid(normalizedIdOrSlug)) {
+      qb.where('(concert.id = :id OR concert.slug = :slug)', {
+        id: normalizedIdOrSlug,
+        slug: normalizedIdOrSlug,
+      });
+    } else {
+      qb.where('concert.slug = :slug', { slug: normalizedIdOrSlug });
+    }
 
     if (currentUser?.id) {
       qb.andWhere(
@@ -686,6 +708,18 @@ export class ConcertService {
         }
         if (dto.description !== undefined) {
           update.description = this.normalizeOptionalString(dto.description);
+        }
+        if (
+          dto.title !== undefined ||
+          dto.startsAt !== undefined ||
+          !concert.slug
+        ) {
+          update.slug = await generateUniqueConcertSlug(
+            this.concertRepository,
+            update.title ?? concert.title,
+            update.startsAt ?? concert.startsAt,
+            concert.id,
+          );
         }
 
         const claim = await manager
@@ -950,6 +984,18 @@ export class ConcertService {
       update.isFeatured = false;
     } else if (dto.isFeatured !== undefined) {
       update.isFeatured = dto.isFeatured;
+    }
+    if (
+      !concert.slug ||
+      (!concert.isAdminApproved &&
+        (dto.title !== undefined || dto.startsAt !== undefined))
+    ) {
+      update.slug = await generateUniqueConcertSlug(
+        this.concertRepository,
+        update.title ?? concert.title,
+        update.startsAt ?? concert.startsAt,
+        concert.id,
+      );
     }
 
     let resolvedBands: Band[] | undefined;

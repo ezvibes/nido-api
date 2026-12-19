@@ -123,6 +123,7 @@ jobs:
             echo "CONCERT_SYNC_MAX_EVENTS_PER_JOB=${CONCERT_SYNC_MAX_EVENTS_PER_JOB}"
             echo "GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL=${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL}"
             echo "CORS_ORIGINS=${CORS_ORIGINS}"
+            echo "PUBLIC_WEB_ORIGIN=${PUBLIC_WEB_ORIGIN}"
             echo "SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}"
             echo "BEEHIIV_PUBLICATION_ID=${BEEHIIV_PUBLICATION_ID}"
             echo "DB_PASSWORD_SECRET=${DB_PASSWORD_SECRET}"
@@ -206,6 +207,7 @@ jobs:
           : "${CONCERT_SYNC_MAX_EVENTS_PER_JOB:?Missing CONCERT_SYNC_MAX_EVENTS_PER_JOB in deployment config}"
           : "${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:?Missing GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL in deployment config}"
           : "${CORS_ORIGINS:?Missing CORS_ORIGINS in deployment config}"
+          : "${PUBLIC_WEB_ORIGIN:?Missing PUBLIC_WEB_ORIGIN in deployment config}"
           : "${BEEHIIV_PUBLICATION_ID:?Missing BEEHIIV_PUBLICATION_ID in deployment config}"
           node .github/scripts/validate-prod-cors.mjs
           : "${DB_PASSWORD_SECRET:?Missing DB_PASSWORD_SECRET in deployment config}"

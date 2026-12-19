@@ -27,7 +27,7 @@
       </time>
       <h3 class="concert-card__artist">
         <router-link
-          :to="`/concerts/${concert.id}`"
+          :to="getConcertDetailPath(concert)"
           class="concert-card__artist-link"
         >
           {{ artistLabel }}
@@ -111,7 +111,7 @@
       </button>
 
       <router-link
-        :to="`/concerts/${concert.id}`"
+        :to="getConcertDetailPath(concert)"
         class="concert-card__details-link"
       >
         Details →
@@ -129,6 +129,7 @@ import { trackDiscoveryEvent } from '../../utils/analytics';
 import {
   buildOutboundTicketUrl,
   computeArtistInitials,
+  getConcertDetailPath,
   getTonalTileStyle,
   resolveConcertHeadline,
   resolveGenreThemeVariant,

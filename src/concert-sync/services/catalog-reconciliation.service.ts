@@ -16,6 +16,7 @@ import {
   CONCERT_TIME_ZONE,
   parseDateOnlyInTimeZone,
 } from '../../common/concert-time';
+import { generateUniqueConcertSlug } from '../../apis/concerts/concert-slug.util';
 import {
   FeedEventInput,
   FeedSourceIdentity,
@@ -1025,11 +1026,19 @@ export class CatalogReconciliationService {
         'Approval requires a resolved venue and lineup.',
       );
 
+    const parsedStartsAt = new Date(patch.startsAt);
+    const slug = await generateUniqueConcertSlug(
+      this.concertRepository,
+      patch.title,
+      parsedStartsAt,
+    );
+
     const concert = this.concertRepository.create({
       owner: reviewer,
       title: patch.title,
+      slug,
       genre: patch.genre || 'Live Music',
-      startsAt: new Date(patch.startsAt),
+      startsAt: parsedStartsAt,
       endsAt: patch.endsAt ? new Date(patch.endsAt) : null,
       venue: venueEntity,
       description: patch.description || null,

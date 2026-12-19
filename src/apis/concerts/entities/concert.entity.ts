@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   OneToMany,
@@ -36,6 +37,10 @@ export class Concert {
 
   @Column({ type: 'varchar', length: 255 })
   title: string;
+
+  @Index('IDX_concerts_slug', { unique: true })
+  @Column({ type: 'varchar', length: 180, nullable: true })
+  slug?: string | null;
 
   @Column({ type: 'varchar', length: 120 })
   genre: string;
