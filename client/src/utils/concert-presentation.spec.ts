@@ -9,6 +9,7 @@ import {
   computeArtistInitials,
   extractOrderedArtistNames,
   formatFullVenueAddress,
+  getConcertDetailPath,
   resolveDistinctEventTitle,
   resolveGenreThemeVariant,
   sanitizeTicketUrl,
@@ -230,5 +231,18 @@ describe('concert-presentation utilities', () => {
         'https://example.com/concerts/c-draft',
       ),
     ).toBeNull();
+  });
+
+  it('prefers concert.slug over concert.id in getConcertDetailPath', () => {
+    expect(
+      getConcertDetailPath({
+        id: 'concert-42',
+        slug: '2026-12-22-a-clockwork-christmas',
+      }),
+    ).toBe('/concerts/2026-12-22-a-clockwork-christmas');
+
+    expect(getConcertDetailPath({ id: 'concert-42', slug: null })).toBe(
+      '/concerts/concert-42',
+    );
   });
 });

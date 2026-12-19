@@ -190,6 +190,7 @@ export function renderTerraformVars(env) {
         'GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL',
       ),
       CORS_ORIGINS: required(env, 'CORS_ORIGINS'),
+      PUBLIC_WEB_ORIGIN: httpsUrl(env, 'PUBLIC_WEB_ORIGIN'),
       ...(env.SWAGGER_ENABLED?.trim()
         ? {
             SWAGGER_ENABLED:

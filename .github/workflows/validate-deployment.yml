@@ -114,6 +114,7 @@ jobs:
               : "${CONCERT_SYNC_MAX_EVENTS_PER_JOB:?Missing CONCERT_SYNC_MAX_EVENTS_PER_JOB in $config}"
               : "${GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:?Missing GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL in $config}"
               : "${CORS_ORIGINS:?Missing CORS_ORIGINS in $config}"
+              : "${PUBLIC_WEB_ORIGIN:?Missing PUBLIC_WEB_ORIGIN in $config}"
               : "${BEEHIIV_PUBLICATION_ID:?Missing BEEHIIV_PUBLICATION_ID in $config}"
               : "${DB_PASSWORD_SECRET:?Missing DB_PASSWORD_SECRET in $config}"
               : "${FIREBASE_PRIVATE_KEY_SECRET:?Missing FIREBASE_PRIVATE_KEY_SECRET in $config}"

@@ -28,6 +28,7 @@ const deploymentEnv = {
   GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:
     'calendar@project-dev.iam.gserviceaccount.com',
   CORS_ORIGINS: 'https://example.com',
+  PUBLIC_WEB_ORIGIN: 'https://example.com',
   BEEHIIV_PUBLICATION_ID: 'pub_83e3968e-2648-46bd-b71b-ac9a35e4bab4',
   DB_PASSWORD_SECRET: 'db-password:latest',
   FIREBASE_PRIVATE_KEY_SECRET: 'firebase-key:3',
@@ -49,6 +50,7 @@ test('uses the existing deployment config without embedding secret values', () =
     vars.runtime_env.BEEHIIV_PUBLICATION_ID,
     'pub_83e3968e-2648-46bd-b71b-ac9a35e4bab4',
   );
+  assert.equal(vars.runtime_env.PUBLIC_WEB_ORIGIN, 'https://example.com');
   assert.deepEqual(vars.secret_refs.DB_PASSWORD, {
     secret: 'db-password',
     version: 'latest',

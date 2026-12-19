@@ -35,6 +35,7 @@ export interface ConcertSet {
 
 export interface ConcertApiItem {
   id: string;
+  slug?: string | null;
   title: string;
   genre: string;
   startsAt: string;

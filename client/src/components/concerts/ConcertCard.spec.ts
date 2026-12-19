@@ -154,6 +154,22 @@ describe('ConcertCard', () => {
     expect(detailsLink.attributes('href')).toBe('/concerts/concert-42');
   });
 
+  it('uses concert.slug in card links when available', () => {
+    const wrapper = mountCard(
+      buildConcert({
+        id: 'concert-42',
+        slug: '2026-12-22-a-clockwork-christmas',
+      }),
+    );
+
+    expect(wrapper.get('.concert-card__artist-link').attributes('href')).toBe(
+      '/concerts/2026-12-22-a-clockwork-christmas',
+    );
+    expect(wrapper.get('.concert-card__details-link').attributes('href')).toBe(
+      '/concerts/2026-12-22-a-clockwork-christmas',
+    );
+  });
+
   it('orders Top Pick, FREE, and genre tags consistently', () => {
     const wrapper = mountCard(
       buildConcert({

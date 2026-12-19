@@ -13,6 +13,13 @@ export type GenreThemeVariant =
   | 'hiphop'
   | 'default';
 
+export function getConcertDetailPath(
+  concert: Pick<ConcertApiItem, 'id' | 'slug'>,
+): string {
+  const identifier = concert.slug?.trim() || concert.id;
+  return `/concerts/${encodeURIComponent(identifier)}`;
+}
+
 export function sanitizeTicketUrl(rawUrl?: string | null): string | null {
   const raw = rawUrl?.trim();
   if (!raw) return null;

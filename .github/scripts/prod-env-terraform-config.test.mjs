@@ -70,6 +70,7 @@ function assertValidProdConfig(filePath, { requireConcreteValues }) {
   assert.equal(entries.FIREBASE_PROJECT_ID, 'nido-api');
   assert.equal(entries.FIREBASE_HOSTING_SITE, 'nido-api');
   assert.equal(entries.CORS_ORIGINS, 'https://nido.ezvibes.us');
+  assert.equal(entries.PUBLIC_WEB_ORIGIN, 'https://nido.ezvibes.us');
   assert.equal(entries.SWAGGER_ENABLED, 'false');
   assert.equal(entries.DB_MIGRATIONS_RUN, 'false');
   assert.equal(
@@ -201,6 +202,7 @@ test('renderTerraformVars wires SWAGGER_ENABLED and DB_POOL_MAX cleanly', () => 
     GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:
       'sync-doctor-calendar@nido-api.iam.gserviceaccount.com',
     CORS_ORIGINS: 'https://nido.ezvibes.us',
+    PUBLIC_WEB_ORIGIN: 'https://nido.ezvibes.us',
     SWAGGER_ENABLED: 'false',
     BEEHIIV_PUBLICATION_ID: 'pub_83e3968e-2648-46bd-b71b-ac9a35e4bab4',
     DB_PASSWORD_SECRET: 'nido-db-password:1',
@@ -214,6 +216,7 @@ test('renderTerraformVars wires SWAGGER_ENABLED and DB_POOL_MAX cleanly', () => 
   assert.equal(vars.runtime_env.SWAGGER_ENABLED, 'false');
   assert.equal(vars.runtime_env.DB_POOL_MAX, '5');
   assert.equal(vars.runtime_env.CORS_ORIGINS, 'https://nido.ezvibes.us');
+  assert.equal(vars.runtime_env.PUBLIC_WEB_ORIGIN, 'https://nido.ezvibes.us');
 });
 
 test('renderTerraformVars rejects missing or non-https worker endpoints when async dispatch is enabled', () => {
@@ -245,6 +248,7 @@ test('renderTerraformVars rejects missing or non-https worker endpoints when asy
     GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:
       'sync-doctor-calendar@nido-api.iam.gserviceaccount.com',
     CORS_ORIGINS: 'https://nido.ezvibes.us',
+    PUBLIC_WEB_ORIGIN: 'https://nido.ezvibes.us',
     SWAGGER_ENABLED: 'false',
     BEEHIIV_PUBLICATION_ID: 'pub_83e3968e-2648-46bd-b71b-ac9a35e4bab4',
     DB_PASSWORD_SECRET: 'nido-db-password:1',

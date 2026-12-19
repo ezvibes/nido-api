@@ -109,7 +109,7 @@
                 </time>
                 <h3 class="ez-show-row__title">
                   <router-link
-                    :to="`/concerts/${concert.id}`"
+                    :to="getConcertDetailPath(concert)"
                     class="ez-show-row__link"
                   >
                     {{ getConcertHeadline(concert) }}
@@ -135,7 +135,7 @@
                 </a>
                 <router-link
                   v-else
-                  :to="`/concerts/${concert.id}`"
+                  :to="getConcertDetailPath(concert)"
                   class="ez-row-btn ez-row-btn--outline"
                 >
                   View details
@@ -253,6 +253,7 @@ import { mapConcertToListItem, type ConcertListItem } from '../types/concerts';
 import {
   buildOutboundTicketUrl,
   computeArtistInitials,
+  getConcertDetailPath,
   resolveConcertHeadline,
 } from '../utils/concert-presentation';
 

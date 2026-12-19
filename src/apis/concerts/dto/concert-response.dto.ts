@@ -50,6 +50,12 @@ export class ConcertResponseDto {
   @ApiProperty({ example: 'Doctor S Presents: Neon Tide with DJ Luna' })
   title: string;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    example: '2026-06-15-doctor-s-presents-neon-tide-with-dj-luna',
+  })
+  slug?: string | null;
+
   @ApiProperty({ example: 'Electronic' })
   genre: string;
 
