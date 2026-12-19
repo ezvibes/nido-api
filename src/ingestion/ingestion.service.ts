@@ -2,10 +2,12 @@ import { IngestionTasksDispatcherService } from './services/ingestion-tasks-disp
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Storage } from '@google-cloud/storage';
@@ -14,6 +16,7 @@ import { readFileSync } from 'fs';
 import { extname } from 'path';
 import { DataSource, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
+import type { DecodedIdToken } from 'firebase-admin/auth';
 import type { Response } from 'express';
 import { CreateIngestionUploadDto } from './dto/create-ingestion-upload.dto';
 import { ReviewConcertUploadDto } from './dto/review-concert-upload.dto';
@@ -28,7 +31,10 @@ import type {
   AdminConcertUploadListResponse,
 } from './interfaces/admin-concert-upload.interface';
 import { UploadableFile } from './interfaces/uploadable-file.interface';
-import { Concert } from '../apis/concerts/entities/concert.entity';
+import {
+  Concert,
+  ConcertCatalogStatus,
+} from '../apis/concerts/entities/concert.entity';
 import { VenueService } from '../apis/venues/venue.service';
 import { BandService } from '../apis/bands/band.service';
 import { IngestionStateMachineService } from './services/ingestion-state-machine.service';
@@ -703,6 +709,69 @@ export class IngestionService {
       throw new NotFoundException(`Concert upload ${uploadId} not found`);
     }
 
+    return this.streamUploadToResponse(upload, res);
+  }
+
+  async streamUploadImage(
+    uploadId: string,
+    res: Response,
+    user?: DecodedIdToken,
+  ): Promise<void> {
+    const upload = await this.concertUploadRepository.findOne({
+      where: { id: uploadId },
+      relations: { concert: true },
+    });
+
+    if (!upload) {
+      throw new NotFoundException(`Concert upload ${uploadId} not found`);
+    }
+
+    const isPublicApproved =
+      Boolean(upload.concert) &&
+      upload.concert?.catalogStatus === ConcertCatalogStatus.ACTIVE &&
+      upload.concert?.isAdminApproved === true;
+
+    if (!isPublicApproved) {
+      if (!user) {
+        throw new UnauthorizedException(
+          'Authentication required to view this upload.',
+        );
+      }
+
+      const isOwner = Boolean(user.uid && upload.uploadedByUid === user.uid);
+      const isAdmin = this.isAdminUser(user);
+
+      if (!isOwner && !isAdmin) {
+        throw new ForbiddenException(
+          'You do not have permission to view this upload.',
+        );
+      }
+    }
+
+    return this.streamUploadToResponse(upload, res);
+  }
+
+  private isAdminUser(user?: DecodedIdToken): boolean {
+    const email = user?.email?.trim().toLowerCase();
+    if (!email || user?.email_verified === false) {
+      return false;
+    }
+
+    const configured = this.configService.get<string>('ADMIN_EMAILS');
+    const allowedEmails = new Set(
+      (configured?.trim()
+        ? configured.split(',').map((value) => value.trim().toLowerCase())
+        : ['ezvibesinc@gmail.com']
+      ).filter(Boolean),
+    );
+
+    return allowedEmails.has(email);
+  }
+
+  private async streamUploadToResponse(
+    upload: ConcertUpload,
+    res: Response,
+  ): Promise<void> {
     try {
       res.setHeader('Content-Type', upload.mimeType);
       res.setHeader(

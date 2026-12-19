@@ -6,14 +6,20 @@ import { DataSource } from 'typeorm';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { PassThrough } from 'stream';
 import { IngestionService } from './ingestion.service';
 import { ConcertUpload } from './entities/concert-upload.entity';
 import { IngestionJob } from './entities/ingestion-job.entity';
 import { UploadableFile } from './interfaces/uploadable-file.interface';
-import { Concert } from '../apis/concerts/entities/concert.entity';
+import {
+  Concert,
+  ConcertCatalogStatus,
+} from '../apis/concerts/entities/concert.entity';
 import { VenueService } from '../apis/venues/venue.service';
 import { BandService } from '../apis/bands/band.service';
 import { IngestionStateMachineService } from './services/ingestion-state-machine.service';
@@ -113,6 +119,7 @@ describe('IngestionService', () => {
           useValue: {
             get: jest.fn((key: string) => {
               if (key === 'GCS_INGESTION_BUCKET') return 'test-bucket';
+              if (key === 'ADMIN_EMAILS') return 'admin@example.com';
               return undefined;
             }),
           },
@@ -799,5 +806,255 @@ describe('IngestionService', () => {
       BadRequestException,
     );
     expect(concertUploadRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  describe('streamUploadImage', () => {
+    const createMockResponse = () => {
+      const headers = new Map<string, string>();
+      const res = new PassThrough() as PassThrough & {
+        setHeader: (name: string, value: string) => void;
+        headers: Map<string, string>;
+      };
+      res.headers = headers;
+      res.setHeader = jest.fn((name: string, value: string) => {
+        headers.set(name, value);
+      });
+      return res;
+    };
+
+    const mockGcsStream = (payload = 'image-bytes') => {
+      const readStream = new PassThrough();
+      const fileMock = {
+        createReadStream: jest.fn(() => {
+          process.nextTick(() => {
+            readStream.end(Buffer.from(payload));
+          });
+          return readStream;
+        }),
+      };
+      const bucketMock = {
+        file: jest.fn().mockReturnValue(fileMock),
+      };
+      (service as any).storage = {
+        bucket: jest.fn().mockReturnValue(bucketMock),
+      };
+      return { bucketMock, fileMock };
+    };
+
+    it('throws NotFoundException when upload does not exist', async () => {
+      concertUploadRepository.findOne.mockResolvedValue(null);
+      const res = createMockResponse();
+
+      await expect(
+        service.streamUploadImage('missing-upload', res as any, undefined),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('allows anonymous callers to stream an upload linked to an active, admin-approved concert', async () => {
+      concertUploadRepository.findOne.mockResolvedValue({
+        id: 'upload-approved',
+        bucket: 'test-bucket',
+        objectName: 'ingestion/uploads/approved.jpg',
+        mimeType: 'image/jpeg',
+        originalFilename: 'approved-poster.jpg',
+        uploadedByUid: 'owner-uid',
+        reviewStatus: 'approved',
+        concertId: 'concert-1',
+        concert: {
+          id: 'concert-1',
+          catalogStatus: ConcertCatalogStatus.ACTIVE,
+          isAdminApproved: true,
+        },
+      });
+      const { bucketMock, fileMock } = mockGcsStream();
+      const res = createMockResponse();
+
+      await service.streamUploadImage('upload-approved', res as any, undefined);
+
+      expect(concertUploadRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 'upload-approved' },
+        relations: { concert: true },
+      });
+      expect(res.headers.get('Content-Type')).toBe('image/jpeg');
+      expect(res.headers.get('Content-Disposition')).toBe(
+        'inline; filename="approved-poster.jpg"',
+      );
+      expect(res.headers.get('Cache-Control')).toBe('private, max-age=60');
+      expect(bucketMock.file).toHaveBeenCalledWith(
+        'ingestion/uploads/approved.jpg',
+      );
+      expect(fileMock.createReadStream).toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'pending unlinked upload',
+        {
+          reviewStatus: 'submitted',
+          concertId: null,
+          concert: null,
+        },
+      ],
+      [
+        'rejected upload',
+        {
+          reviewStatus: 'rejected',
+          concertId: null,
+          concert: null,
+        },
+      ],
+      [
+        'linked concert not admin-approved',
+        {
+          reviewStatus: 'submitted',
+          concertId: 'concert-2',
+          concert: {
+            id: 'concert-2',
+            catalogStatus: ConcertCatalogStatus.ACTIVE,
+            isAdminApproved: false,
+          },
+        },
+      ],
+      [
+        'linked concert hidden',
+        {
+          reviewStatus: 'approved',
+          concertId: 'concert-3',
+          concert: {
+            id: 'concert-3',
+            catalogStatus: ConcertCatalogStatus.HIDDEN,
+            isAdminApproved: true,
+          },
+        },
+      ],
+    ])(
+      'throws UnauthorizedException for anonymous access to %s',
+      async (_label, overrides) => {
+        concertUploadRepository.findOne.mockResolvedValue({
+          id: 'upload-private',
+          bucket: 'test-bucket',
+          objectName: 'ingestion/uploads/private.jpg',
+          mimeType: 'image/jpeg',
+          originalFilename: 'private.jpg',
+          uploadedByUid: 'owner-uid',
+          ...overrides,
+        });
+        const res = createMockResponse();
+
+        await expect(
+          service.streamUploadImage('upload-private', res as any, undefined),
+        ).rejects.toBeInstanceOf(UnauthorizedException);
+      },
+    );
+
+    it('throws ForbiddenException when a different non-admin user accesses a private upload', async () => {
+      concertUploadRepository.findOne.mockResolvedValue({
+        id: 'upload-private',
+        bucket: 'test-bucket',
+        objectName: 'ingestion/uploads/private.jpg',
+        mimeType: 'image/jpeg',
+        originalFilename: 'private.jpg',
+        uploadedByUid: 'owner-uid',
+        reviewStatus: 'submitted',
+        concertId: null,
+        concert: null,
+      });
+      const res = createMockResponse();
+
+      await expect(
+        service.streamUploadImage(
+          'upload-private',
+          res as any,
+          {
+            uid: 'other-uid',
+            email: 'other@example.com',
+            email_verified: true,
+          } as any,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('throws ForbiddenException when an admin email is unverified', async () => {
+      concertUploadRepository.findOne.mockResolvedValue({
+        id: 'upload-private',
+        bucket: 'test-bucket',
+        objectName: 'ingestion/uploads/private.jpg',
+        mimeType: 'image/jpeg',
+        originalFilename: 'private.jpg',
+        uploadedByUid: 'owner-uid',
+        reviewStatus: 'submitted',
+        concertId: null,
+        concert: null,
+      });
+      const res = createMockResponse();
+
+      await expect(
+        service.streamUploadImage(
+          'upload-private',
+          res as any,
+          {
+            uid: 'other-uid',
+            email: 'admin@example.com',
+            email_verified: false,
+          } as any,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('allows the original submitter to stream their own pending or rejected upload', async () => {
+      concertUploadRepository.findOne.mockResolvedValue({
+        id: 'upload-owner',
+        bucket: 'test-bucket',
+        objectName: 'ingestion/uploads/owner.png',
+        mimeType: 'image/png',
+        originalFilename: 'owner.png',
+        uploadedByUid: 'owner-uid',
+        reviewStatus: 'rejected',
+        concertId: null,
+        concert: null,
+      });
+      mockGcsStream();
+      const res = createMockResponse();
+
+      await service.streamUploadImage(
+        'upload-owner',
+        res as any,
+        {
+          uid: 'owner-uid',
+          email: 'owner@example.com',
+          email_verified: true,
+        } as any,
+      );
+
+      expect(res.headers.get('Content-Type')).toBe('image/png');
+    });
+
+    it('allows an admin to stream a pending, rejected, or unlinked upload', async () => {
+      concertUploadRepository.findOne.mockResolvedValue({
+        id: 'upload-admin',
+        bucket: 'test-bucket',
+        objectName: 'ingestion/uploads/admin.webp',
+        mimeType: 'image/webp',
+        originalFilename: 'admin.webp',
+        uploadedByUid: 'owner-uid',
+        reviewStatus: 'rejected',
+        concertId: null,
+        concert: null,
+      });
+      mockGcsStream();
+      const res = createMockResponse();
+
+      await service.streamUploadImage(
+        'upload-admin',
+        res as any,
+        {
+          uid: 'admin-uid',
+          email: 'ADMIN@EXAMPLE.COM',
+          email_verified: true,
+        } as any,
+      );
+
+      expect(res.headers.get('Content-Type')).toBe('image/webp');
+    });
   });
 });
