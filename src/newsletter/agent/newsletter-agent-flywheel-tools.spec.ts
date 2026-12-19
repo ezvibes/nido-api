@@ -138,6 +138,32 @@ describe('Newsletter Agent Flywheel ADK Tools', () => {
     expect(result.retainedShows).toContain('Big Something');
   });
 
+  it('createEvaluatePostFeedbackTool preserves unavailable stats instead of coercing to 0', async () => {
+    (mockBeehiiv.getPostStats as jest.Mock).mockResolvedValueOnce({
+      id: 'p_unavail',
+      open_rate: 'unavailable',
+      click_rate: 'unavailable',
+      total_clicks: 'unavailable',
+      links: [],
+    });
+
+    const tool = createEvaluatePostFeedbackTool(
+      mockBeehiiv as unknown as BeehiivService,
+      mockFeedback as unknown as NewsletterFeedbackLoopService,
+    );
+    const result: any = await tool.runAsync({
+      args: {
+        postId: 'p_unavail',
+      },
+      toolContext: {} as Context,
+    });
+
+    expect(result.postId).toBe('p_unavail');
+    expect(result.openRate).toBe('unavailable');
+    expect(result.clickRate).toBe('unavailable');
+    expect(result.totalClicks).toBe('unavailable');
+  });
+
   it('NewsletterAgentToolRegistry registers all flywheel tools when provided', () => {
     const mockCatalog: any = {};
     const mockCoBill: any = {};

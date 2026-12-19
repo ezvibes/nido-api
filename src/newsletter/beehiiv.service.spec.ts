@@ -230,6 +230,214 @@ describe('BeehiivService', () => {
       expect(result.total_clicks).toBe(120);
       expect(result.links).toHaveLength(1);
     });
+
+    it('preserves genuine numeric 0 values while normalizing missing or null fields to unavailable', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_zero_and_missing',
+            stats: {
+              recipients_count: 0,
+              open_rate: 0,
+              click_rate: null,
+              total_clicks: 0,
+              // unique_clicks omitted
+              unsubscribes: 0,
+            },
+          },
+        }),
+      });
+
+      const result = await service.getPostStats('post_zero_and_missing');
+
+      expect(result).toEqual({
+        id: 'post_zero_and_missing',
+        recipients_count: 0,
+        open_rate: 0,
+        click_rate: 'unavailable',
+        total_clicks: 0,
+        unique_clicks: 'unavailable',
+        unsubscribes: 0,
+        links: [],
+      });
+    });
+
+    it('normalizes empty stats object to unavailable instead of coercing to 0', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_empty_stats',
+            stats: {},
+          },
+        }),
+      });
+
+      const result = await service.getPostStats('post_empty_stats');
+
+      expect(result).toEqual({
+        id: 'post_empty_stats',
+        recipients_count: 'unavailable',
+        open_rate: 'unavailable',
+        click_rate: 'unavailable',
+        total_clicks: 'unavailable',
+        unique_clicks: 'unavailable',
+        unsubscribes: 'unavailable',
+        links: [],
+      });
+    });
+
+    it('normalizes tier-restricted 403 responses to unavailable for all stats fields', async () => {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 403,
+        text: async () => 'Forbidden: stats require higher plan tier',
+      });
+
+      const result = await service.getPostStats('post_tier_403');
+
+      expect(result).toEqual({
+        id: 'post_tier_403',
+        recipients_count: 'unavailable',
+        open_rate: 'unavailable',
+        click_rate: 'unavailable',
+        total_clicks: 'unavailable',
+        unique_clicks: 'unavailable',
+        unsubscribes: 'unavailable',
+        links: [],
+      });
+    });
+  });
+
+  describe('listPosts & findLatestConfirmedTuesdayEdition', () => {
+    it('lists posts with status, limit, order_by, and direction query params', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              id: 'post_tue_1',
+              title: 'EZ Vibes Weekly Top Picks',
+              status: 'confirmed',
+              publish_date: 1765285200, // Tue Dec 9, 2025 10:00:00 EST
+            },
+          ],
+        }),
+      });
+
+      const posts = await service.listPosts({
+        status: 'confirmed',
+        limit: 10,
+        orderBy: 'publish_date',
+        direction: 'desc',
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.beehiiv.com/v2/publications/pub_12345/posts?status=confirmed&limit=10&order_by=publish_date&direction=desc',
+        expect.objectContaining({ method: 'GET' }),
+      );
+      expect(posts).toHaveLength(1);
+      expect(posts[0].id).toBe('post_tue_1');
+    });
+
+    it('discovers the most recent confirmed Tuesday Beehiiv edition in America/New_York time', async () => {
+      // 2026-12-16 15:00:00 UTC = Wed Dec 16 2026 10:00 EST
+      const wednesdayTs = Math.floor(Date.UTC(2026, 11, 16, 15, 0, 0) / 1000);
+      // 2026-12-15 15:00:00 UTC = Tue Dec 15 2026 10:00 EST
+      const tuesdayTs = Math.floor(Date.UTC(2026, 11, 15, 15, 0, 0) / 1000);
+      // 2026-12-08 15:00:00 UTC = Tue Dec 8 2026 10:00 EST
+      const olderTuesdayTs = Math.floor(Date.UTC(2026, 11, 8, 15, 0, 0) / 1000);
+
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              id: 'post_wed_special',
+              title: 'Wednesday Bonus',
+              status: 'confirmed',
+              publish_date: wednesdayTs,
+            },
+            {
+              id: 'post_tue_latest',
+              title: 'Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: tuesdayTs,
+            },
+            {
+              id: 'post_tue_older',
+              title: 'Older Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: olderTuesdayTs,
+            },
+          ],
+        }),
+      });
+
+      const edition = await service.findLatestConfirmedTuesdayEdition();
+
+      expect(edition?.id).toBe('post_tue_latest');
+      expect(edition?.title).toBe('Tuesday Top Picks');
+    });
+
+    it('returns null when no confirmed Tuesday edition is present', async () => {
+      const fridayTs = Math.floor(Date.UTC(2026, 11, 18, 15, 0, 0) / 1000);
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              id: 'post_fri',
+              title: 'Friday Note',
+              status: 'confirmed',
+              publish_date: fridayTs,
+            },
+          ],
+        }),
+      });
+
+      const edition = await service.findLatestConfirmedTuesdayEdition();
+      expect(edition).toBeNull();
+    });
+
+    it('excludes future scheduled confirmed Tuesday posts after reportingCutoff', async () => {
+      const cutoff = new Date(Date.UTC(2026, 11, 16, 12, 0, 0)); // Wed Dec 16 2026 12:00 UTC
+      const futureTuesdayTs = Math.floor(
+        Date.UTC(2026, 11, 22, 15, 0, 0) / 1000, // Tue Dec 22 2026 (scheduled future)
+      );
+      const pastTuesdayTs = Math.floor(
+        Date.UTC(2026, 11, 15, 15, 0, 0) / 1000, // Tue Dec 15 2026 (already sent)
+      );
+
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              id: 'post_tue_scheduled_future',
+              title: 'Future Scheduled Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: futureTuesdayTs,
+            },
+            {
+              id: 'post_tue_past',
+              title: 'Sent Tuesday Top Picks',
+              status: 'confirmed',
+              publish_date: pastTuesdayTs,
+            },
+          ],
+        }),
+      });
+
+      const edition = await service.findLatestConfirmedTuesdayEdition(
+        undefined,
+        cutoff,
+      );
+
+      expect(edition?.id).toBe('post_tue_past');
+      expect(edition?.title).toBe('Sent Tuesday Top Picks');
+    });
   });
 
   describe('subscribeEmail', () => {
