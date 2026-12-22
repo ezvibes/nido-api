@@ -58,8 +58,9 @@ export interface CompiledNewsletterDraft {
 export const CANONICAL_CO_AUTHORS = ['Evan Bonertz', 'Camille Tate'] as const;
 
 const RAW_HTML_TAG_REGEX = /<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s[^>]*)?\/?>/;
+const VIBE_LABEL_REGEX = /[*_]{1,3}The Vibe:[*_]{1,3}/i;
 const PARENTHETICAL_SHOWTIME_IN_VIBE_REGEX =
-  /\(([^)]*(?:\bdoors?\b|\bshow\b)[^)]*\d{1,2}(?::\d{2})?\s*(?:AM|PM)?[^)]*)\)\s*$/i;
+  /\s*\(([^)]*(?:\bdoors?\b|\bshow\b)[^)]*\d{1,2}(?::\d{2})?\s*(?:AM|PM)?[^)]*)\)(?=[*_]*\s*$)/i;
 const CTA_LINK_LINE_REGEX =
   /^\s*(?:\*\*|__)?\[(?:\*\*|__)?([^\]]+?)(?:\*\*|__)?\]\((https?:\/\/[^)\s]+)\)(?:\*\*|__)?\s*$/i;
 const CTA_TEXT_REGEX =
@@ -68,6 +69,10 @@ const TOP_PICKS_HEADING_REGEX =
   /^#{2,4}\s+(?:\d+\.\s+)?Top\s+Picks(?::|\s+Schedule|\b)/i;
 const POLL_HEADING_REGEX =
   /^#{2,4}\s+(?:\d+\.\s+)?(?:Weekly\s+Community\s+)?Poll\b/i;
+const TOP_PICKS_BILL_LINE_REGEX = /^[*_]*\[.+?\]\((?:https?:\/\/|#)[^)]*\)/;
+const LINEUP_WITH_SEPARATOR_REGEX = /(?:^|[\s,(])(?:w\/|with)(?=[\s.,)]|$)/i;
+const BOLD_ALL_CAPS_DATE_REGEX =
+  /^[*_]{2}(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\b[^a-z]*[*_]{2}$/;
 
 /**
  * Formats extracted door/show time text into canonical `Doors X:XX PM / Show X:XX PM` syntax.
@@ -107,7 +112,7 @@ export function normalizeDraftShowtimes(markdown: string): string {
 
   for (let i = 0; i < output.length; i++) {
     const line = output[i];
-    if (!/\*{1,3}The Vibe:\*{1,3}/i.test(line)) {
+    if (!VIBE_LABEL_REGEX.test(line)) {
       continue;
     }
 
@@ -119,6 +124,7 @@ export function normalizeDraftShowtimes(markdown: string): string {
     const formattedTime = formatShowtimeSegment(match[1]);
     output[i] = line
       .replace(PARENTHETICAL_SHOWTIME_IN_VIBE_REGEX, '')
+      .replace(/\s+([*_]+)$/, '$1')
       .replace(/\s+$/, '');
 
     // Attach to the nearest preceding non-empty venue line
@@ -128,7 +134,7 @@ export function normalizeDraftShowtimes(markdown: string): string {
       if (
         prev.startsWith('#') ||
         prev.startsWith('[') ||
-        /\*{1,3}The Vibe:\*{1,3}/i.test(prev)
+        VIBE_LABEL_REGEX.test(prev)
       ) {
         break;
       }
@@ -182,7 +188,7 @@ export function lintShowtimeSyntax(markdown: string): string[] {
 
   lines.forEach((line, index) => {
     if (
-      /\*{1,3}The Vibe:\*{1,3}/i.test(line) &&
+      VIBE_LABEL_REGEX.test(line) &&
       PARENTHETICAL_SHOWTIME_IN_VIBE_REGEX.test(line)
     ) {
       errors.push(
@@ -223,6 +229,166 @@ export function lintEditorialCoAuthors(
 }
 
 /**
+ * Production Editorial Benchmark Linter (warnings):
+ * - Update word count > 140 words
+ * - Featured Show word count > 120 words
+ * - ALL CAPS date headers inside Top Picks
+ * - "w/" or "with" lineup separators inside Top Picks (should be comma-separated)
+ * - *The Vibe:* exceeding 22 words or multiple sentences
+ * - Generic fluff poll questions
+ */
+export function lintEditorialBenchmark(markdown: string): string[] {
+  const warnings: string[] = [];
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+
+  let currentSection = '';
+  let featuredShowHeaderMetaSkipped = 0;
+  const sectionWordCounts: Record<string, number> = {};
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^#{2,4}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#+\s+/, '').trim();
+      if (/EZ Vibes Update/i.test(headingText)) {
+        currentSection = 'update';
+      } else if (/Featured Show/i.test(headingText)) {
+        currentSection = 'featured_show';
+        featuredShowHeaderMetaSkipped = 0;
+      } else if (/Top Picks/i.test(headingText)) {
+        currentSection = 'top_picks';
+      } else if (/Poll/i.test(headingText)) {
+        currentSection = 'poll';
+      } else if (
+        currentSection === 'top_picks' &&
+        /^(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\b/.test(
+          headingText,
+        )
+      ) {
+        warnings.push(
+          `Benchmark (line ${i + 1}): Date header "${headingText}" uses ALL CAPS; use Title Case H3 (e.g. "### Friday, April 24").`,
+        );
+      } else if (
+        !(
+          currentSection === 'top_picks' &&
+          /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(
+            headingText,
+          )
+        )
+      ) {
+        currentSection = 'other';
+      }
+      continue;
+    }
+
+    if (
+      (currentSection === 'update' || currentSection === 'featured_show') &&
+      trimmed &&
+      trimmed !== '---' &&
+      !trimmed.startsWith('`[') &&
+      !trimmed.startsWith('>') &&
+      !trimmed.startsWith('-') &&
+      !CTA_LINK_LINE_REGEX.test(trimmed)
+    ) {
+      // Exclude the 2 Featured Show metadata header lines (bold title line + date/venue bullet line)
+      if (
+        currentSection === 'featured_show' &&
+        featuredShowHeaderMetaSkipped < 2 &&
+        (sectionWordCounts.featured_show ?? 0) === 0
+      ) {
+        const isBoldTitleLine = /^\*\*[^*]+\*\*$/.test(trimmed);
+        const isDateVenueMetaLine =
+          trimmed.includes('•') ||
+          /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(
+            trimmed,
+          );
+        if (isBoldTitleLine || isDateVenueMetaLine) {
+          featuredShowHeaderMetaSkipped += 1;
+          continue;
+        }
+      }
+
+      const words = trimmed.split(/\s+/).filter(Boolean).length;
+      sectionWordCounts[currentSection] =
+        (sectionWordCounts[currentSection] ?? 0) + words;
+    }
+
+    if (currentSection === 'top_picks') {
+      if (BOLD_ALL_CAPS_DATE_REGEX.test(trimmed)) {
+        const plainDate = trimmed.replace(/^[*_]+|[*_]+$/g, '').trim();
+        warnings.push(
+          `Benchmark (line ${i + 1}): Date header "${plainDate}" uses ALL CAPS; use Title Case H3 (e.g. "### Friday, April 24").`,
+        );
+      }
+
+      if (TOP_PICKS_BILL_LINE_REGEX.test(trimmed)) {
+        // Strip markdown link URLs first so URLs containing "with" never false-positive.
+        const textWithoutUrls = trimmed.replace(/\]\([^)]*\)/g, ']');
+        if (LINEUP_WITH_SEPARATOR_REGEX.test(textWithoutUrls)) {
+          warnings.push(
+            `Benchmark (line ${i + 1}): Top Picks artist bill uses "w/" or "with"; use comma-separated artist bills instead.`,
+          );
+        }
+      }
+
+      if (VIBE_LABEL_REGEX.test(trimmed)) {
+        const vibeBody = trimmed
+          .replace(/^.*?[*_]{1,3}The Vibe:[*_]{1,3}\s*/i, '')
+          .replace(/^[*_]+|[*_]+$/g, '')
+          .trim();
+        const vibeWords = vibeBody.split(/\s+/).filter(Boolean).length;
+        if (vibeWords > 22) {
+          warnings.push(
+            `Benchmark (line ${i + 1}): "The Vibe" is ${vibeWords} words (target 12-22 words max, 1 crisp sentence).`,
+          );
+        }
+
+        const withoutAbbreviations = vibeBody.replace(
+          /\b(?:Dr|St|Mr|Mrs|Ms|Jr|Sr|vs|ft|feat|No)\./gi,
+          (abbrev) => abbrev.replace('.', ''),
+        );
+        const sentenceCount = withoutAbbreviations
+          .split(/[.!?]+(?:\s+|$)/)
+          .map((part) => part.trim())
+          .filter(Boolean).length;
+        if (sentenceCount > 1) {
+          warnings.push(
+            `Benchmark (line ${i + 1}): "The Vibe" has ${sentenceCount} sentences (target 1 crisp sentence, 12-22 words max).`,
+          );
+        }
+      }
+    }
+
+    if (currentSection === 'poll') {
+      const cleanedPollLine = trimmed.replace(/^[*_]+|[*_]+$/g, '').trim();
+      if (
+        cleanedPollLine.endsWith('?') &&
+        /how are you feeling|what's your vibe|how was your week/i.test(
+          cleanedPollLine,
+        )
+      ) {
+        warnings.push(
+          `Benchmark (line ${i + 1}): Poll question looks generic ("${cleanedPollLine}"); use a high-signal Ticket Intent or Regional Guide poll.`,
+        );
+      }
+    }
+  }
+
+  if ((sectionWordCounts.update ?? 0) > 140) {
+    warnings.push(
+      `Benchmark: "The EZ Vibes Update" is ${sectionWordCounts.update} words (target 90-140 words max).`,
+    );
+  }
+  if ((sectionWordCounts.featured_show ?? 0) > 120) {
+    warnings.push(
+      `Benchmark: "Featured Show" is ${sectionWordCounts.featured_show} words (target 80-120 words max).`,
+    );
+  }
+
+  return warnings;
+}
+
+/**
  * Runs all pre-flight lint checks on a compiled newsletter draft.
  */
 export function runNewsletterPreflightLint(input: {
@@ -236,7 +402,7 @@ export function runNewsletterPreflightLint(input: {
     ...lintEditorialCoAuthors(input.markdown, input.authors),
   ];
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...lintEditorialBenchmark(input.markdown)];
   const htmlBlocks = input.blocks.filter((b) => b.type === 'html');
   if (htmlBlocks.length === 0) {
     warnings.push('No HTML content blocks were generated.');
@@ -357,10 +523,10 @@ function splitIntoSections(markdown: string): ParsedSection[] {
       continue;
     }
 
-    // Major section heading (### or ####), excluding date subheadings inside Top Picks
-    const isMajorHeading = /^#{3,4}\s+/.test(trimmed);
+    // Major section heading (##, ###, or ####), excluding date subheadings inside Top Picks
+    const isMajorHeading = /^#{2,4}\s+/.test(trimmed);
     const isDateSubheading =
-      /^#{3,4}\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(
+      /^#{2,4}\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(
         trimmed,
       );
 
@@ -401,8 +567,13 @@ function compileStandardSectionBlocks(
     const nonEmptyLines = section.lines.map((l) => l.trim()).filter(Boolean);
     const questionLine =
       nonEmptyLines
-        .find((l) => l.startsWith('#') || l.endsWith('?'))
-        ?.replace(/^#+\s+/, '') || 'Which show are you hitting this week?';
+        .find((l) => {
+          const cleaned = l.replace(/^[*_]+|[*_]+$/g, '').trim();
+          return l.startsWith('#') || cleaned.endsWith('?');
+        })
+        ?.replace(/^#+\s+/, '')
+        .replace(/^[*_]+|[*_]+$/g, '')
+        .trim() || 'Which show are you hitting this week?';
     const options = nonEmptyLines
       .filter((l) => /^[-*]\s+/.test(l))
       .map((l) =>

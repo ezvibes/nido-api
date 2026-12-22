@@ -27,6 +27,23 @@ export class NewsletterEdition {
   })
   beehiivPostId?: string | null;
 
+  @Column({ name: 'draft_staging_owner', type: 'uuid', nullable: true })
+  draftStagingOwner?: string | null;
+
+  @Column({
+    name: 'draft_staging_expires_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  draftStagingExpiresAt?: Date | null;
+
+  @Column({
+    name: 'beehiiv_create_attempted_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  beehiivCreateAttemptedAt?: Date | null;
+
   @Column({ type: 'varchar', length: 32, default: 'draft' })
   status: NewsletterEditionStatus;
 

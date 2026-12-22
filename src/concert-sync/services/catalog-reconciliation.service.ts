@@ -121,7 +121,10 @@ export class CatalogReconciliationService {
    * 4. Updates and STATUS:CANCELLED produce reviewable proposals with field diffs.
    * 5. Rules-first verification; Gemini called strictly on ambiguous tail (capped at 15).
    */
-  async reconcileFeedEvent(rawInput: ReconciliationAdditionInput): Promise<{
+  async reconcileFeedEvent(
+    rawInput: ReconciliationAdditionInput,
+    options?: { deterministicOnly?: boolean },
+  ): Promise<{
     proposal: CatalogChangeProposal;
     isDuplicate: boolean;
   }> {
@@ -169,6 +172,7 @@ export class CatalogReconciliationService {
         const patch = await this.buildProposedPatchWithVerification(
           input.event,
           targetConcert,
+          options?.deterministicOnly,
         );
         const provenance = this.buildProvenance(
           input.source,
@@ -237,6 +241,7 @@ export class CatalogReconciliationService {
     } = await this.buildProposedPatchWithVerification(
       input.event,
       targetConcert,
+      options?.deterministicOnly,
     );
 
     const provenance = this.buildProvenance(
@@ -663,6 +668,7 @@ export class CatalogReconciliationService {
   private async buildProposedPatchWithVerification(
     event: FeedEventInput,
     targetConcert?: Concert | null,
+    deterministicOnly = false,
   ): Promise<{
     patch: ProposedConcertPatch;
     fieldDiffs: Record<string, { oldValue: unknown; newValue: unknown }>;
@@ -713,8 +719,9 @@ export class CatalogReconciliationService {
     heuristicConfidence = Math.max(0, Math.min(1, heuristicConfidence));
 
     // 2. Strict AI Gating Predicate:
-    // Invoke Gemini strictly on the ambiguous tail (< 10%)
+    // Invoke Gemini strictly on the ambiguous tail (< 10%), disabled when deterministicOnly === true
     const shouldInvokeGemini =
+      !deterministicOnly &&
       Boolean(this.geminiExtractor?.isGeminiEnabled?.()) &&
       (!venueResolved ||
         artistNames.length === 0 ||

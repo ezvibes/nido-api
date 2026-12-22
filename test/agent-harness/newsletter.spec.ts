@@ -280,14 +280,9 @@ describe('Offline newsletter fixture replay', () => {
             body_content: expectedHtml,
             post_template_id:
               'post_template_8ab6a846-90c0-4a8a-8445-713dc8174a18',
-            blocks: [
-              {
-                type: 'html',
-                html: expectedHtml,
-              },
-            ],
           });
-          expect(transport.drafts[0].blocks[0].html).toMatch(/<h1[\s>]/);
+          expect(transport.drafts[0].blocks).toBeUndefined();
+          expect(transport.drafts[0].body_content).toMatch(/<h1[\s>]/);
         } else {
           expect(result.beehiivDraft).toBeUndefined();
           expect(transport.drafts).toEqual([]);

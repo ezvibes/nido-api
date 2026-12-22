@@ -79,6 +79,18 @@ Copy this template for every training session:
 
 ## 📖 Session Logs
 
+### 🗓️ 2026-12-22 | PR #276 Hardening (OPS-5 / #244): Beehiiv API v2 Compliance, Static-First Prefix Preservation & Fail-Closed Edit Guards
+
+- **1. Breakthrough (The Concept):**
+  - Hardening an autonomous Sunday editorial workflow requires defense in depth across five boundaries simultaneously: strict external API schema compliance (`body_content` XOR `blocks`, exact `email_subject_line`/`email_preview_text` keys), byte-for-byte static prompt prefixes for Gemini implicit caching, apples-to-apples remote content baselines (`stagedRemoteContentHash` + server `updated_at`) that fail closed when baselines are missing, inner step timeouts + read-only `dryRun` isolation, and NY-timezone/auth-race guards in the admin UI.
+- **2. Build (The Code):**
+  - Merged `origin/main` (PR #277 caching telemetry + static-first prompts) cleanly into `pr-276-hardening`, preserving 100% of PR #277's `cachedInputTokens` / `cacheHitPercent` UI & backend telemetry alongside OPS-5.
+  - Hardened `BeehiivService` (`body_content` without `blocks` on HTML drafts, `email_subject_line`/`email_preview_text`, `encodeURIComponent` on all URL segments, ISO-8601 + numeric `updated_at` parsing, duplicate `[SUNDAY DRAFT]` recovery, readback remote baseline, fail-closed external edit guard), `NewsletterService` (static-first 3-part prompt layout with zero double-injection, `excludeWindowKey` on prior-week rundown, `suppressNestedRunPersistence` + `usageTotals` return, tool-level omission of `stageBeehiivDraft` when `autoPushToBeehiiv !== true`), `SundayCatalogIntelligenceWorkflowService` (inner 150s timeout, zero-concert & hard-lint gates, read-only `dryRun`, immediate `beehiivPostId` persistence, PG `23505` race recovery, approval run re-linking & superseding, deterministic-only Step 7a source sync), `OpsArtifactStore` (path-segment validation + circular/`undefined` safety), `EditorialPreferencesService` (prototype safety, non-strict legacy reads, prompt char budget & 52-week pruning), `newsletter-draft-compiler.util.ts` (`**_The Vibe:_**`, `w/`/`with` URL-safe detection, multi-sentence Vibe check, bold ALL CAPS dates, H2 sections), and `AdminWeeklyPicksPage.vue` / `AdminAgentSupervisorPage.vue` (cold-load auth watch, comma-safe regions, NY-timezone Tuesday anchor, `fallback_pack_only` warning + 1-click retry).
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Comparing Nido's raw HTML fragment hash against Beehiiv's template-wrapped `content.free.web` would always diverge on the next Monday refresh; capturing Beehiiv's own remote `content.free.web` hash and server `updated_at` after `POST`/`PATCH` makes external edit detection apples-to-apples and fail-closed.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Shipping an AI editorial workflow is half the job; hardening the failure boundaries is the other half. We merged Gemini prompt caching telemetry with OPS-5, fixed Beehiiv API v2 payload compliance, and made our Monday Delta Refresh edit guard fail-closed on apples-to-apples remote baselines. 🛡️ #GoogleCloud #ADK #AIagents"
+
 ### 🗓️ 2026-12-22 | Issue #275: Prompt Caching Telemetry (`cachedContentTokenCount`), Static-First Prefixes & Bounded Memory Hydration
 
 - **1. Breakthrough (The Concept):**
@@ -382,3 +394,20 @@ Copy this template for every training session:
   > "Kicking off my 8-week journey to the Google Cloud Professional Cloud Architect cert and the GEAR 2 AI Agent skill badge!
   >
   > Day 1 takeaway: in Google's Agent Development Kit (ADK), `description` is written for OTHER agents to decide task routing, while `instruction` is written for the agent itself to enforce boundaries. Translating course lessons into production code for @EZVibes music catalog with async coding agents! 🚀 #GoogleCloud #AIagents #BuildInPublic #GEAR"
+
+---
+
+### 🗓️ OPS-5 (#244): Sunday Editorial Pack, Fault-Isolated `[SUNDAY DRAFT]` Beehiiv Upsert & Monday Delta Refresh
+
+- **1. Breakthrough (The Concept):**
+  - Decoupling deterministic catalog intelligence (`Step 7a`) from LLM prose & external draft staging (`Step 7b`) guarantees that Sunday morning editorial packs, SHA-256 artifacts, and human approval queues commit cleanly even if Gemini or Beehiiv experiences a transient outage.
+  - Anchoring edition windows on DST-safe `America/New_York` `Tue T 00:00 ET .. Tue T+7d 23:59 ET` keys plus `T+8d..21d` horizon buckets eliminates timezone drift across spring-forward and fall-back transitions.
+- **2. Build (The Code):**
+  - Added DST-safe canonical window resolution (`src/newsletter/newsletter-window.util.ts`) and upgraded `WeeklyContentBriefService` with `windowKey`, `limit=30`, `T+8d..21d` horizon candidates, distribution audits, co-bill notes, and deterministic social concepts.
+  - Added persistent `firenze.editorial_preferences` in `agent_memories` (`EditorialPreferencesService` + `GET`/`PUT /newsletter/editorial-preferences` + `/admin/weekly-picks` editor controls) and deterministic Prior-Week Context injection into `NewsletterService.buildPrompt()`.
+  - Built `OpsArtifactStore` (GCS SHA-256 persistence when `OPS_ARTIFACTS_BUCKET` is set, structured DB fallback in dev/local), `BeehiivService.upsertSundayDraft` (`POST` once, `PATCH` thereafter, refuse `confirmed` posts, external edit guard with `forceOverwrite`), and registered `ops.sunday-catalog-intelligence@v1` with Monday Delta Refresh controls in `/admin/weekly-picks` and `/admin/agents`.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Preserving backwards compatibility on `WeeklyContentBriefService` legacy `limit` clamping (`1..10` when `windowKey` is omitted vs `1..30` for canonical windows) and `BeehiivService.createDraftFromHtml` payload shape kept all existing unit tests and the offline newsletter harness green without silent regressions.
+  - External edit detection (`updated_at` vs `draft_staged_at` + content hash comparison) prevents Monday Delta Refresh from silently clobbering manual edits Camille or Evan already made in Beehiiv.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Reliable AI workflows treat LLM prose as a fault-isolated leaf step, not the foundation. Nido's Sunday Editorial Pack now commits deterministic concert shortlists, SHA-256 artifacts, and approval items first—then upserts a single `[SUNDAY DRAFT]` in Beehiiv with an external-edit guard so human edits are never overwritten."

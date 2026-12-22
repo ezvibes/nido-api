@@ -1,4 +1,10 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  forwardRef,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
@@ -17,19 +23,33 @@ import {
 import { NewsletterCatalogService } from './newsletter-catalog.service';
 import { MAX_NEWSLETTER_CATALOG_RANGE_DAYS } from './newsletter.constants';
 import { AgentOpsPersistenceService } from '../apis/agents/agent-ops-persistence.service';
+import {
+  formatYmdInNewYork,
+  resolveCanonicalEditionWindow,
+} from './newsletter-window.util';
+import { NewsletterDistributionAuditorService } from './newsletter-distribution-auditor.service';
+import { SocialConceptGeneratorService } from './social-concept-generator.service';
 
 export interface GenerateWeeklyBriefOptions {
   daysAhead?: number;
   limit?: number;
   campaignTheme?: string;
   persistRun?: boolean;
+  windowKey?: string;
+  includeHorizon?: boolean;
+  includeDistributionAudit?: boolean;
+  includeSocialConcepts?: boolean;
+  referenceDate?: Date;
 }
 
 const DEFAULT_DAYS_AHEAD = 7;
 const MIN_DAYS_AHEAD = 1;
 const DEFAULT_LIMIT = 8;
+const DEFAULT_CANONICAL_LIMIT = 30;
 const MIN_LIMIT = 1;
-const MAX_LIMIT = 10;
+const MAX_LEGACY_LIMIT = 10;
+const MAX_CANONICAL_LIMIT = 30;
+const DEFAULT_HORIZON_LIMIT = 20;
 const DEFAULT_TIMEZONE = 'America/New_York';
 
 @Injectable()
@@ -43,31 +63,53 @@ export class WeeklyContentBriefService {
     private readonly concertUploadRepository?: Repository<ConcertUpload>,
     @Optional()
     private readonly agentOpsPersistence?: AgentOpsPersistenceService,
+    @Optional()
+    private readonly distributionAuditor?: NewsletterDistributionAuditorService,
+    @Optional()
+    @Inject(forwardRef(() => SocialConceptGeneratorService))
+    private readonly socialConceptGenerator?: SocialConceptGeneratorService,
   ) {}
 
   async generateBrief(
     options: GenerateWeeklyBriefOptions = {},
   ): Promise<WeeklyContentBrief> {
-    const daysAhead = this.clampInteger(
-      options.daysAhead,
-      DEFAULT_DAYS_AHEAD,
-      MIN_DAYS_AHEAD,
-      MAX_NEWSLETTER_CATALOG_RANGE_DAYS,
-    );
-    const limit = this.clampInteger(
-      options.limit,
-      DEFAULT_LIMIT,
-      MIN_LIMIT,
-      MAX_LIMIT,
-    );
+    const hasWindowKey = Boolean(options.windowKey?.trim());
+    const canonicalWindow = hasWindowKey
+      ? resolveCanonicalEditionWindow(options.windowKey, options.referenceDate)
+      : null;
+
+    const daysAhead = canonicalWindow
+      ? 8
+      : this.clampInteger(
+          options.daysAhead,
+          DEFAULT_DAYS_AHEAD,
+          MIN_DAYS_AHEAD,
+          MAX_NEWSLETTER_CATALOG_RANGE_DAYS,
+        );
+    const limit = hasWindowKey
+      ? this.clampInteger(
+          options.limit,
+          DEFAULT_CANONICAL_LIMIT,
+          MIN_LIMIT,
+          MAX_CANONICAL_LIMIT,
+        )
+      : this.clampInteger(
+          options.limit,
+          DEFAULT_LIMIT,
+          MIN_LIMIT,
+          MAX_LEGACY_LIMIT,
+        );
     const campaignTheme = options.campaignTheme?.trim() || null;
 
-    const now = new Date();
-    const end = new Date(now.getTime() + daysAhead * 24 * 60 * 60 * 1_000);
+    const now = options.referenceDate ?? new Date();
+    const start = canonicalWindow ? canonicalWindow.windowStart : now;
+    const end = canonicalWindow
+      ? canonicalWindow.windowEnd
+      : new Date(now.getTime() + daysAhead * 24 * 60 * 60 * 1_000);
 
     const rawConcerts =
       await this.newsletterCatalogService.findApprovedConcertEntities({
-        start: now,
+        start,
         end,
         limit,
       });
@@ -80,9 +122,31 @@ export class WeeklyContentBriefService {
       )
       .slice(0, limit);
 
-    const uploadsByConcertId = await this.loadUploadsByConcertId(
-      approvedConcerts.map((concert) => concert.id),
-    );
+    const shouldIncludeHorizon = options.includeHorizon ?? hasWindowKey;
+    let horizonConcerts: Concert[] = [];
+    if (shouldIncludeHorizon && canonicalWindow) {
+      const rawHorizon =
+        await this.newsletterCatalogService.findApprovedConcertEntities({
+          start: canonicalWindow.horizonStart,
+          end: canonicalWindow.horizonEnd,
+          limit: DEFAULT_HORIZON_LIMIT,
+        });
+      const primaryIds = new Set(approvedConcerts.map((c) => c.id));
+      horizonConcerts = rawHorizon
+        .filter(
+          (concert) =>
+            concert.catalogStatus === ConcertCatalogStatus.ACTIVE &&
+            concert.isAdminApproved === true &&
+            !primaryIds.has(concert.id),
+        )
+        .slice(0, DEFAULT_HORIZON_LIMIT);
+    }
+
+    const allConcertIds = [
+      ...approvedConcerts.map((c) => c.id),
+      ...horizonConcerts.map((c) => c.id),
+    ];
+    const uploadsByConcertId = await this.loadUploadsByConcertId(allConcertIds);
 
     const candidates = approvedConcerts.map((concert) =>
       this.toCandidate(
@@ -91,17 +155,83 @@ export class WeeklyContentBriefService {
         campaignTheme,
       ),
     );
+    const horizonCandidates =
+      shouldIncludeHorizon && canonicalWindow
+        ? horizonConcerts.map((concert) =>
+            this.toCandidate(
+              concert,
+              uploadsByConcertId.get(concert.id) ?? [],
+              campaignTheme,
+            ),
+          )
+        : undefined;
 
-    const brief = WeeklyContentBriefSchema.parse({
+    const shouldAuditDistribution =
+      options.includeDistributionAudit ?? hasWindowKey;
+    let distributionAudit: Record<string, unknown> | undefined;
+    if (shouldAuditDistribution) {
+      const auditor =
+        this.distributionAuditor ?? new NewsletterDistributionAuditorService();
+      distributionAudit = auditor.auditDistribution(
+        candidates.map((c) => ({
+          artistName: c.artists[0] ?? c.title,
+          venueName: c.venueName,
+          city: c.city ?? undefined,
+          genres: c.genre ? [c.genre] : [],
+          date: c.localDate,
+        })),
+      ) as unknown as Record<string, unknown>;
+    }
+
+    const coBillNotes = hasWindowKey
+      ? candidates
+          .filter((c) => c.artists.length > 1)
+          .map(
+            (c) =>
+              `${c.localDate}: ${c.artists.join(', ')} at ${c.venueName}${c.city ? ` (${c.city})` : ''}`,
+          )
+      : undefined;
+
+    const baseBrief = WeeklyContentBriefSchema.parse({
       generatedAt: now.toISOString(),
-      windowStart: now.toISOString(),
+      ...(canonicalWindow ? { windowKey: canonicalWindow.windowKey } : {}),
+      windowStart: start.toISOString(),
       windowEnd: end.toISOString(),
       daysAhead,
       limit,
       campaignTheme,
       totalCandidates: candidates.length,
       candidates,
+      ...(canonicalWindow && horizonCandidates !== undefined
+        ? {
+            horizonWindowStart: canonicalWindow.horizonStart.toISOString(),
+            horizonWindowEnd: canonicalWindow.horizonEnd.toISOString(),
+            horizonCandidates,
+          }
+        : {}),
+      ...(distributionAudit ? { distributionAudit } : {}),
+      ...(coBillNotes !== undefined ? { coBillNotes } : {}),
     });
+
+    const shouldIncludeSocialConcepts =
+      options.includeSocialConcepts ?? hasWindowKey;
+    let brief = baseBrief;
+    if (
+      shouldIncludeSocialConcepts &&
+      this.socialConceptGenerator &&
+      candidates.length > 0
+    ) {
+      const socialBatch = this.socialConceptGenerator.generateFromBrief(
+        baseBrief,
+        { count: Math.min(5, candidates.length) },
+      );
+      brief = WeeklyContentBriefSchema.parse({
+        ...baseBrief,
+        socialConcepts: socialBatch.concepts as unknown as Array<
+          Record<string, unknown>
+        >,
+      });
+    }
 
     if (options.persistRun === true) {
       await this.recordBriefRun(brief);
@@ -116,7 +246,7 @@ export class WeeklyContentBriefService {
 
     let runId: string | null = null;
     try {
-      const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
+      const windowLabel = `${formatYmdInNewYork(new Date(brief.windowStart))} to ${formatYmdInNewYork(new Date(brief.windowEnd))}`;
       const run = await this.agentOpsPersistence.createRun({
         agentKey: 'firenze',
         workflowId: 'nido-003.weekly-brief',
@@ -204,11 +334,13 @@ export class WeeklyContentBriefService {
   }
 
   formatAsMarkdown(brief: WeeklyContentBrief): string {
+    const windowStartLabel = formatYmdInNewYork(new Date(brief.windowStart));
+    const windowEndLabel = formatYmdInNewYork(new Date(brief.windowEnd));
     const lines: string[] = [
       '# Weekly Content Brief',
       '',
       `- **Generated:** ${brief.generatedAt}`,
-      `- **Window:** ${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)} (${brief.daysAhead} days)`,
+      `- **Window:** ${windowStartLabel} to ${windowEndLabel} (${brief.daysAhead} days)`,
       `- **Limit:** ${brief.limit} | **Candidates:** ${brief.totalCandidates}`,
     ];
 

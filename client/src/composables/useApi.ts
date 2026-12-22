@@ -1175,6 +1175,7 @@ export async function revokeAdminVenueInvite(
 export interface GenerateNewsletterPayload {
   startDate: string;
   endDate: string;
+  windowKey?: string;
   editionType?: 'weekly' | 'monthly' | 'custom';
   dateRangeLabel?: string;
   weekendRecap?: string;
@@ -1274,6 +1275,124 @@ export async function pushBeehiivDraft(
   const response = await apiClient.post<BeehiivDraftResponse>(
     '/api/newsletter/push-beehiiv-draft',
     payload,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+  return response.data;
+}
+
+export interface WeeklyEditorNotes {
+  weekendRecap?: string;
+  featuredShowHint?: string;
+  partnerShoutout?: string;
+  updatedAt?: string;
+}
+
+export interface FirenzeEditorialPreferences {
+  priorityArtists: string[];
+  partnerVenues: string[];
+  preferredRegions: string[];
+  preferredGenres: string[];
+  weeklyNotes: Record<string, WeeklyEditorNotes>;
+  activeWeeklyNotes?: WeeklyEditorNotes | null;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface UpdateEditorialPreferencesPayload {
+  priorityArtists?: string[];
+  partnerVenues?: string[];
+  preferredRegions?: string[];
+  preferredGenres?: string[];
+  windowKey?: string;
+  weeklyNotes?: WeeklyEditorNotes;
+}
+
+export interface EditionDeltaRefreshResponse {
+  windowKey: string;
+  dateRangeLabel: string;
+  runId: string | null;
+  approvalRequestId: string | null;
+  starterDraftStatus:
+    | 'pending'
+    | 'staged'
+    | 'fallback_pack_only'
+    | 'external_edit_conflict'
+    | 'refused_confirmed'
+    | 'dry_run_skipped';
+  conflict: boolean;
+  refusedConfirmed: boolean;
+  canForceOverwrite: boolean;
+  message: string;
+  edition: {
+    id: string;
+    windowKey: string;
+    status: string;
+    beehiivPostId: string | null;
+    draftStagedAt: string | null;
+    featuredConcertIds: string[];
+  };
+  editorialPackSummary: {
+    totalCandidates: number;
+    horizonCandidates: number;
+    coBillNotesCount: number;
+    socialConceptsCount: number;
+  };
+  beehiiv?: {
+    action: string;
+    postId: string | null;
+    editUrl?: string;
+    externalUpdatedAt?: string | null;
+  };
+}
+
+export async function getEditorialPreferences(
+  token: string,
+  windowKey?: string,
+): Promise<FirenzeEditorialPreferences> {
+  const response = await apiClient.get<FirenzeEditorialPreferences>(
+    '/api/newsletter/editorial-preferences',
+    {
+      params: windowKey ? { windowKey } : undefined,
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+  return response.data;
+}
+
+export async function updateEditorialPreferences(
+  token: string,
+  payload: UpdateEditorialPreferencesPayload,
+): Promise<FirenzeEditorialPreferences> {
+  const response = await apiClient.put<FirenzeEditorialPreferences>(
+    '/api/newsletter/editorial-preferences',
+    payload,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+  return response.data;
+}
+
+export async function triggerEditionDeltaRefresh(
+  token: string,
+  windowKey: string,
+  options?: {
+    forceOverwrite?: boolean;
+    skipSourceSync?: boolean;
+    dryRun?: boolean;
+  },
+): Promise<EditionDeltaRefreshResponse> {
+  const response = await apiClient.post<EditionDeltaRefreshResponse>(
+    `/api/newsletter/editions/${encodeURIComponent(windowKey)}/delta-refresh`,
+    options ?? {},
     {
       headers: {
         Authorization: `Bearer ${token}`,

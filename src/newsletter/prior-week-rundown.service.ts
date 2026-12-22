@@ -5,7 +5,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThanOrEqual, Repository } from 'typeorm';
+import { In, LessThanOrEqual, Not, Repository } from 'typeorm';
 import { Concert } from '../apis/concerts/entities/concert.entity';
 import {
   PriorWeekRundown,
@@ -28,6 +28,7 @@ import {
 
 export interface CompilePriorWeekRundownOptions {
   windowKey?: string;
+  excludeWindowKey?: string;
   beehiivPostId?: string;
   draftContent?: string;
   instagramMediaLimit?: number;
@@ -183,19 +184,20 @@ export class PriorWeekRundownService {
         ? byWindow
         : null;
     } else {
+      const excludedWindowKey = options.excludeWindowKey?.trim() || null;
       const latestConfirmed = await this.editionRepository.findOne({
         where: {
           status: 'confirmed',
           publishedAt: LessThanOrEqual(reportingCutoff),
+          ...(excludedWindowKey ? { windowKey: Not(excludedWindowKey) } : {}),
         },
         order: { publishedAt: 'DESC', createdAt: 'DESC' },
       });
-      ledgerEdition = this.isEligibleLedgerEdition(
-        latestConfirmed,
-        reportingCutoff,
-      )
-        ? latestConfirmed
-        : null;
+      ledgerEdition =
+        this.isEligibleLedgerEdition(latestConfirmed, reportingCutoff) &&
+        (!excludedWindowKey || latestConfirmed?.windowKey !== excludedWindowKey)
+          ? latestConfirmed
+          : null;
     }
 
     let discoveredPost: BeehiivPostDetails | null = null;

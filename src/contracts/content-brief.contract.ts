@@ -44,13 +44,23 @@ export type WeeklyBriefCandidate = z.infer<typeof WeeklyBriefCandidateSchema>;
 
 export const WeeklyContentBriefSchema = z.object({
   generatedAt: z.string().min(1),
+  windowKey: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'windowKey must be YYYY-MM-DD')
+    .optional(),
   windowStart: z.string().min(1),
   windowEnd: z.string().min(1),
   daysAhead: z.number().int().min(1),
-  limit: z.number().int().min(1).max(10),
+  limit: z.number().int().min(1).max(30),
   campaignTheme: z.string().nullable(),
   totalCandidates: z.number().int().min(0),
   candidates: z.array(WeeklyBriefCandidateSchema),
+  horizonWindowStart: z.string().min(1).optional(),
+  horizonWindowEnd: z.string().min(1).optional(),
+  horizonCandidates: z.array(WeeklyBriefCandidateSchema).optional(),
+  distributionAudit: z.record(z.string(), z.unknown()).optional(),
+  coBillNotes: z.array(z.string()).optional(),
+  socialConcepts: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 
 export type WeeklyContentBrief = z.infer<typeof WeeklyContentBriefSchema>;

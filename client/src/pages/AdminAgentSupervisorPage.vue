@@ -8,6 +8,7 @@ import {
   resolveAgentActionItem,
   resolveAgentOpsApproval,
   steerAgentSession,
+  triggerEditionDeltaRefresh,
   type AgentActionItem,
   type AgentDirectoryEntry,
   type AgentMissionSummary,
@@ -16,9 +17,11 @@ import {
   type AgentOpsUsageTotals,
   type AgentRunRecord,
   type AgentSupervisorStatusResponse,
+  type EditionDeltaRefreshResponse,
   type ResolveAgentActionItemPayload,
 } from '../composables/useApi';
 import { isAdminEmail } from '../utils/admin';
+import { getUpcomingTuesdayYmdInNewYork } from '../utils/newsletterDate';
 
 type DashboardTab = 'overview' | 'activity' | 'attention' | 'missions';
 
@@ -57,6 +60,44 @@ const loadingMoreOpsApprovals = ref(false);
 const resolvingOpsApprovalId = ref<string | null>(null);
 const opsApprovalNotes = ref<Record<string, string>>({});
 const opsErrorMessage = ref('');
+
+// Monday Delta Refresh state (OPS-5 / #244)
+function getDefaultUpcomingTuesdayKey(): string {
+  return getUpcomingTuesdayYmdInNewYork(new Date(), true);
+}
+
+const deltaRefreshWindowKey = ref(getDefaultUpcomingTuesdayKey());
+const deltaRefreshLoading = ref(false);
+const deltaRefreshResult = ref<EditionDeltaRefreshResponse | null>(null);
+
+async function handleSupervisorDeltaRefresh(forceOverwrite = false) {
+  if (!deltaRefreshWindowKey.value) return;
+  deltaRefreshLoading.value = true;
+  errorMessage.value = '';
+  actionFeedbackBanner.value = '';
+  try {
+    const token = await getIdToken();
+    if (!token) throw new Error('Sign in is required.');
+    const res = await triggerEditionDeltaRefresh(
+      token,
+      deltaRefreshWindowKey.value,
+      { forceOverwrite, skipSourceSync: true },
+    );
+    deltaRefreshResult.value = res;
+    if (res.starterDraftStatus === 'staged') {
+      actionFeedbackBanner.value = res.message;
+    } else if (res.starterDraftStatus === 'refused_confirmed') {
+      errorMessage.value = res.message;
+    }
+    await loadSupervisorSnapshot({ silent: true });
+  } catch (err: any) {
+    deltaRefreshResult.value = null;
+    errorMessage.value =
+      err.response?.data?.message || err.message || 'Delta refresh failed.';
+  } finally {
+    deltaRefreshLoading.value = false;
+  }
+}
 
 const pendingOpsApprovals = computed<AgentOpsApprovalRequest[]>(() =>
   opsApprovals.value.filter((item) => item.status === 'pending'),
@@ -685,6 +726,19 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn--ghost"
+            :disabled="deltaRefreshLoading || !deltaRefreshWindowKey"
+            data-testid="supervisor-delta-refresh-btn"
+            @click="handleSupervisorDeltaRefresh(false)"
+          >
+            {{
+              deltaRefreshLoading
+                ? 'Refreshing Edition…'
+                : 'Re-run Delta Refresh'
+            }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--ghost"
             :aria-pressed="fixtureMode"
             data-testid="toggle-fixture-btn"
             @click="toggleFixtureMode"
@@ -702,6 +756,63 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
+
+      <!-- Monday Delta Refresh Status & Conflict Notices -->
+      <div
+        v-if="
+          deltaRefreshResult &&
+          (deltaRefreshResult.starterDraftStatus === 'external_edit_conflict' ||
+            deltaRefreshResult.starterDraftStatus === 'fallback_pack_only' ||
+            deltaRefreshResult.starterDraftStatus === 'refused_confirmed')
+        "
+        class="banner"
+        :class="
+          deltaRefreshResult.starterDraftStatus === 'refused_confirmed'
+            ? 'banner--error'
+            : 'banner--info'
+        "
+        role="alert"
+        data-testid="supervisor-delta-conflict-banner"
+      >
+        <span>
+          <strong>{{ deltaRefreshResult.starterDraftStatus }}:</strong>
+          {{ deltaRefreshResult.message }}
+        </span>
+        <button
+          v-if="deltaRefreshResult.starterDraftStatus === 'fallback_pack_only'"
+          type="button"
+          class="btn btn--primary"
+          data-testid="supervisor-retry-starter-draft-btn"
+          :disabled="deltaRefreshLoading"
+          @click="handleSupervisorDeltaRefresh(false)"
+        >
+          Retry Starter Draft
+        </button>
+        <button
+          v-if="
+            deltaRefreshResult.starterDraftStatus ===
+              'external_edit_conflict' && deltaRefreshResult.canForceOverwrite
+          "
+          type="button"
+          class="btn btn--primary"
+          data-testid="supervisor-force-overwrite-btn"
+          :disabled="deltaRefreshLoading"
+          @click="handleSupervisorDeltaRefresh(true)"
+        >
+          Confirm Overwrite Beehiiv Draft
+        </button>
+        <button
+          v-if="
+            deltaRefreshResult.starterDraftStatus === 'external_edit_conflict'
+          "
+          type="button"
+          class="banner__dismiss"
+          data-testid="supervisor-dismiss-delta-btn"
+          @click="deltaRefreshResult = null"
+        >
+          Dismiss
+        </button>
+      </div>
 
       <!-- Partial Data / Fixture Warnings -->
       <div
@@ -725,6 +836,19 @@ onBeforeUnmount(() => {
         data-testid="action-feedback-banner"
       >
         <span>{{ actionFeedbackBanner }}</span>
+        <a
+          v-if="
+            deltaRefreshResult?.starterDraftStatus === 'staged' &&
+            deltaRefreshResult.beehiiv?.editUrl
+          "
+          :href="deltaRefreshResult.beehiiv.editUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn--ghost"
+          data-testid="supervisor-delta-beehiiv-link"
+        >
+          Open in Beehiiv Editor ↗
+        </a>
         <button
           type="button"
           class="banner__dismiss"

@@ -499,5 +499,101 @@ describe('NewsletterService', () => {
       expect(dynamicA).toContain('Yarn, Dune Dogs');
       expect(dynamicA.split('Yarn, Dune Dogs')).toHaveLength(2);
     });
+
+    it('omits stageBeehiivDraft tool when autoPushToBeehiiv is not true and suppresses nested persistence when requested', async () => {
+      const { Agent, Runner } = jest.requireMock('@google/adk');
+      const mockSupervisor = {
+        recordAgentRunStart: jest.fn(),
+        recordAgentRunComplete: jest.fn(),
+        recordAgentWaitingForHuman: jest.fn(),
+      };
+      const mockOpsPersistence = {
+        createRun: jest.fn(),
+        transitionRunStatus: jest.fn(),
+      };
+      const mockPriorWeekRundown = {
+        compileRundown: jest.fn().mockResolvedValue({
+          verifiedFacts: {
+            edition: {
+              windowKey: '2026-04-14',
+              beehiivPostId: 'post_prior',
+              status: 'confirmed',
+              title: 'Prior',
+            },
+            featuredConcerts: [],
+          },
+          measuredSignals: {
+            beehiiv: {
+              recipientsCount: 'unavailable',
+              openRate: 'unavailable',
+              clickRate: 'unavailable',
+              totalClicks: 'unavailable',
+              uniqueClicks: 'unavailable',
+              unsubscribes: 'unavailable',
+            },
+          },
+          unavailableSignals: [],
+        }),
+      };
+
+      const fakeTools = [
+        { name: 'fetchApprovedConcerts' },
+        { name: 'stageBeehiivDraft' },
+      ];
+      const isolatedService = new NewsletterService(
+        { findApprovedConcerts: jest.fn().mockResolvedValue([]) } as any,
+        mockConfigService as any,
+        mockBeehiivService as any,
+        { getTools: jest.fn().mockReturnValue(fakeTools) } as any,
+        {
+          createSession: jest.fn().mockResolvedValue({ id: 'sess-nested' }),
+        } as any,
+        mockSupervisor as any,
+        undefined,
+        mockOpsPersistence as any,
+        undefined,
+        mockPriorWeekRundown as any,
+      );
+
+      mockRunAsync.mockImplementationOnce(async function* () {
+        yield {
+          usageMetadata: {
+            promptTokenCount: 1000,
+            cachedContentTokenCount: 800,
+            candidatesTokenCount: 200,
+            totalTokenCount: 1200,
+          },
+          content: {
+            parts: [{ text: '# Draft\nEvan Bonertz & Camille Tate' }],
+          },
+        };
+      });
+
+      const res = await isolatedService.generateNewsletter({
+        windowKey: '2026-04-21',
+        useDatabase: true,
+        autoPushToBeehiiv: false,
+        suppressNestedRunPersistence: true,
+      });
+
+      const runnerConfig = Runner.mock.calls.at(-1)?.[0] as {
+        agent: InstanceType<typeof Agent>;
+      };
+      expect(runnerConfig.agent.tools.map((t: any) => t.name)).toEqual([
+        'fetchApprovedConcerts',
+      ]);
+      expect(mockSupervisor.recordAgentRunStart).not.toHaveBeenCalled();
+      expect(mockSupervisor.recordAgentWaitingForHuman).not.toHaveBeenCalled();
+      expect(mockOpsPersistence.createRun).not.toHaveBeenCalled();
+      expect(mockPriorWeekRundown.compileRundown).toHaveBeenCalledWith({
+        includeInstagram: false,
+        excludeWindowKey: '2026-04-21',
+      });
+      expect(res.usageTotals).toMatchObject({
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 200,
+      });
+    });
   });
 });

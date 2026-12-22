@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import {
   compileNewsletterDraft,
   formatShowtimeSegment,
+  lintEditorialBenchmark,
+  lintShowtimeSyntax,
   normalizeDraftShowtimes,
 } from './newsletter-draft-compiler.util';
 import {
@@ -167,5 +169,109 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
     expect(compiled.blocks.filter((b) => b.type === 'paragraph')).toHaveLength(
       0,
     );
+  });
+
+  it('normalizes and lints **_The Vibe:_** syntax with trailing italic emphasis markers', () => {
+    const input = [
+      '[**Dr. Bacon**](https://tickets.example.com/dr-bacon), Big Fur',
+      '**The Pour House Music Hall** – Raleigh, NC',
+      '**_The Vibe:_** _Brass-heavy Raleigh funk grooves all night. (Doors 7:00 PM / Show 8:00 PM)_',
+    ].join('\n');
+
+    expect(lintShowtimeSyntax(input)).toHaveLength(1);
+
+    const normalized = normalizeDraftShowtimes(input);
+    expect(normalized).toContain(
+      '**The Pour House Music Hall** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+    );
+    expect(normalized).toContain(
+      '**_The Vibe:_** _Brass-heavy Raleigh funk grooves all night._',
+    );
+    expect(lintShowtimeSyntax(normalized)).toEqual([]);
+  });
+
+  it('lintEditorialBenchmark catches w/, with, bold ALL CAPS dates, multi-sentence/overlong **_The Vibe:_**, and bold generic polls while avoiding URL false positives', () => {
+    const draft = [
+      '# EZ Vibes Weekly Top Picks',
+      '',
+      '## Featured Show',
+      '**Dr. Bacon - Spring Raleigh Heater**',
+      'Friday, April 24 • The Pour House – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '`[INSERT POSTER/PHOTO PLACEHOLDER HERE]`',
+      'Tight brass-fueled grooves from Asheville return to Raleigh for a packed room.',
+      '',
+      '## Weekly Community Poll',
+      '**How was your week?**',
+      '- Great',
+      '- Needs more funk',
+      '',
+      '## Top Picks Schedule',
+      '**FRIDAY, APRIL 24**',
+      '[**The Elovaters**](https://tickets.example.com/elovaters) w/ Wax & DJ Hoppa',
+      '**The Ritz** – Raleigh, NC • Doors 6:30 PM / Show 7:30 PM',
+      '**_The Vibe:_** _Coastal reggae heater with heavy basslines. Bring your whole crew early to catch every single groove all night long in downtown Raleigh tonight!_',
+      '',
+      '### Saturday, April 25',
+      '[**Big Fur**](#) with Local Opener',
+      '**Cat’s Cradle** – Carrboro, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Dr. Bacon alum brings tight Triangle funk grooves to Carrboro._',
+      '',
+      '### Sunday, April 26',
+      '[**Fruit Bats**](https://example.com/shows/with-sarah-klang), Sarah Klang',
+      '**Haw River Ballroom** – Saxapahaw, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Warm indie folk harmonies along the Haw River._',
+    ].join('\n');
+
+    const warnings = lintEditorialBenchmark(draft);
+
+    // Bold ALL CAPS date header caught
+    expect(warnings.some((w) => w.includes('FRIDAY, APRIL 24'))).toBe(true);
+    // "w/ " caught
+    expect(
+      warnings.filter((w) => w.includes('uses "w/" or "with"')),
+    ).toHaveLength(2);
+    // URL containing "with" did NOT trigger a 3rd warning
+    expect(warnings.some((w) => w.includes('with-sarah-klang'))).toBe(false);
+    // Overlong **_The Vibe:_** (>22 words) AND multi-sentence (>1 sentence) caught
+    expect(warnings.some((w) => w.includes('target 12-22 words max'))).toBe(
+      true,
+    );
+    expect(warnings.some((w) => w.includes('has 2 sentences'))).toBe(true);
+    // Generic bold poll question caught
+    expect(warnings.some((w) => w.includes('How was your week?'))).toBe(true);
+    // Featured Show metadata lines excluded -> no Featured Show word count warning
+    expect(warnings.some((w) => w.includes('"Featured Show"'))).toBe(false);
+  });
+
+  it('recognizes H2 headings and bold poll questions in compileNewsletterDraft', () => {
+    const compiled = compileNewsletterDraft(
+      [
+        '# EZ Vibes Weekly Top Picks',
+        '**Evan Bonertz & Camille Tate**',
+        '',
+        '## Featured Show',
+        'Dr. Bacon returns to Raleigh.',
+        '',
+        '## Weekly Community Poll',
+        '**Which NC show are you hitting this week?**',
+        '- Dr. Bacon at Pour House',
+        '- Yarn at Lincoln Theatre',
+        '',
+        '## Top Picks Schedule',
+        '### Friday, April 24',
+        '[**Dr. Bacon**](https://tickets.example.com/dr-bacon)',
+        '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+        '**_The Vibe:_** _Brass-heavy Raleigh funk._',
+      ].join('\n'),
+    );
+
+    expect(compiled.lint.valid).toBe(true);
+    expect(compiled.metadata.hasTopPicksBlock).toBe(true);
+    const pollBlock = compiled.blocks.find((b) => b.type === 'poll');
+    expect(pollBlock).toEqual({
+      type: 'poll',
+      question: 'Which NC show are you hitting this week?',
+      options: ['Dr. Bacon at Pour House', 'Yarn at Lincoln Theatre'],
+    });
   });
 });

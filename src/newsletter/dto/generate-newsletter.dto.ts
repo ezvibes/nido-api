@@ -7,7 +7,9 @@ import {
   IsISO8601,
   IsOptional,
   IsString,
+  Matches,
 } from 'class-validator';
+import { EDITION_WINDOW_KEY_REGEX } from '../newsletter-window.util';
 
 export enum NewsletterEditionTypeEnum {
   WEEKLY = 'weekly',
@@ -197,6 +199,18 @@ export class GenerateNewsletterDto {
   @IsOptional()
   @IsBoolean()
   autoPushToBeehiiv?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Optional canonical YYYY-MM-DD Tuesday anchor windowKey for DST-safe edition targeting and weekly editor notes.',
+    example: '2026-09-08',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(EDITION_WINDOW_KEY_REGEX, {
+    message: 'windowKey must be in YYYY-MM-DD format',
+  })
+  windowKey?: string;
 
   @ApiPropertyOptional({
     description:
