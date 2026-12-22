@@ -1,4 +1,10 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  forwardRef,
+} from '@nestjs/common';
 import {
   WeeklyBriefCandidate,
   WeeklyBriefCollaborator,
@@ -44,6 +50,7 @@ export class SocialConceptGeneratorService {
   private readonly logger = new Logger(SocialConceptGeneratorService.name);
 
   constructor(
+    @Inject(forwardRef(() => WeeklyContentBriefService))
     private readonly weeklyContentBriefService: WeeklyContentBriefService,
     @Optional()
     private readonly agentOpsPersistence?: AgentOpsPersistenceService,
