@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NewsletterController } from './newsletter.controller';
 import { NewsletterService } from './newsletter.service';
@@ -7,6 +8,8 @@ import { NewsletterLineupHarvesterService } from './newsletter-lineup-harvester.
 import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.service';
 import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
+import { EditorialPreferencesService } from './editorial-preferences.service';
+import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from '../auth/auth.service';
 
@@ -59,6 +62,16 @@ describe('NewsletterController', () => {
     get: jest.fn(),
   };
 
+  const mockEditorialPreferencesService = {
+    getPreferences: jest.fn(),
+    getWeeklyNotesForWindow: jest.fn(),
+    upsertPreferences: jest.fn(),
+  };
+
+  const mockSundayWorkflowService = {
+    runDeltaRefresh: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -92,6 +105,14 @@ describe('NewsletterController', () => {
         {
           provide: SocialConceptGeneratorService,
           useValue: mockSocialConceptGeneratorService,
+        },
+        {
+          provide: EditorialPreferencesService,
+          useValue: mockEditorialPreferencesService,
+        },
+        {
+          provide: SundayCatalogIntelligenceWorkflowService,
+          useValue: mockSundayWorkflowService,
         },
         {
           provide: AuthService,
@@ -354,6 +375,100 @@ describe('NewsletterController', () => {
         postId: 'post_123',
         entityAffinities: [],
       });
+    });
+  });
+
+  describe('editorial-preferences & delta-refresh endpoints (OPS-5)', () => {
+    it('GET /editorial-preferences validates windowKey format and returns activeWeeklyNotes', async () => {
+      mockEditorialPreferencesService.getPreferences.mockResolvedValue({
+        priorityArtists: ['Dr. Bacon'],
+        partnerVenues: ['The Pour House'],
+        preferredRegions: ['Triangle'],
+        preferredGenres: ['Funk'],
+        weeklyNotes: { '2026-04-21': { weekendRecap: 'Great set!' } },
+      });
+      mockEditorialPreferencesService.getWeeklyNotesForWindow.mockReturnValue({
+        weekendRecap: 'Great set!',
+      });
+
+      const res = await controller.getEditorialPreferences('2026-04-21');
+      expect(res.activeWeeklyNotes).toEqual({ weekendRecap: 'Great set!' });
+      expect(
+        mockEditorialPreferencesService.getWeeklyNotesForWindow,
+      ).toHaveBeenCalledWith(expect.any(Object), '2026-04-21');
+
+      await expect(
+        controller.getEditorialPreferences('../invalid'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('PUT /editorial-preferences validates strict schema and rejects weeklyNotes without windowKey', async () => {
+      mockEditorialPreferencesService.upsertPreferences.mockResolvedValue({
+        priorityArtists: ['Dr. Bacon'],
+        partnerVenues: [],
+        preferredRegions: [],
+        preferredGenres: [],
+        weeklyNotes: {},
+      });
+
+      const saved = await controller.updateEditorialPreferences(
+        {
+          priorityArtists: ['Dr. Bacon'],
+          windowKey: '2026-04-21',
+          weeklyNotes: { weekendRecap: 'Funk night' },
+        },
+        { user: { email: 'evan@ezvibes.us' } } as any,
+      );
+      expect(saved.priorityArtists).toEqual(['Dr. Bacon']);
+      expect(
+        mockEditorialPreferencesService.upsertPreferences,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ windowKey: '2026-04-21' }),
+        'evan@ezvibes.us',
+      );
+
+      await expect(
+        controller.updateEditorialPreferences({
+          weeklyNotes: { weekendRecap: 'Missing windowKey' },
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        controller.updateEditorialPreferences({
+          unknownKey: true,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('POST /editions/:windowKey/delta-refresh validates windowKey and delegates to SundayCatalogIntelligenceWorkflowService', async () => {
+      mockSundayWorkflowService.runDeltaRefresh.mockResolvedValue({
+        windowKey: '2026-04-21',
+        starterDraftStatus: 'staged',
+      });
+
+      const res = await controller.deltaRefreshEdition(
+        '2026-04-21',
+        { forceOverwrite: true, skipSourceSync: true },
+        { user: { email: 'camille@ezvibes.us' } } as any,
+      );
+
+      expect(res).toMatchObject({
+        windowKey: '2026-04-21',
+        starterDraftStatus: 'staged',
+      });
+      expect(mockSundayWorkflowService.runDeltaRefresh).toHaveBeenCalledWith(
+        '2026-04-21',
+        {
+          forceOverwrite: true,
+          skipSourceSync: true,
+          dryRun: undefined,
+          initiatedByPrincipal: 'camille@ezvibes.us',
+        },
+      );
+
+      await expect(
+        controller.deltaRefreshEdition('not-a-date', {}),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

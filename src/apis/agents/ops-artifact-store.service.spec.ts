@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GcsStorageLike, OpsArtifactStore } from './ops-artifact-store.service';
 
@@ -84,5 +85,59 @@ describe('OpsArtifactStore', () => {
     expect(persisted.storageBackend).toBe('db_fallback');
     expect(persisted.ref.uri).toContain('db://agent_runs/run-3/artifacts/');
     expect(persisted.inlinePayload).toEqual({ ok: true });
+  });
+
+  it('rejects path traversal, slashes, backslashes, and whitespace in windowKey, runId, and kind', async () => {
+    const store = new OpsArtifactStore();
+
+    await expect(
+      store.persistArtifact({
+        runId: 'run-1',
+        windowKey: '../etc/passwd',
+        kind: 'editorial_pack',
+        payload: {},
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      store.persistArtifact({
+        runId: 'run/nested',
+        windowKey: '2026-04-21',
+        kind: 'editorial_pack',
+        payload: {},
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      store.persistArtifact({
+        runId: 'run-1',
+        windowKey: '2026-04-21',
+        kind: 'bad\\kind',
+        payload: {},
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      store.persistArtifact({
+        runId: 'run with space',
+        windowKey: '2026-04-21',
+        kind: 'editorial_pack',
+        payload: {},
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('handles undefined and circular objects safely in computeSha256', () => {
+    const store = new OpsArtifactStore();
+
+    const undefResult = store.computeSha256(undefined);
+    expect(undefResult.serialized).toBe('null');
+    expect(undefResult.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const circular: Record<string, unknown> = { name: 'ops' };
+    circular.self = circular;
+    const circResult = store.computeSha256(circular);
+    expect(circResult.serialized).toContain('[CIRCULAR]');
+    expect(circResult.sha256).toMatch(/^[a-f0-9]{64}$/);
   });
 });

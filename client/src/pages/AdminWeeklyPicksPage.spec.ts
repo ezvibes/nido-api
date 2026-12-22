@@ -409,4 +409,204 @@ describe('AdminWeeklyPicksPage', () => {
       { forceOverwrite: true, skipSourceSync: true },
     );
   });
+
+  it('guards cold-load auth race, disables Save until loaded, preserves commas in preferredRegions, reloads on startDate change, and passes windowKey in generateNewsletter', async () => {
+    auth.user!.value = null;
+    api.getEditorialPreferences
+      .mockRejectedValueOnce(new Error('Network hiccup'))
+      .mockResolvedValueOnce({
+        priorityArtists: ['Dr. Bacon'],
+        partnerVenues: ['The Pour House'],
+        preferredRegions: [
+          'Triangle (Raleigh, Durham, Chapel Hill)',
+          'Western NC (Asheville, Boone)',
+        ],
+        preferredGenres: ['Funk'],
+        weeklyNotes: {},
+        activeWeeklyNotes: { weekendRecap: 'Initial Tuesday recap' },
+      })
+      .mockResolvedValueOnce({
+        priorityArtists: ['Dr. Bacon'],
+        partnerVenues: ['The Pour House'],
+        preferredRegions: [
+          'Triangle (Raleigh, Durham, Chapel Hill)',
+          'Western NC (Asheville, Boone)',
+        ],
+        preferredGenres: ['Funk'],
+        weeklyNotes: {},
+        activeWeeklyNotes: { weekendRecap: 'Switched window recap' },
+      });
+
+    const wrapper = mount(AdminWeeklyPicksPage);
+    await flushPromises();
+
+    // Cold load: user is null -> Save disabled, not fetched yet
+    expect(api.getEditorialPreferences).not.toHaveBeenCalled();
+    expect(
+      (
+        wrapper.get('[data-testid="save-editorial-preferences-btn"]')
+          .element as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // User signs in -> first fetch fails -> Save STILL disabled and Retry button appears
+    auth.user!.value = {
+      getIdToken: vi.fn().mockResolvedValue('firebase-token'),
+    };
+    await flushPromises();
+    expect(api.getEditorialPreferences).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        wrapper.get('[data-testid="save-editorial-preferences-btn"]')
+          .element as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      wrapper.find('[data-testid="retry-editorial-preferences-btn"]').exists(),
+    ).toBe(true);
+
+    // Retry succeeds -> Save enabled and regions preserved intact
+    await wrapper
+      .get('[data-testid="retry-editorial-preferences-btn"]')
+      .trigger('click');
+    await flushPromises();
+    expect(
+      (
+        wrapper.get('[data-testid="save-editorial-preferences-btn"]')
+          .element as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+
+    await wrapper
+      .get('[data-testid="save-editorial-preferences-btn"]')
+      .trigger('click');
+    await flushPromises();
+    expect(api.updateEditorialPreferences).toHaveBeenCalledWith(
+      'firebase-token',
+      expect.objectContaining({
+        preferredRegions: [
+          'Triangle (Raleigh, Durham, Chapel Hill)',
+          'Western NC (Asheville, Boone)',
+        ],
+      }),
+    );
+    expect(
+      wrapper.find('[data-testid="editorial-preferences-saved"]').exists(),
+    ).toBe(true);
+
+    // Editing clears saved message
+    await wrapper.get('#prefPriorityArtists').setValue('Dr. Bacon, Big Fur');
+    await flushPromises();
+    expect(
+      wrapper.find('[data-testid="editorial-preferences-saved"]').exists(),
+    ).toBe(false);
+
+    // Switching Tuesday startDate reloads weekly notes & passes windowKey to generateNewsletter
+    await wrapper.get('#startDate').setValue('2026-09-08');
+    await flushPromises();
+    expect(api.getEditorialPreferences).toHaveBeenLastCalledWith(
+      'firebase-token',
+      '2026-09-08',
+    );
+    expect(
+      (wrapper.get('#prefWeeklyRecap').element as HTMLTextAreaElement).value,
+    ).toBe('Switched window recap');
+
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(api.generateNewsletter).toHaveBeenCalledWith(
+      'firebase-token',
+      expect.objectContaining({
+        windowKey: '2026-09-08',
+      }),
+    );
+  });
+
+  it('renders warning banner + 1-click Retry Starter Draft on fallback_pack_only and Beehiiv editor link on staged', async () => {
+    api.triggerEditionDeltaRefresh
+      .mockResolvedValueOnce({
+        windowKey: '2026-09-01',
+        dateRangeLabel: 'Tuesday, Sep 1, 2026 - Tuesday, Sep 8, 2026',
+        runId: 'run-fb',
+        approvalRequestId: 'app-1',
+        starterDraftStatus: 'fallback_pack_only',
+        conflict: false,
+        refusedConfirmed: false,
+        canForceOverwrite: false,
+        message: 'Pack committed; starter draft timed out.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-09-01',
+          status: 'draft',
+          beehiivPostId: null,
+          draftStagedAt: null,
+          featuredConcertIds: ['concert-1'],
+        },
+        editorialPackSummary: {
+          totalCandidates: 1,
+          horizonCandidates: 0,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        windowKey: '2026-09-01',
+        dateRangeLabel: 'Tuesday, Sep 1, 2026 - Tuesday, Sep 8, 2026',
+        runId: 'run-staged',
+        approvalRequestId: 'app-1',
+        starterDraftStatus: 'staged',
+        conflict: false,
+        refusedConfirmed: false,
+        canForceOverwrite: false,
+        message: 'Created Beehiiv [SUNDAY DRAFT] post_99.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-09-01',
+          status: 'draft',
+          beehiivPostId: 'post_99',
+          draftStagedAt: '2026-09-01T12:00:00.000Z',
+          featuredConcertIds: ['concert-1'],
+        },
+        editorialPackSummary: {
+          totalCandidates: 1,
+          horizonCandidates: 0,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+        beehiiv: {
+          action: 'created',
+          postId: 'post_99',
+          editUrl: 'https://app.beehiiv.com/posts/99/edit',
+        },
+      });
+
+    const wrapper = mount(AdminWeeklyPicksPage);
+    await flushPromises();
+
+    await wrapper.get('#startDate').setValue('2026-09-01');
+    await wrapper
+      .get('[data-testid="weekly-picks-delta-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    const resultBanner = wrapper.get(
+      '[data-testid="weekly-picks-delta-result"]',
+    );
+    expect(resultBanner.classes()).toContain('ops-banner--warning');
+    expect(resultBanner.classes()).not.toContain('ops-banner--success');
+
+    await wrapper
+      .get('[data-testid="weekly-picks-retry-starter-draft-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(
+      wrapper.get('[data-testid="weekly-picks-delta-result"]').classes(),
+    ).toContain('ops-banner--success');
+    expect(
+      wrapper
+        .get('[data-testid="weekly-picks-delta-beehiiv-link"]')
+        .attributes('href'),
+    ).toBe('https://app.beehiiv.com/posts/99/edit');
+  });
 });

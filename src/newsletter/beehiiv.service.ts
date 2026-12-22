@@ -26,8 +26,15 @@ export interface BeehiivDraftResponse {
   status: string;
   web_url?: string;
   edit_url?: string;
-  created_at?: number;
-  updated_at?: number;
+  created_at?: number | string;
+  updated_at?: number | string;
+  content?: {
+    free?: {
+      web?: string;
+      email?: string;
+      rss?: string;
+    };
+  };
 }
 
 export interface UpsertSundayDraftParams extends BeehiivDraftParams {
@@ -35,6 +42,7 @@ export interface UpsertSundayDraftParams extends BeehiivDraftParams {
   existingPostId?: string | null;
   draftStagedAt?: Date | string | null;
   lastStagedContentHash?: string | null;
+  lastStagedRemoteContentHash?: string | null;
   forceOverwrite?: boolean;
 }
 
@@ -49,6 +57,8 @@ export interface UpsertSundayDraftResult {
   postId: string | null;
   post?: BeehiivDraftResponse;
   contentHash: string;
+  remoteContentHash?: string | null;
+  stagedAt?: string | null;
   externalUpdatedAt?: string | null;
   message: string;
 }
@@ -90,7 +100,7 @@ export interface BeehiivPostDetails {
   status: string;
   web_url?: string;
   publish_date?: number;
-  updated_at?: number;
+  updated_at?: number | string;
   content?: {
     free?: {
       web?: string;
@@ -140,22 +150,22 @@ export class BeehiivService {
       this.configService.get<string>('BEEHIIV_POST_TEMPLATE_ID')?.trim() ||
       DEFAULT_BEEHIIV_POST_TEMPLATE_ID;
 
-    const endpoint = `https://api.beehiiv.com/v2/publications/${publicationId}/posts`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(publicationId)}/posts`;
 
     const payload: Record<string, any> = {
       title: params.title,
       status: 'draft',
-      body_content: params.htmlContent,
-      blocks:
-        params.blocks && params.blocks.length > 0
-          ? params.blocks
-          : [
-              {
-                type: 'html',
-                html: params.htmlContent,
-              },
-            ],
     };
+
+    // Beehiiv API v2 forbids sending both `body_content` and `blocks` in the same request.
+    // HTML drafts always use `body_content` (omitting `blocks`).
+    if (params.htmlContent && params.htmlContent.trim().length > 0) {
+      payload.body_content = params.htmlContent;
+    } else if (params.blocks && params.blocks.length > 0) {
+      payload.blocks = params.blocks;
+    } else {
+      payload.body_content = params.htmlContent ?? '';
+    }
 
     if (postTemplateId) {
       payload.post_template_id = postTemplateId;
@@ -168,8 +178,12 @@ export class BeehiivService {
     }
     if (params.subjectLine || params.previewText) {
       payload.email_settings = {
-        ...(params.subjectLine ? { subject_line: params.subjectLine } : {}),
-        ...(params.previewText ? { preview_text: params.previewText } : {}),
+        ...(params.subjectLine
+          ? { email_subject_line: params.subjectLine }
+          : {}),
+        ...(params.previewText
+          ? { email_preview_text: params.previewText }
+          : {}),
       };
     }
 
@@ -212,10 +226,13 @@ export class BeehiivService {
         subtitle: draftData.subtitle,
         status: draftData.status,
         web_url: draftData.web_url,
-        edit_url: `https://app.beehiiv.com/posts/${rawPostUuid}/edit`,
+        edit_url: `https://app.beehiiv.com/posts/${encodeURIComponent(rawPostUuid)}/edit`,
         created_at: draftData.created_at,
         ...(draftData.updated_at !== undefined
           ? { updated_at: draftData.updated_at }
+          : {}),
+        ...(draftData.content !== undefined
+          ? { content: draftData.content }
           : {}),
       };
     } catch (err) {
@@ -241,22 +258,21 @@ export class BeehiivService {
     params: BeehiivDraftParams,
   ): Promise<BeehiivDraftResponse> {
     const { apiKey, pubId } = this.requireCredentials(params.publicationId);
-    const endpoint = `https://api.beehiiv.com/v2/publications/${pubId}/posts/${postId}`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(pubId)}/posts/${encodeURIComponent(postId)}`;
 
     const payload: Record<string, any> = {
       title: params.title,
       status: 'draft',
-      body_content: params.htmlContent,
-      blocks:
-        params.blocks && params.blocks.length > 0
-          ? params.blocks
-          : [
-              {
-                type: 'html',
-                html: params.htmlContent,
-              },
-            ],
     };
+
+    // Beehiiv API v2 forbids sending both `body_content` and `blocks` in the same request.
+    if (params.htmlContent && params.htmlContent.trim().length > 0) {
+      payload.body_content = params.htmlContent;
+    } else if (params.blocks && params.blocks.length > 0) {
+      payload.blocks = params.blocks;
+    } else {
+      payload.body_content = params.htmlContent ?? '';
+    }
 
     if (params.subtitle) {
       payload.subtitle = params.subtitle;
@@ -266,8 +282,12 @@ export class BeehiivService {
     }
     if (params.subjectLine || params.previewText) {
       payload.email_settings = {
-        ...(params.subjectLine ? { subject_line: params.subjectLine } : {}),
-        ...(params.previewText ? { preview_text: params.previewText } : {}),
+        ...(params.subjectLine
+          ? { email_subject_line: params.subjectLine }
+          : {}),
+        ...(params.previewText
+          ? { email_preview_text: params.previewText }
+          : {}),
       };
     }
 
@@ -306,10 +326,13 @@ export class BeehiivService {
         subtitle: draftData.subtitle,
         status: draftData.status || 'draft',
         web_url: draftData.web_url,
-        edit_url: `https://app.beehiiv.com/posts/${rawPostUuid}/edit`,
+        edit_url: `https://app.beehiiv.com/posts/${encodeURIComponent(rawPostUuid)}/edit`,
         created_at: draftData.created_at,
         ...(draftData.updated_at !== undefined
           ? { updated_at: draftData.updated_at }
+          : {}),
+        ...(draftData.content !== undefined
+          ? { content: draftData.content }
           : {}),
       };
     } catch (err) {
@@ -338,10 +361,39 @@ export class BeehiivService {
     params: UpsertSundayDraftParams,
   ): Promise<UpsertSundayDraftResult> {
     const contentHash = this.computeContentHash(params.htmlContent);
-    const existingPostId = params.existingPostId?.trim() || null;
+    let existingPostId = params.existingPostId?.trim() || null;
+
+    // Duplicate draft recovery: if no local beehiivPostId is recorded yet, check Beehiiv
+    // for an existing [SUNDAY DRAFT] with the exact same title before issuing POST.
+    if (!existingPostId && params.title.startsWith('[SUNDAY DRAFT]')) {
+      try {
+        const drafts = await this.listPosts({
+          status: 'draft',
+          limit: 25,
+          publicationId: params.publicationId,
+        });
+        const matched = drafts.find(
+          (post) => post.status === 'draft' && post.title === params.title,
+        );
+        if (matched?.id) {
+          this.logger.warn(
+            `Recovered existing Beehiiv [SUNDAY DRAFT] ${matched.id} matching title "${params.title}" for window ${params.windowKey}; routing to edit-guarded PATCH.`,
+          );
+          existingPostId = matched.id;
+        }
+      } catch (err) {
+        this.logger.debug(
+          `Skipped Beehiiv draft recovery check for window ${params.windowKey}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
 
     if (!existingPostId) {
       const created = await this.createDraftFromHtml(params);
+      const baseline = await this.captureRemoteBaseline(
+        created,
+        params.publicationId,
+      );
       return {
         action: 'created',
         conflict: false,
@@ -349,6 +401,8 @@ export class BeehiivService {
         postId: created.id,
         post: created,
         contentHash,
+        remoteContentHash: baseline.remoteContentHash,
+        stagedAt: baseline.stagedAt,
         message: `Created Beehiiv [SUNDAY DRAFT] ${created.id} for window ${params.windowKey}.`,
       };
     }
@@ -368,7 +422,7 @@ export class BeehiivService {
     const externalCheck = this.detectExternalBeehiivEdit(
       existing,
       params.draftStagedAt,
-      params.lastStagedContentHash,
+      params.lastStagedRemoteContentHash,
     );
 
     if (externalCheck.editedExternally && !params.forceOverwrite) {
@@ -384,6 +438,10 @@ export class BeehiivService {
     }
 
     const updated = await this.updateDraft(existingPostId, params);
+    const baseline = await this.captureRemoteBaseline(
+      updated,
+      params.publicationId,
+    );
     return {
       action: 'updated',
       conflict: false,
@@ -391,6 +449,8 @@ export class BeehiivService {
       postId: updated.id,
       post: updated,
       contentHash,
+      remoteContentHash: baseline.remoteContentHash,
+      stagedAt: baseline.stagedAt,
       message: `Updated Beehiiv [SUNDAY DRAFT] ${updated.id} for window ${params.windowKey}.`,
     };
   }
@@ -401,54 +461,116 @@ export class BeehiivService {
       .digest('hex');
   }
 
+  private parseBeehiivTimestampMs(raw: unknown): number | null {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw > 1e12 ? raw : raw * 1000;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        const numeric = Number(trimmed);
+        if (Number.isFinite(numeric)) {
+          return numeric > 1e12 ? numeric : numeric * 1000;
+        }
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  private async captureRemoteBaseline(
+    post: BeehiivDraftResponse,
+    publicationId?: string,
+  ): Promise<{
+    remoteContentHash: string | null;
+    stagedAt: string | null;
+  }> {
+    let updatedMs =
+      this.parseBeehiivTimestampMs(post.updated_at) ??
+      this.parseBeehiivTimestampMs(post.created_at);
+    let remoteWebHtml = post.content?.free?.web?.trim() || null;
+
+    if (post.id && (updatedMs === null || !remoteWebHtml)) {
+      try {
+        const readback = await this.getPost(post.id, publicationId);
+        if (updatedMs === null) {
+          updatedMs = this.parseBeehiivTimestampMs(readback.updated_at);
+        }
+        if (!remoteWebHtml && readback.content?.free?.web?.trim()) {
+          remoteWebHtml = readback.content.free.web.trim();
+        }
+      } catch (err) {
+        this.logger.debug(
+          `Best-effort Beehiiv readback for ${post.id} skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return {
+      remoteContentHash: remoteWebHtml
+        ? this.computeContentHash(remoteWebHtml)
+        : null,
+      stagedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : null,
+    };
+  }
+
   private detectExternalBeehiivEdit(
     existing: BeehiivPostDetails,
     draftStagedAt?: Date | string | null,
-    lastStagedContentHash?: string | null,
+    lastStagedRemoteContentHash?: string | null,
   ): {
     editedExternally: boolean;
     externalUpdatedAt: string | null;
     reason: string;
   } {
     const CLOCK_SKEW_BUFFER_MS = 5_000;
-    const updatedAtMs =
-      typeof existing.updated_at === 'number' &&
-      Number.isFinite(existing.updated_at)
-        ? existing.updated_at > 1e12
-          ? existing.updated_at
-          : existing.updated_at * 1000
-        : null;
-    const externalUpdatedAt = updatedAtMs
-      ? new Date(updatedAtMs).toISOString()
-      : null;
+    const updatedAtMs = this.parseBeehiivTimestampMs(existing.updated_at);
+    const externalUpdatedAt =
+      updatedAtMs !== null ? new Date(updatedAtMs).toISOString() : null;
 
-    if (updatedAtMs && draftStagedAt) {
-      const stagedMs =
-        draftStagedAt instanceof Date
-          ? draftStagedAt.getTime()
-          : new Date(draftStagedAt).getTime();
-      if (
-        Number.isFinite(stagedMs) &&
-        updatedAtMs > stagedMs + CLOCK_SKEW_BUFFER_MS
-      ) {
+    const stagedMs = draftStagedAt
+      ? draftStagedAt instanceof Date
+        ? draftStagedAt.getTime()
+        : Date.parse(draftStagedAt)
+      : NaN;
+    const hasTimestampBaseline =
+      updatedAtMs !== null && Number.isFinite(stagedMs);
+
+    if (hasTimestampBaseline && updatedAtMs > stagedMs + CLOCK_SKEW_BUFFER_MS) {
+      return {
+        editedExternally: true,
+        externalUpdatedAt,
+        reason: `Beehiiv updated_at (${externalUpdatedAt}) is newer than draft_staged_at (${new Date(stagedMs).toISOString()})`,
+      };
+    }
+
+    const remoteWebHtml = existing.content?.free?.web?.trim() || null;
+    const baselineRemoteHash = lastStagedRemoteContentHash?.trim() || null;
+    const hasRemoteHashBaseline = Boolean(remoteWebHtml && baselineRemoteHash);
+
+    if (hasRemoteHashBaseline && remoteWebHtml && baselineRemoteHash) {
+      const remoteHash = this.computeContentHash(remoteWebHtml);
+      if (remoteHash !== baselineRemoteHash) {
         return {
           editedExternally: true,
           externalUpdatedAt,
-          reason: `Beehiiv updated_at (${externalUpdatedAt}) is newer than draft_staged_at (${new Date(stagedMs).toISOString()})`,
+          reason:
+            'Beehiiv draft body content differs from last staged remote hash',
         };
       }
     }
 
-    const remoteWebHtml = existing.content?.free?.web?.trim();
-    if (remoteWebHtml && lastStagedContentHash?.trim()) {
-      const remoteHash = this.computeContentHash(remoteWebHtml);
-      if (remoteHash !== lastStagedContentHash.trim()) {
-        return {
-          editedExternally: true,
-          externalUpdatedAt,
-          reason: 'Beehiiv draft body content differs from last staged hash',
-        };
-      }
+    // Fail closed when neither a valid server timestamp comparison nor a remote content hash
+    // baseline is available, so human edits in Beehiiv are never silently clobbered.
+    if (!hasTimestampBaseline && !hasRemoteHashBaseline) {
+      return {
+        editedExternally: true,
+        externalUpdatedAt,
+        reason:
+          'missing remote updated_at/draftStagedAt or stagedRemoteContentHash baseline — refusing silent overwrite without forceOverwrite',
+      };
     }
 
     return {
@@ -481,7 +603,7 @@ export class BeehiivService {
       );
     }
 
-    const endpoint = `https://api.beehiiv.com/v2/publications/${pubId}/posts/${postId}?expand[]=free_web_content`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(pubId)}/posts/${encodeURIComponent(postId)}?expand[]=free_web_content`;
 
     try {
       const response = await fetch(endpoint, {
@@ -556,7 +678,7 @@ export class BeehiivService {
     }
 
     const qs = query.toString();
-    const endpoint = `https://api.beehiiv.com/v2/publications/${pubId}/posts${qs ? `?${qs}` : ''}`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(pubId)}/posts${qs ? `?${qs}` : ''}`;
 
     try {
       const response = await fetch(endpoint, {
@@ -696,7 +818,7 @@ export class BeehiivService {
   ): Promise<BeehiivPostStats> {
     const { apiKey, pubId } = this.requireCredentials(publicationId);
 
-    const endpoint = `https://api.beehiiv.com/v2/publications/${pubId}/posts/${postId}?expand[]=stats`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(pubId)}/posts/${encodeURIComponent(postId)}?expand[]=stats`;
 
     try {
       const response = await fetch(endpoint, {
@@ -788,7 +910,7 @@ export class BeehiivService {
       );
     }
 
-    const endpoint = `https://api.beehiiv.com/v2/publications/${publicationId}/subscriptions`;
+    const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(publicationId)}/subscriptions`;
     const body = {
       email: normalizedEmail,
       reactivate_existing: true,

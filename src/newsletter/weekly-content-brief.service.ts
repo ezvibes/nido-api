@@ -23,7 +23,10 @@ import {
 import { NewsletterCatalogService } from './newsletter-catalog.service';
 import { MAX_NEWSLETTER_CATALOG_RANGE_DAYS } from './newsletter.constants';
 import { AgentOpsPersistenceService } from '../apis/agents/agent-ops-persistence.service';
-import { resolveCanonicalEditionWindow } from './newsletter-window.util';
+import {
+  formatYmdInNewYork,
+  resolveCanonicalEditionWindow,
+} from './newsletter-window.util';
 import { NewsletterDistributionAuditorService } from './newsletter-distribution-auditor.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
 
@@ -243,7 +246,7 @@ export class WeeklyContentBriefService {
 
     let runId: string | null = null;
     try {
-      const windowLabel = `${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)}`;
+      const windowLabel = `${formatYmdInNewYork(new Date(brief.windowStart))} to ${formatYmdInNewYork(new Date(brief.windowEnd))}`;
       const run = await this.agentOpsPersistence.createRun({
         agentKey: 'firenze',
         workflowId: 'nido-003.weekly-brief',
@@ -331,11 +334,13 @@ export class WeeklyContentBriefService {
   }
 
   formatAsMarkdown(brief: WeeklyContentBrief): string {
+    const windowStartLabel = formatYmdInNewYork(new Date(brief.windowStart));
+    const windowEndLabel = formatYmdInNewYork(new Date(brief.windowEnd));
     const lines: string[] = [
       '# Weekly Content Brief',
       '',
       `- **Generated:** ${brief.generatedAt}`,
-      `- **Window:** ${brief.windowStart.slice(0, 10)} to ${brief.windowEnd.slice(0, 10)} (${brief.daysAhead} days)`,
+      `- **Window:** ${windowStartLabel} to ${windowEndLabel} (${brief.daysAhead} days)`,
       `- **Limit:** ${brief.limit} | **Candidates:** ${brief.totalCandidates}`,
     ];
 

@@ -79,6 +79,31 @@ Copy this template for every training session:
 
 ## 📖 Session Logs
 
+### 🗓️ 2026-12-22 | PR #276 Hardening (OPS-5 / #244): Beehiiv API v2 Compliance, Static-First Prefix Preservation & Fail-Closed Edit Guards
+
+- **1. Breakthrough (The Concept):**
+  - Hardening an autonomous Sunday editorial workflow requires defense in depth across five boundaries simultaneously: strict external API schema compliance (`body_content` XOR `blocks`, exact `email_subject_line`/`email_preview_text` keys), byte-for-byte static prompt prefixes for Gemini implicit caching, apples-to-apples remote content baselines (`stagedRemoteContentHash` + server `updated_at`) that fail closed when baselines are missing, inner step timeouts + read-only `dryRun` isolation, and NY-timezone/auth-race guards in the admin UI.
+- **2. Build (The Code):**
+  - Merged `origin/main` (PR #277 caching telemetry + static-first prompts) cleanly into `pr-276-hardening`, preserving 100% of PR #277's `cachedInputTokens` / `cacheHitPercent` UI & backend telemetry alongside OPS-5.
+  - Hardened `BeehiivService` (`body_content` without `blocks` on HTML drafts, `email_subject_line`/`email_preview_text`, `encodeURIComponent` on all URL segments, ISO-8601 + numeric `updated_at` parsing, duplicate `[SUNDAY DRAFT]` recovery, readback remote baseline, fail-closed external edit guard), `NewsletterService` (static-first 3-part prompt layout with zero double-injection, `excludeWindowKey` on prior-week rundown, `suppressNestedRunPersistence` + `usageTotals` return, tool-level omission of `stageBeehiivDraft` when `autoPushToBeehiiv !== true`), `SundayCatalogIntelligenceWorkflowService` (inner 150s timeout, zero-concert & hard-lint gates, read-only `dryRun`, immediate `beehiivPostId` persistence, PG `23505` race recovery, approval run re-linking & superseding, deterministic-only Step 7a source sync), `OpsArtifactStore` (path-segment validation + circular/`undefined` safety), `EditorialPreferencesService` (prototype safety, non-strict legacy reads, prompt char budget & 52-week pruning), `newsletter-draft-compiler.util.ts` (`**_The Vibe:_**`, `w/`/`with` URL-safe detection, multi-sentence Vibe check, bold ALL CAPS dates, H2 sections), and `AdminWeeklyPicksPage.vue` / `AdminAgentSupervisorPage.vue` (cold-load auth watch, comma-safe regions, NY-timezone Tuesday anchor, `fallback_pack_only` warning + 1-click retry).
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Comparing Nido's raw HTML fragment hash against Beehiiv's template-wrapped `content.free.web` would always diverge on the next Monday refresh; capturing Beehiiv's own remote `content.free.web` hash and server `updated_at` after `POST`/`PATCH` makes external edit detection apples-to-apples and fail-closed.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Shipping an AI editorial workflow is half the job; hardening the failure boundaries is the other half. We merged Gemini prompt caching telemetry with OPS-5, fixed Beehiiv API v2 payload compliance, and made our Monday Delta Refresh edit guard fail-closed on apples-to-apples remote baselines. 🛡️ #GoogleCloud #ADK #AIagents"
+
+### 🗓️ 2026-12-22 | Issue #275: Prompt Caching Telemetry (`cachedContentTokenCount`), Static-First Prefixes & Bounded Memory Hydration
+
+- **1. Breakthrough (The Concept):**
+  - Implicit Gemini prompt caching yields up to a 90% discount on cached input reads on Gemini 2.5 / 3.6 / 3.8 with zero storage overhead, **only** when static instructions, rubrics, and rosters sit at the top of the prompt as a byte-for-byte invariant prefix while per-run dates, hints, and hydrated catalog memory sit strictly at the bottom.
+- **2. Build (The Code):**
+  - Extended `AgentUsageTotalsSchema` and `gemini-usage.util.ts` with optional backwards-compatible `cachedInputTokens`, an explicit model-and-provider pricing registry (`gemini-3.6-flash`/`gemini-3.8-flash` `$0.75/$0.075/$3.75` through Dec 31, 2026 and `$1.50/$0.15/$7.50` starting Jan 1, 2027; `gemini-2.5-flash`, `gemini-2.5-flash-lite`, tiered `gemini-2.5-pro`; `'unavailable'` for unmapped models/providers), multi-turn merging, and `computeCacheHitPercent`.
+  - Restructured Firenze (`NewsletterService.buildPrompt` + `.gemini/prompts/weekly_top_picks.md`) and Venezia (`POSTER_EXTRACTION_SYSTEM_INSTRUCTION` via `config.systemInstruction`) for invariant static prefixes, compacted `fetchApprovedConcerts` tool outputs (`280`-char ceiling preserving ticket URLs), and enforced `MEMORY_HYDRATION_BUDGET` (`maxCoBillSpotlights: 5`, `maxEnrichedEntries: 20`, `maxTotalChars: 4_000`) with America/New_York date-window scoping.
+  - Wired durable `agent_runs` rehydration into `AgentSupervisorService` (so cached tokens and cost survive Cloud Run restarts and multi-replica routing), surfaced `cachedInputTokens` and cache hit % across `AdminAgentSupervisorPage.vue`, and published `gemini-neon-caching-benchmark-and-memory-budget.md`.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Injecting `[Date Range]` inline inside `.gemini/prompts/weekly_top_picks.md` and duplicating `venueScoutContext` previously invalidated implicit prefix caching on every run, and fuzzy substring model pricing risked over/under-estimating costs; explicit model/provider pricing and durable `agent_runs` rehydration keep telemetry honest across restarts and pricing transitions.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Prompt caching is an architecture habit, not a toggle. By moving static rubrics and rosters to an invariant top prefix, compacting ADK tool payloads, and rehydrating durable `cachedContentTokenCount` metrics in our Agent Control Center, Nido unlocks Gemini's 90% cached-read discount with zero schema migrations. 🚀 #GoogleCloud #Gemini #ADK #AIagents"
+
 ### 🗓️ 2026-12-12 | Week 45: Autonomous RDU Builder Execution: Issue #242
 
 - **1. Breakthrough (The Concept):**

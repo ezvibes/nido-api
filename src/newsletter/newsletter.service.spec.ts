@@ -441,6 +441,159 @@ describe('NewsletterService', () => {
       expect(prompt).toContain(
         'Never put door/show times in parentheses at the end of *The Vibe*',
       );
+      // Venue scout cache is injected exactly once (never duplicated)
+      expect(prompt.split('Yarn, Dune Dogs')).toHaveLength(2);
+    });
+
+    it('keeps static editorial rules and core rosters in an invariant prefix before per-run dynamic context', async () => {
+      const promptA = await service.buildPrompt({
+        dateRange: 'Tuesday, Aug 11 - Sunday, Aug 16, 2026',
+        editionType: 'weekly',
+        recapNotes: 'Caught Dr. Bacon at Pour House.',
+        featuredShow: 'Big Something at Lincoln Theatre',
+        featuredFestival: 'Shakori Hills GrassRoots',
+        rawCalendarData: '[{"title":"Show A"}]',
+        venueScoutContext: '- Yarn, Dune Dogs | Lincoln Theatre',
+      });
+
+      const promptB = await service.buildPrompt({
+        dateRange: 'Tuesday, Nov 3 - Sunday, Nov 8, 2026',
+        editionType: 'weekly',
+        recapNotes: 'Road trip to Asheville for Papadosio.',
+        featuredShow: 'Eggy at Cat’s Cradle',
+        featuredFestival: 'Rooster Walk',
+        rawCalendarData: '[{"title":"Show B"}]',
+        venueScoutContext: '- Toubab Krewe | Salvage Station',
+      });
+
+      const dynamicMarker = '### PER-RUN DYNAMIC CONTEXT';
+      const splitIndexA = promptA.indexOf(dynamicMarker);
+      const splitIndexB = promptB.indexOf(dynamicMarker);
+
+      expect(splitIndexA).toBeGreaterThan(2000);
+      expect(splitIndexB).toBe(splitIndexA);
+
+      // Static prefix is byte-for-byte identical across different weekly runs
+      const prefixA = promptA.slice(0, splitIndexA);
+      const prefixB = promptB.slice(0, splitIndexB);
+      expect(prefixA).toBe(prefixB);
+
+      // Static editorial rules & core rosters sit strictly inside the invariant prefix
+      expect(prefixA).toContain('### CORE INSTRUCTIONS');
+      expect(prefixA).toContain('### OUTPUT FORMAT');
+      expect(prefixA).toContain(
+        '### EDITORIAL TASTE PROFILE & VOICE GUIDELINES',
+      );
+      expect(prefixA).toContain('Priority Artist Radar:');
+      expect(prefixA).toContain('Priority Venue Roster:');
+      expect(prefixA).toContain('Priority Festival Roster:');
+
+      // Dynamic per-run variables sit strictly after the static prefix
+      expect(prefixA).not.toContain('Tuesday, Aug 11 - Sunday, Aug 16, 2026');
+      expect(prefixA).not.toContain('Caught Dr. Bacon at Pour House.');
+      expect(prefixA).not.toContain('Yarn, Dune Dogs');
+
+      const dynamicA = promptA.slice(splitIndexA);
+      expect(dynamicA).toContain('Tuesday, Aug 11 - Sunday, Aug 16, 2026');
+      expect(dynamicA).toContain('Caught Dr. Bacon at Pour House.');
+      expect(dynamicA).toContain('Yarn, Dune Dogs');
+      expect(dynamicA.split('Yarn, Dune Dogs')).toHaveLength(2);
+    });
+
+    it('omits stageBeehiivDraft tool when autoPushToBeehiiv is not true and suppresses nested persistence when requested', async () => {
+      const { Agent, Runner } = jest.requireMock('@google/adk');
+      const mockSupervisor = {
+        recordAgentRunStart: jest.fn(),
+        recordAgentRunComplete: jest.fn(),
+        recordAgentWaitingForHuman: jest.fn(),
+      };
+      const mockOpsPersistence = {
+        createRun: jest.fn(),
+        transitionRunStatus: jest.fn(),
+      };
+      const mockPriorWeekRundown = {
+        compileRundown: jest.fn().mockResolvedValue({
+          verifiedFacts: {
+            edition: {
+              windowKey: '2026-04-14',
+              beehiivPostId: 'post_prior',
+              status: 'confirmed',
+              title: 'Prior',
+            },
+            featuredConcerts: [],
+          },
+          measuredSignals: {
+            beehiiv: {
+              recipientsCount: 'unavailable',
+              openRate: 'unavailable',
+              clickRate: 'unavailable',
+              totalClicks: 'unavailable',
+              uniqueClicks: 'unavailable',
+              unsubscribes: 'unavailable',
+            },
+          },
+          unavailableSignals: [],
+        }),
+      };
+
+      const fakeTools = [
+        { name: 'fetchApprovedConcerts' },
+        { name: 'stageBeehiivDraft' },
+      ];
+      const isolatedService = new NewsletterService(
+        { findApprovedConcerts: jest.fn().mockResolvedValue([]) } as any,
+        mockConfigService as any,
+        mockBeehiivService as any,
+        { getTools: jest.fn().mockReturnValue(fakeTools) } as any,
+        {
+          createSession: jest.fn().mockResolvedValue({ id: 'sess-nested' }),
+        } as any,
+        mockSupervisor as any,
+        undefined,
+        mockOpsPersistence as any,
+        undefined,
+        mockPriorWeekRundown as any,
+      );
+
+      mockRunAsync.mockImplementationOnce(async function* () {
+        yield {
+          usageMetadata: {
+            promptTokenCount: 1000,
+            cachedContentTokenCount: 800,
+            candidatesTokenCount: 200,
+            totalTokenCount: 1200,
+          },
+          content: {
+            parts: [{ text: '# Draft\nEvan Bonertz & Camille Tate' }],
+          },
+        };
+      });
+
+      const res = await isolatedService.generateNewsletter({
+        windowKey: '2026-04-21',
+        useDatabase: true,
+        autoPushToBeehiiv: false,
+        suppressNestedRunPersistence: true,
+      });
+
+      const runnerConfig = Runner.mock.calls.at(-1)?.[0] as {
+        agent: InstanceType<typeof Agent>;
+      };
+      expect(runnerConfig.agent.tools.map((t: any) => t.name)).toEqual([
+        'fetchApprovedConcerts',
+      ]);
+      expect(mockSupervisor.recordAgentRunStart).not.toHaveBeenCalled();
+      expect(mockSupervisor.recordAgentWaitingForHuman).not.toHaveBeenCalled();
+      expect(mockOpsPersistence.createRun).not.toHaveBeenCalled();
+      expect(mockPriorWeekRundown.compileRundown).toHaveBeenCalledWith({
+        includeInstagram: false,
+        excludeWindowKey: '2026-04-21',
+      });
+      expect(res.usageTotals).toMatchObject({
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 200,
+      });
     });
   });
 });

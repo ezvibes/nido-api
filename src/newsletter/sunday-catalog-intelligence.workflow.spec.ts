@@ -30,7 +30,13 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
   let upsertSundayDraft: jest.Mock;
   let createApprovalRequest: jest.Mock;
   let createRun: jest.Mock;
+  let updateRun: jest.Mock;
   let transitionRunStatus: jest.Mock;
+  let mockEditionRepo: {
+    findOne: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
   let service: SundayCatalogIntelligenceWorkflowService;
 
   const makeApprovedConcert = (id: string, title: string, startsAt: Date) =>
@@ -170,6 +176,15 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
         '*The Vibe:* Brass-heavy Raleigh funk heater with tight pocket grooves all night.',
       ].join('\n'),
       concertsCount: 1,
+      usageTotals: {
+        inputTokens: 4000,
+        cachedInputTokens: 3200,
+        outputTokens: 600,
+        totalTokens: 4600,
+        estimatedCostUsd: 0.0021,
+        modelName: 'gemini-3.6-flash',
+        provider: 'google-gemini',
+      },
     });
 
     upsertSundayDraft = jest.fn().mockResolvedValue({
@@ -184,10 +199,12 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
         edit_url: 'https://app.beehiiv.com/posts/sunday_1/edit',
       },
       contentHash: 'a'.repeat(64),
+      remoteContentHash: 'r'.repeat(64),
+      stagedAt: '2026-04-19T12:00:00.000Z',
       message: 'Created Beehiiv [SUNDAY DRAFT] post_sunday_1.',
     } satisfies UpsertSundayDraftResult);
 
-    const mockEditionRepo = {
+    mockEditionRepo = {
       findOne: jest.fn(({ where }: { where: { windowKey: string } }) =>
         Promise.resolve(editionsByWindow.get(where.windowKey) ?? null),
       ),
@@ -237,7 +254,12 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
       return Promise.resolve(created);
     });
 
-    createRun = jest.fn().mockResolvedValue({ id: 'run-ops-5-1' });
+    let runSeq = 0;
+    createRun = jest.fn(() => {
+      runSeq += 1;
+      return Promise.resolve({ id: `run-ops-5-${runSeq}` });
+    });
+    updateRun = jest.fn().mockResolvedValue(undefined);
     transitionRunStatus = jest.fn().mockResolvedValue(undefined);
 
     service = new SundayCatalogIntelligenceWorkflowService(
@@ -252,6 +274,7 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
       undefined,
       {
         createRun,
+        updateRun,
         transitionRunStatus,
         createApprovalRequest,
       } as unknown as AgentOpsPersistenceService,
@@ -405,5 +428,229 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
     expect(result.starterDraftStatus).toBe('refused_confirmed');
     expect(result.refusedConfirmed).toBe(true);
     expect(result.canForceOverwrite).toBe(false);
+    expect(result.beehiiv?.action).toBe('refused_confirmed');
+  });
+
+  it('propagates usageTotals + aiInvoked, suppresses nested Firenze persistence, returns real beehiivAction, and supersedes prior approval run on replay', async () => {
+    const first = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(first.beehiiv?.action).toBe('created');
+    expect(generateNewsletter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        windowKey,
+        suppressNestedRunPersistence: true,
+        startDate: expect.stringMatching(/^2026-04-21T04:00:00/),
+        endDate: expect.stringMatching(/^2026-04-29T03:59:59/),
+      }),
+    );
+    expect(updateRun).toHaveBeenCalledWith(
+      'run-ops-5-1',
+      expect.objectContaining({
+        aiInvoked: true,
+        usageTotals: expect.objectContaining({ cachedInputTokens: 3200 }),
+      }),
+    );
+    expect(editionsByWindow.get(windowKey)?.spotlightMetadata).toMatchObject({
+      stagedRemoteContentHash: 'r'.repeat(64),
+    });
+
+    // Second replay run supersedes run-ops-5-1 and re-links approval to run-ops-5-2
+    upsertSundayDraft.mockResolvedValueOnce({
+      action: 'updated',
+      conflict: false,
+      refusedConfirmed: false,
+      postId: 'post_sunday_1',
+      post: { id: 'post_sunday_1', title: '[SUNDAY DRAFT]', status: 'draft' },
+      contentHash: 'b'.repeat(64),
+      remoteContentHash: 'r2'.repeat(32),
+      stagedAt: '2026-04-20T12:00:00.000Z',
+      message: 'Updated.',
+    });
+    const second = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(second.beehiiv?.action).toBe('updated');
+    expect(approvalsStore.get('approval-1')?.runId).toBe('run-ops-5-2');
+    expect(transitionRunStatus).toHaveBeenCalledWith(
+      'run-ops-5-1',
+      'cancelled',
+      expect.objectContaining({
+        outputSummary: expect.objectContaining({
+          supersededByRunId: 'run-ops-5-2',
+        }),
+      }),
+    );
+  });
+
+  it('guards against 0 approved concerts and hard pre-flight lint errors without calling Beehiiv', async () => {
+    findApprovedConcertEntities.mockResolvedValueOnce([]);
+    findApprovedConcertEntities.mockResolvedValueOnce([]);
+    const emptyRes = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(emptyRes.starterDraftStatus).toBe('fallback_pack_only');
+    expect(emptyRes.beehiiv?.action).toBe('skipped');
+    expect(generateNewsletter).not.toHaveBeenCalled();
+    expect(upsertSundayDraft).not.toHaveBeenCalled();
+
+    // Now return 1 concert, but Firenze produces a draft missing co-authors (hard lint error)
+    generateNewsletter.mockResolvedValueOnce({
+      newsletterDraft: '# Broken Draft\nNo co-authors here.',
+      concertsCount: 1,
+    });
+    const lintFailRes = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(lintFailRes.starterDraftStatus).toBe('fallback_pack_only');
+    expect(lintFailRes.beehiiv?.action).toBe('failed');
+    expect(upsertSundayDraft).not.toHaveBeenCalled();
+    expect(
+      (editionsByWindow.get(windowKey)?.spotlightMetadata as any)?.lintErrors
+        ?.length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('keeps dryRun strictly read-only without clobbering an existing staged edition', async () => {
+    await service.runDeltaRefresh(windowKey, { skipSourceSync: true });
+    expect(
+      editionsByWindow.get(windowKey)?.spotlightMetadata?.starterDraftStatus,
+    ).toBe('staged');
+
+    const saveCallsBefore = mockEditionRepo.save.mock.calls.length;
+    const dryRes = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+      dryRun: true,
+    });
+
+    expect(dryRes.starterDraftStatus).toBe('dry_run_skipped');
+    expect(dryRes.beehiiv?.action).toBe('skipped');
+    expect(mockEditionRepo.save.mock.calls.length).toBe(saveCallsBefore);
+    expect(
+      editionsByWindow.get(windowKey)?.spotlightMetadata?.starterDraftStatus,
+    ).toBe('staged');
+  });
+
+  it('enforces Step 7b inner timeout with fallback_pack_only and transitions run to failed on uncaught Step 7a error', async () => {
+    service.setStep7bInnerTimeoutMsForTesting(25);
+    generateNewsletter.mockImplementationOnce(
+      () => new Promise(() => undefined), // hangs forever
+    );
+
+    const timedOut = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(timedOut.starterDraftStatus).toBe('fallback_pack_only');
+    expect(timedOut.beehiiv?.action).toBe('failed');
+    expect(timedOut.message).toContain('inner timeout exceeded');
+
+    // Uncaught Step 7a failure marks agent_runs row failed instead of stranding in running
+    service.setStep7bInnerTimeoutMsForTesting(150_000);
+    findApprovedConcertEntities.mockRejectedValueOnce(new Error('DB down'));
+    await expect(
+      service.runDeltaRefresh(windowKey, { skipSourceSync: true }),
+    ).rejects.toThrow('DB down');
+    expect(transitionRunStatus).toHaveBeenCalledWith(
+      'run-ops-5-2',
+      'failed',
+      expect.objectContaining({
+        terminalErrorCategory: 'DELTA_REFRESH_ERROR',
+      }),
+    );
+  });
+
+  it('recovers cleanly from Postgres 23505 unique race on newsletter_editions and runs Step 7a source sync deterministically', async () => {
+    const existingConcurrent = {
+      id: 'edition-race',
+      windowKey,
+      status: 'draft',
+      featuredConcertIds: [],
+      spotlightMetadata: {},
+    } as unknown as NewsletterEdition;
+
+    mockEditionRepo.save.mockImplementationOnce(() => {
+      editionsByWindow.set(windowKey, existingConcurrent);
+      const err = new Error('duplicate key value violates unique constraint');
+      (err as any).code = '23505';
+      return Promise.reject(err);
+    });
+
+    const res = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(res.starterDraftStatus).toBe('staged');
+    expect(res.edition.id).toBe('edition-race');
+
+    // Step 7a source sync passes deterministicOnly: true to reconciliationService and Step 7b omits inlineArtifacts
+    const reconcileFeedEvent = jest.fn().mockResolvedValue({
+      proposal: { id: 'p-1' },
+      isDuplicate: false,
+    });
+    const fetchAllEvents = jest.fn().mockResolvedValue({
+      items: [
+        {
+          id: 'evt-ical-1',
+          summary: 'Dr. Bacon at Pour House',
+          start: { dateTime: '2026-04-24T23:00:00.000Z' },
+        },
+      ],
+    });
+    const sourceRepo = {
+      find: jest.fn().mockResolvedValue([
+        {
+          id: 'src-1',
+          sourceType: 'ical',
+          url: 'https://example.com/cal.ics',
+          isActive: true,
+        },
+      ]),
+    };
+
+    const deterministicService = new SundayCatalogIntelligenceWorkflowService(
+      new WeeklyContentBriefService({
+        findApprovedConcertEntities,
+      } as unknown as NewsletterCatalogService),
+      { compileRundown } as unknown as PriorWeekRundownService,
+      { generateNewsletter } as unknown as NewsletterService,
+      { upsertSundayDraft } as unknown as BeehiivService,
+      mockEditionRepo as unknown as Repository<NewsletterEdition>,
+      undefined,
+      sourceRepo as any,
+      undefined,
+      undefined,
+      undefined,
+      new OpsArtifactStore(),
+      { reconcileFeedEvent } as any,
+      { fetchAllEvents } as any,
+    );
+
+    const ctx = {
+      runId: 'run-det-1',
+      workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+      workflowVersion: 'v1',
+      windowKey,
+      triggerType: 'manual' as const,
+      dryRun: false,
+      attemptCount: 1,
+      signal: new AbortController().signal,
+      priorOutputs: {},
+      recordUsage: jest.fn(),
+      markAiInvoked: jest.fn(),
+      markFallbackUsed: jest.fn(),
+      reportItemCounts: jest.fn(),
+    };
+    const step7aOut = await deterministicService.executeStep7a(
+      { windowKey, skipSourceSync: false },
+      ctx,
+    );
+    expect(reconcileFeedEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: expect.objectContaining({ sourceId: 'src-1' }),
+      }),
+      { deterministicOnly: true },
+    );
+
+    const step7bOut = await deterministicService.executeStep7b(step7aOut, ctx);
+    expect('inlineArtifacts' in step7bOut).toBe(false);
   });
 });

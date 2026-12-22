@@ -101,6 +101,238 @@ describe('AgentSupervisorService', () => {
       expect(frankfurtEntry?.status).toBe('IDLE');
       expect(rduEntry?.readiness).toBe('available_runtime');
       expect(rduEntry?.cityCode).toBe('RDU');
+
+      const firenzeRun = snapshot.recentRuns.find(
+        (r) => r.id === 'fixture-run-firenze-001',
+      );
+      expect(firenzeRun?.cachedInputTokens).toBe(2544);
+      expect(firenzeRun?.cacheHitPercent).toBe(80);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(
+        2544 + 500 + 2472,
+      );
+      // (2544 + 500 + 2472) / (3180 + 1250 + 4120) = 5516 / 8550 = 64.5%
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(64.5);
+    });
+
+    it('aggregates live run cachedInputTokens and cacheHitPercent into 24h summary metrics', async () => {
+      const runId = service.recordAgentRunStart({
+        runId: 'firenze-cached-live',
+        agentKey: 'firenze',
+        workflow: 'Weekly Top Picks',
+        missionSummary: 'Draft Weekly Top Picks with prompt caching',
+      });
+
+      service.recordAgentRunComplete({
+        runId,
+        agentKey: 'firenze',
+        status: 'succeeded',
+        outputSummary: 'Staged draft cleanly',
+        usageTotals: {
+          inputTokens: 10_000,
+          cachedInputTokens: 8_000,
+          outputTokens: 1_000,
+          totalTokens: 11_000,
+          estimatedCostUsd: 0.0037,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const snapshot = await service.getSupervisorStatus({ fixture: 'false' });
+      const liveRun = snapshot.recentRuns.find((r) => r.id === runId);
+      expect(liveRun?.cachedInputTokens).toBe(8_000);
+      expect(liveRun?.cacheHitPercent).toBe(80);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(8_000);
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(80);
+    });
+
+    it('pairs numerator and denominator in 24h cacheHitPercent so runs with null inputTokens do not skew the ratio', async () => {
+      const completeRunId = service.recordAgentRunStart({
+        runId: 'firenze-paired-ratio',
+        agentKey: 'firenze',
+        workflow: 'Weekly Top Picks',
+        missionSummary: 'Paired ratio run',
+      });
+      service.recordAgentRunComplete({
+        runId: completeRunId,
+        agentKey: 'firenze',
+        status: 'succeeded',
+        outputSummary: 'Done',
+        usageTotals: {
+          inputTokens: 10_000,
+          cachedInputTokens: 5_000,
+          outputTokens: 500,
+          totalTokens: 10_500,
+          estimatedCostUsd: 0.0031,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const orphanCachedRunId = service.recordAgentRunStart({
+        runId: 'venezia-orphan-cached',
+        agentKey: 'venezia',
+        workflow: 'Poster Extraction',
+        missionSummary: 'Cached count without inputTokens',
+      });
+      service.recordAgentRunComplete({
+        runId: orphanCachedRunId,
+        agentKey: 'venezia',
+        status: 'succeeded',
+        outputSummary: 'Done',
+        usageTotals: {
+          inputTokens: 'unavailable',
+          cachedInputTokens: 4_000,
+          outputTokens: 'unavailable',
+          totalTokens: 'unavailable',
+          estimatedCostUsd: 'unavailable',
+          modelName: 'gemini-3.8-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const snapshot = await service.getSupervisorStatus({ fixture: 'false' });
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(9_000);
+      // Only the paired run (5,000 / 10,000 = 50%) contributes to cacheHitPercent
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(50);
+    });
+
+    it('rehydrates cached token and cost telemetry from durable agent_runs across restarts and second instances', async () => {
+      const now = new Date();
+      const fiveMinsAgo = new Date(now.getTime() - 5 * 60 * 1000);
+      const tenMinsAgo = new Date(now.getTime() - 10 * 60 * 1000);
+
+      const coldStartSessionRepo = {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'adk-session-rehydrated-1',
+            appName: 'nido-newsletter-agent',
+            userId: 'admin',
+            events: [
+              {
+                timestamp: fiveMinsAgo.getTime(),
+                content: {
+                  parts: [{ text: 'Staged weekly newsletter draft.' }],
+                },
+              },
+            ],
+            createdAt: fiveMinsAgo,
+            updatedAt: now,
+          },
+        ]),
+      };
+
+      const coldStartAgentRunRepo = {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'durable-run-linked-1',
+            agentKey: 'firenze',
+            workflowId: 'firenze.newsletter.generate',
+            missionKey: 'NIDO-003',
+            externalEvidenceRef: 'session:adk-session-rehydrated-1',
+            status: 'waiting_for_approval',
+            triggerType: 'manual',
+            aiInvoked: true,
+            inputSummary: { sessionId: 'adk-session-rehydrated-1' },
+            outputSummary: { title: 'Weekly Top Picks' },
+            terminalErrorCategory: null,
+            stepCheckpoints: {},
+            usageTotals: {
+              inputTokens: 10_000,
+              cachedInputTokens: 8_000,
+              outputTokens: 1_000,
+              totalTokens: 11_000,
+              estimatedCostUsd: 0.00585,
+              modelName: 'gemini-3.6-flash',
+              provider: 'google-gemini',
+            },
+            startedAt: fiveMinsAgo,
+            completedAt: null,
+            createdAt: fiveMinsAgo,
+            updatedAt: now,
+          },
+          {
+            id: 'durable-run-standalone-2',
+            agentKey: 'munchen',
+            workflowId: 'munchen.venue-scout',
+            missionKey: 'NIDO-004',
+            externalEvidenceRef: null,
+            status: 'succeeded',
+            triggerType: 'cron',
+            aiInvoked: true,
+            inputSummary: { venueSlug: 'lincoln-theatre' },
+            outputSummary: { showsFound: 4 },
+            terminalErrorCategory: null,
+            stepCheckpoints: { fetch_calendar: { status: 'succeeded' } },
+            usageTotals: {
+              inputTokens: 5_000,
+              cachedInputTokens: 2_500,
+              outputTokens: 500,
+              totalTokens: 5_500,
+              estimatedCostUsd: 0.003938,
+              modelName: 'gemini-3.6-flash',
+              provider: 'google-gemini',
+            },
+            startedAt: tenMinsAgo,
+            completedAt: fiveMinsAgo,
+            createdAt: tenMinsAgo,
+            updatedAt: fiveMinsAgo,
+          },
+        ]),
+      };
+
+      const configService = {
+        get: jest.fn((key: string) => mockConfigValues[key]),
+      } as unknown as ConfigService;
+
+      // Brand-new instance with empty in-memory liveRuns (simulating Cloud Run restart / second replica)
+      const secondInstance = new AgentSupervisorService(
+        configService,
+        coldStartSessionRepo as any,
+        mockMemoryRepo as any,
+        mockIngestionJobRepo as any,
+        mockIngestionCandidateRepo as any,
+        mockPublicationService as any,
+        mockBeehiivService as any,
+        coldStartAgentRunRepo as any,
+      );
+
+      const snapshot = await secondInstance.getSupervisorStatus({
+        fixture: 'false',
+      });
+
+      const rehydratedSessionRun = snapshot.recentRuns.find(
+        (r) => r.id === 'adk-session-rehydrated-1',
+      );
+      expect(rehydratedSessionRun).toBeDefined();
+      expect(rehydratedSessionRun?.inputTokens).toBe(10_000);
+      expect(rehydratedSessionRun?.cachedInputTokens).toBe(8_000);
+      expect(rehydratedSessionRun?.cacheHitPercent).toBe(80);
+      expect(rehydratedSessionRun?.outputTokens).toBe(1_000);
+      expect(rehydratedSessionRun?.estimatedCostUsd).toBe(0.00585);
+      expect(rehydratedSessionRun?.status).toBe('waiting_for_approval');
+
+      // Linked durable run is merged onto the session record (not duplicated as a separate row)
+      expect(
+        snapshot.recentRuns.find((r) => r.id === 'durable-run-linked-1'),
+      ).toBeUndefined();
+
+      const standaloneRun = snapshot.recentRuns.find(
+        (r) => r.id === 'durable-run-standalone-2',
+      );
+      expect(standaloneRun).toBeDefined();
+      expect(standaloneRun?.inputTokens).toBe(5_000);
+      expect(standaloneRun?.cachedInputTokens).toBe(2_500);
+      expect(standaloneRun?.cacheHitPercent).toBe(50);
+      expect(standaloneRun?.outputTokens).toBe(500);
+      expect(standaloneRun?.estimatedCostUsd).toBe(0.003938);
+
+      // 24h summary aggregates both rehydrated durable runs accurately
+      expect(snapshot.summary.usage24h.measuredTokens).toBe(16_500);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(10_500);
+      // 10,500 / 15,000 = 70.0%
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(70);
+      expect(snapshot.summary.usage24h.measuredCostUsd).toBe(0.0098);
     });
   });
 
@@ -203,7 +435,9 @@ describe('AgentSupervisorService', () => {
             venueExtracted: { rawValue: 'The Pinhook' },
           },
         },
-        probableDuplicates: [{ id: 'concert-existing-1', title: 'Cattyrompus' }],
+        probableDuplicates: [
+          { id: 'concert-existing-1', title: 'Cattyrompus' },
+        ],
       });
       mockPublicationService.handleDuplicateDecision.mockResolvedValue({
         publishedConcertId: 'concert-existing-1',
@@ -221,7 +455,9 @@ describe('AgentSupervisorService', () => {
       );
 
       expect(res.status).toBe('resolved');
-      expect(mockPublicationService.handleDuplicateDecision).toHaveBeenCalledWith(
+      expect(
+        mockPublicationService.handleDuplicateDecision,
+      ).toHaveBeenCalledWith(
         'cand-123',
         expect.objectContaining({
           decision: 'merge',
@@ -326,9 +562,7 @@ describe('AgentSupervisorService', () => {
 
       // 3. Inspect action items
       const actionItems = await service.getActionItems({ fixture: 'false' });
-      const rduItem = actionItems.find(
-        (item) => item.id === `rdu-pr-${runId}`,
-      );
+      const rduItem = actionItems.find((item) => item.id === `rdu-pr-${runId}`);
       expect(rduItem).toBeDefined();
       expect(rduItem?.agentKey).toBe('rdu');
       expect(rduItem?.agentName).toBe('RDU');

@@ -4,7 +4,9 @@ export const MOCK_BEEHIIV_ENDPOINT =
 export interface CapturedDraft {
   title: string;
   status: 'draft';
-  blocks: Array<{ type: 'html'; html: string }>;
+  body_content: string;
+  post_template_id?: string;
+  blocks?: unknown;
 }
 
 export function createMockBeehiivTransport() {
@@ -28,13 +30,11 @@ export function createMockBeehiivTransport() {
       if (
         payload.status !== 'draft' ||
         typeof payload.title !== 'string' ||
-        !Array.isArray(payload.blocks) ||
-        payload.blocks.length !== 1 ||
-        payload.blocks[0].type !== 'html' ||
-        typeof payload.blocks[0].html !== 'string'
+        typeof payload.body_content !== 'string' ||
+        payload.blocks !== undefined
       ) {
         throw new Error(
-          'Only an HTML draft may be staged in the offline transport.',
+          'Only a Beehiiv v2 body_content HTML draft (without blocks) may be staged in the offline transport.',
         );
       }
       drafts.push(payload);

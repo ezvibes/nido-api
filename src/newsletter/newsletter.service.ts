@@ -78,6 +78,7 @@ export interface NewsletterRequestParams {
   autoPushToBeehiiv?: boolean;
   postTemplateId?: string;
   windowKey?: string;
+  suppressNestedRunPersistence?: boolean;
 }
 
 interface GoogleCalendarEvent {
@@ -120,6 +121,7 @@ export class NewsletterService {
     newsletterDraft: string;
     concertsCount: number;
     beehiivDraft?: BeehiivDraftResponse;
+    usageTotals?: AgentUsageTotals | null;
   }> {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
     if (!apiKey) {
@@ -132,6 +134,19 @@ export class NewsletterService {
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
       DEFAULT_GEMINI_MODEL;
 
+    const resolvedWindow =
+      params.windowKey && !params.startDate && !params.endDate
+        ? (() => {
+            const win = resolveCanonicalEditionWindow(params.windowKey);
+            return { start: win.windowStart, end: win.windowEnd };
+          })()
+        : this.resolveDates(
+            params.startDate,
+            params.endDate,
+            params.editionType || 'weekly',
+            params.dateRangeLabel,
+          );
+    const { start: windowStart, end: windowEnd } = resolvedWindow;
     const preview = await this.previewNewsletterSources(params);
     const combinedConcerts = [...preview.concerts, ...preview.calendarEvents];
 
@@ -143,11 +158,14 @@ export class NewsletterService {
 
     const cacheService =
       this.venueScoutCacheService ?? new VenueScoutCoBillCacheService();
-    const venueScoutContext =
-      cacheService.formatPromptHydrationContext(combinedConcerts);
+    const venueScoutContext = cacheService.formatPromptHydrationContext(
+      combinedConcerts,
+      { windowStart, windowEnd },
+    );
 
     const {
       editorialPreferencesContext,
+      weeklyNotesContext,
       resolvedRecapNotes,
       resolvedFeaturedShow,
     } = await this.resolveEditorialPreferencesContext(params);
@@ -166,7 +184,14 @@ export class NewsletterService {
       venueScoutContext,
       priorWeekContext,
       editorialPreferencesContext,
+      weeklyNotesContext,
     });
+
+    const allTools = this.toolRegistry.getTools();
+    const agentTools =
+      params.autoPushToBeehiiv === true
+        ? allTools
+        : allTools.filter((tool) => tool.name !== 'stageBeehiivDraft');
 
     const agent = new Agent({
       name: 'Firenze',
@@ -175,7 +200,7 @@ export class NewsletterService {
         "Nido's live music curation and editorial agent. Prepares the weekly top picks newsletter.",
       // Function provider disables ADK session-state interpolation so literal Beehiiv merge tags like {{ referral_program }} do not throw.
       instruction: () => systemInstruction,
-      tools: this.toolRegistry.getTools(),
+      tools: agentTools,
     });
 
     // Set API key for ADK models to pick up if they fallback to environment vars
@@ -194,30 +219,35 @@ export class NewsletterService {
     let activeSessionId: string | undefined;
     let persistedRunId: string | undefined;
     let accumulatedUsage: AgentUsageTotals | null = null;
+    const shouldPersistNestedRun = params.suppressNestedRunPersistence !== true;
     try {
       const session = await this.sessionService.createSession({
         appName: 'nido-newsletter-agent',
         userId: 'admin',
       });
       activeSessionId = session.id;
-      this.supervisorService?.recordAgentRunStart({
-        runId: session.id,
-        agentKey: 'firenze',
-        workflow: 'Weekly Top Picks Curation (@google/adk)',
-        missionSummary: `Drafting ${params.editionType || 'weekly'} newsletter (${preview.dateRangeLabel})`,
-        initiator: 'admin',
-        model: modelName,
-      });
+      if (shouldPersistNestedRun) {
+        this.supervisorService?.recordAgentRunStart({
+          runId: session.id,
+          agentKey: 'firenze',
+          workflow: 'Weekly Top Picks Curation (@google/adk)',
+          missionSummary: `Drafting ${params.editionType || 'weekly'} newsletter (${preview.dateRangeLabel})`,
+          initiator: 'admin',
+          model: modelName,
+        });
+      }
 
-      if (this.agentOpsPersistence) {
+      if (shouldPersistNestedRun && this.agentOpsPersistence) {
         try {
           const opsRun = await this.agentOpsPersistence.createRun({
             agentKey: 'firenze',
             workflowId: 'firenze.newsletter.generate',
+            externalEvidenceRef: `session:${session.id}`,
             triggerType: 'manual',
             executorType: 'agent',
             aiInvoked: true,
             inputSummary: {
+              sessionId: session.id,
               editionType: params.editionType || 'weekly',
               dateRangeLabel: preview.dateRangeLabel,
               concertsCount: preview.totalCount,
@@ -337,20 +367,22 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
             postTemplateId: params.postTemplateId,
           });
         }
-        if (activeSessionId) {
+        if (shouldPersistNestedRun && activeSessionId) {
           this.supervisorService?.recordAgentRunComplete({
             runId: activeSessionId,
             agentKey: 'firenze',
             status: 'succeeded',
             outputSummary: `Generated & staged "${postTitle}" (${preview.totalCount} concerts) to Beehiiv.`,
+            usageTotals: accumulatedUsage,
           });
         }
-      } else if (activeSessionId) {
+      } else if (shouldPersistNestedRun && activeSessionId) {
         this.supervisorService?.recordAgentWaitingForHuman({
           runId: activeSessionId,
           agentKey: 'firenze',
           gateTitle: `Confirm Beehiiv Draft: ${postTitle}`,
           gateSummary: `Firenze curated ${preview.totalCount} concerts for ${preview.dateRangeLabel}. Ready for operator confirmation.`,
+          usageTotals: accumulatedUsage,
           newsletterDraft: {
             title: postTitle,
             dateRangeLabel: preview.dateRangeLabel,
@@ -360,7 +392,11 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         });
       }
 
-      if (persistedRunId && this.agentOpsPersistence) {
+      if (
+        shouldPersistNestedRun &&
+        persistedRunId &&
+        this.agentOpsPersistence
+      ) {
         const finalUsage =
           accumulatedUsage ??
           createUnavailableAgentUsageTotals({
@@ -392,9 +428,14 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         newsletterDraft: text,
         concertsCount: preview.totalCount,
         beehiivDraft,
+        usageTotals: accumulatedUsage,
       };
     } catch (err) {
-      if (persistedRunId && this.agentOpsPersistence) {
+      if (
+        shouldPersistNestedRun &&
+        persistedRunId &&
+        this.agentOpsPersistence
+      ) {
         try {
           await this.agentOpsPersistence.transitionRunStatus(
             persistedRunId,
@@ -415,13 +456,14 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           );
         }
       }
-      if (activeSessionId) {
+      if (shouldPersistNestedRun && activeSessionId) {
         this.supervisorService?.recordAgentRunComplete({
           runId: activeSessionId,
           agentKey: 'firenze',
           status: 'failed',
           outputSummary: `Newsletter generation failed: ${err.message}`,
           errorCategory: 'GEMINI_ADK_ERROR',
+          usageTotals: accumulatedUsage,
         });
       }
       this.logger.error(
@@ -553,6 +595,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       try {
         const rundown = await this.priorWeekRundownService.compileRundown({
           includeInstagram: false,
+          excludeWindowKey: activeWindowKey,
         });
         hasAnyEvidence = true;
         lines.push(
@@ -636,6 +679,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     params: NewsletterRequestParams,
   ): Promise<{
     editorialPreferencesContext?: string;
+    weeklyNotesContext?: string;
     resolvedRecapNotes?: string;
     resolvedFeaturedShow?: string;
   }> {
@@ -655,7 +699,11 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         );
       return {
         editorialPreferencesContext:
-          this.editorialPreferencesService.formatPromptContext(
+          this.editorialPreferencesService.formatGlobalPreferencesContext(
+            prefs,
+          ),
+        weeklyNotesContext:
+          this.editorialPreferencesService.formatWeeklyNotesContext(
             prefs,
             params.windowKey,
           ),
@@ -685,6 +733,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     venueScoutContext?: string;
     priorWeekContext?: string;
     editorialPreferencesContext?: string;
+    weeklyNotesContext?: string;
   }): Promise<string> {
     const promptPath = path.join(
       process.cwd(),
@@ -714,57 +763,15 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       );
     }
 
-    const recapValue =
-      params.recapNotes?.trim() ||
-      '[EDITOR RECAP PLACEHOLDER] (No weekly recap notes provided — do not fabricate personal attendance.)';
+    // Strip any INPUT VARIABLES placeholder section so the entire static instruction,
+    // taste profile, core rosters, and output format form a single byte-for-byte
+    // invariant prefix for Gemini implicit context caching.
+    const staticTemplatePrefix = template
+      .replace(/\n*---\s*\n+### INPUT VARIABLES[\s\S]*$/i, '')
+      .replace(/\n*### INPUT VARIABLES[\s\S]*?(?=\n---\n|$)/i, '')
+      .trimEnd();
 
-    return (
-      template
-        .replace(/{{DATE_RANGE}}/g, params.dateRange)
-        .replace(/\[Date Range\]/g, params.dateRange)
-        .replace(
-          /\[e\.g\., Tuesday, Aug 11 - Sunday, Aug 16, 2026\]/g,
-          params.dateRange,
-        )
-        .replace(/{{RECAP_NOTES}}/g, recapValue)
-        .replace(
-          /- \*\*Weekend Recap Notes:\*\* \[Provided by Evan\]/g,
-          `- **Weekend Recap Notes:** ${recapValue}`,
-        )
-        .replace(/{{FEATURED_SHOW}}/g, params.featuredShow || 'None specified.')
-        .replace(
-          /- \*\*Featured Show Notes:\*\* \[Provided by Evan\]/g,
-          `- **Featured Show Notes:** ${params.featuredShow || 'None'}`,
-        )
-        .replace(
-          /{{FEATURED_FESTIVAL}}/g,
-          params.featuredFestival || 'None specified.',
-        )
-        .replace(
-          /- \*\*Featured Festival Notes:\*\* \[Provided by Evan\]/g,
-          `- **Featured Festival Notes:** ${params.featuredFestival || 'None'}`,
-        )
-        .replace(/{{RAW_CALENDAR_DATA}}/g, params.rawCalendarData)
-        .replace(
-          /\[Injected programmatically or pasted here\]/g,
-          params.rawCalendarData,
-        )
-        .replace(
-          /{{VENUE_SCOUT_CO_BILL_CACHE}}/g,
-          params.venueScoutContext ||
-            'No cached venue scout or co-bill metadata provided.',
-        )
-        .replace(
-          /{{PRIOR_WEEK_CONTEXT}}/g,
-          params.priorWeekContext ||
-            'No prior-week edition context available; treat engagement signals as unavailable.',
-        )
-        .replace(
-          /{{EDITORIAL_PREFERENCES}}/g,
-          params.editorialPreferencesContext ||
-            'No custom editorial preferences stored; use canonical EZ Vibes scene defaults.',
-        ) +
-      `\n\n### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
+    const staticEditorialProfile = `### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
 - **Voice & Identity:** You are the authentic editorial voice of Evan and Camille, founders of EZ Vibes. Warm, soulful, local NC scene insider, community-first.
 - **Scene DNA:** Jam-adjacent, funk, soul, bluegrass, roots, psychedelic rock, Americana, reggae.
 - **Priority Artist Radar:** ${EZ_VIBES_CORE_ARTISTS.join(', ')}.
@@ -776,16 +783,40 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
   - Featured Show: 80–120 words max (1–2 punchy paragraphs, zero nested subheadings). Omit Featured Festival unless explicitly provided.
   - Top Picks Schedule: Title Case H3 date headers (### Friday, April 24), comma-separated artist bills (never "w/" or "with"), doors/showtimes on venue line, 1-sentence *The Vibe:* (12–22 words max). Never put door/show times in parentheses at the end of *The Vibe*.
   - High-Signal Mid-Post Poll: 4 specific shows/venues from the issue or regional guide roll-call (no generic fluff polls).
-  - Sign-off: "Find a show and bring a friend,\\nEvan Bonertz and Camille Tate from EZ Vibes".${
-    params.venueScoutContext
-      ? `\n\n### VENUE SCOUT & CO-BILL CACHE\n${params.venueScoutContext}`
-      : ''
-  }${params.priorWeekContext ? `\n\n${params.priorWeekContext}` : ''}${
-    params.editorialPreferencesContext
-      ? `\n\n${params.editorialPreferencesContext}`
-      : ''
-  }`
+  - Sign-off: "Find a show and bring a friend,\\nEvan Bonertz and Camille Tate from EZ Vibes".`;
+
+    const recapValue =
+      params.recapNotes?.trim() ||
+      '[EDITOR RECAP PLACEHOLDER] (No weekly recap notes provided — do not fabricate personal attendance.)';
+
+    const dynamicBlocks: string[] = ['### PER-RUN DYNAMIC CONTEXT', ''];
+
+    // Put semi-static global editorial preferences first inside dynamic context for max prefix cache overlap.
+    if (params.editorialPreferencesContext?.trim()) {
+      dynamicBlocks.push(params.editorialPreferencesContext.trim(), '');
+    }
+
+    dynamicBlocks.push(
+      `- **Date Range:** ${params.dateRange}`,
+      `- **Weekend Recap Notes:** ${recapValue}`,
+      `- **Featured Show Notes:** ${params.featuredShow || 'None specified.'}`,
+      `- **Featured Festival Notes:** ${params.featuredFestival || 'None specified.'}`,
+      `- **Raw Calendar Dump / ICS Feed Data:** ${params.rawCalendarData}`,
+      '',
+      '### VENUE SCOUT & CO-BILL CACHE',
+      params.venueScoutContext ||
+        'No cached venue scout or co-bill metadata provided.',
     );
+
+    if (params.priorWeekContext?.trim()) {
+      dynamicBlocks.push('', params.priorWeekContext.trim());
+    }
+
+    if (params.weeklyNotesContext?.trim()) {
+      dynamicBlocks.push('', params.weeklyNotesContext.trim());
+    }
+
+    return `${staticTemplatePrefix}\n\n${staticEditorialProfile}\n\n---\n\n${dynamicBlocks.join('\n')}`;
   }
 
   public convertMarkdownToHtml(markdown: string): string {
@@ -1028,15 +1059,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
 
   private getDefaultPromptTemplate(): string {
     return `You are the lead editor for EZ Vibes, an open live music discovery catalog.
-Create a high-energy, engaging weekly live music newsletter for the date range: {{DATE_RANGE}}.
-
-### Context & Highlights:
-- Recap Notes: {{RECAP_NOTES}}
-- Featured Show: {{FEATURED_SHOW}}
-- Featured Festival: {{FEATURED_FESTIVAL}}
-
-### Approved Source Concerts Data:
-{{RAW_CALENDAR_DATA}}
+Create a high-energy, engaging weekly live music newsletter for the target date range provided in PER-RUN DYNAMIC CONTEXT.
 
 ### Formatting Instructions:
 1. Quick Hits section with weekend highlights and top picks.

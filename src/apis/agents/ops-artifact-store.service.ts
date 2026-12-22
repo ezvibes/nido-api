@@ -1,8 +1,15 @@
 import { createHash } from 'node:crypto';
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Storage } from '@google-cloud/storage';
 import { ArtifactRef, ArtifactRefSchema } from '../../contracts';
+
+const SAFE_PATH_SEGMENT_REGEX = /^[a-zA-Z0-9._-]+$/;
 
 export interface PersistOpsArtifactInput {
   runId: string;
@@ -51,7 +58,8 @@ export class OpsArtifactStore {
     const serialized =
       typeof payload === 'string'
         ? payload
-        : JSON.stringify(this.canonicalize(payload));
+        : (JSON.stringify(this.canonicalize(payload, new WeakSet<object>())) ??
+          'null');
     const sha256 = createHash('sha256')
       .update(serialized, 'utf8')
       .digest('hex');
@@ -65,9 +73,13 @@ export class OpsArtifactStore {
   async persistArtifact(
     input: PersistOpsArtifactInput,
   ): Promise<PersistedOpsArtifact> {
-    const kind = input.kind.trim().slice(0, 64) || 'artifact';
-    const windowKey = input.windowKey.trim() || 'unscoped';
-    const runId = input.runId.trim() || 'manual';
+    const kind = this.validatePathSegment(input.kind, 'kind', 64);
+    const windowKey = this.validatePathSegment(
+      input.windowKey,
+      'windowKey',
+      64,
+    );
+    const runId = this.validatePathSegment(input.runId, 'runId', 128);
     const retrievedAt = new Date().toISOString();
     const { serialized, sha256 } = this.computeSha256(input.payload);
     const shortHash = sha256.slice(0, 12);
@@ -120,20 +132,54 @@ export class OpsArtifactStore {
     };
   }
 
-  private canonicalize(value: unknown): unknown {
+  private validatePathSegment(
+    raw: string,
+    fieldName: string,
+    maxLength: number,
+  ): string {
+    if (typeof raw !== 'string' || raw.length === 0) {
+      throw new BadRequestException(
+        `Invalid ops artifact ${fieldName}: segment must be a non-empty string.`,
+      );
+    }
+    if (
+      raw.length > maxLength ||
+      raw === '.' ||
+      raw.includes('..') ||
+      !SAFE_PATH_SEGMENT_REGEX.test(raw)
+    ) {
+      throw new BadRequestException(
+        `Invalid ops artifact ${fieldName} "${raw}": allowed characters are [a-zA-Z0-9._-] without path traversal or whitespace.`,
+      );
+    }
+    return raw;
+  }
+
+  private canonicalize(value: unknown, seen: WeakSet<object>): unknown {
     if (value === null || value === undefined || typeof value !== 'object') {
       return value;
     }
     if (value instanceof Date) {
       return value.toISOString();
     }
-    if (Array.isArray(value)) {
-      return value.map((item) => this.canonicalize(item));
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
     }
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = this.canonicalize((value as Record<string, unknown>)[key]);
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => this.canonicalize(item, seen));
+      }
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+        sorted[key] = this.canonicalize(
+          (value as Record<string, unknown>)[key],
+          seen,
+        );
+      }
+      return sorted;
+    } finally {
+      seen.delete(value);
     }
-    return sorted;
   }
 }

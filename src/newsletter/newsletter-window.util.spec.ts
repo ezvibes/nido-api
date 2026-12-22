@@ -62,9 +62,18 @@ describe('newsletter-window.util (D-6 DST-safe canonical windows)', () => {
     expect(win.windowEnd.toISOString()).toBe('2026-11-04T04:59:59.999Z');
   });
 
-  it('rejects malformed windowKey', () => {
+  it('rejects malformed windowKey and non-Tuesday dates unless explicitly allowed', () => {
     expect(() => resolveCanonicalEditionWindow('not-a-date')).toThrow(
       BadRequestException,
     );
+    // 2026-04-22 is a Wednesday in America/New_York
+    expect(() => resolveCanonicalEditionWindow('2026-04-22')).toThrow(
+      BadRequestException,
+    );
+    expect(
+      resolveCanonicalEditionWindow('2026-04-22', new Date(), {
+        allowNonTuesday: true,
+      }).windowKey,
+    ).toBe('2026-04-22');
   });
 });

@@ -63,7 +63,7 @@ describe('BeehiivService', () => {
       ).rejects.toThrow('BEEHIIV_API_KEY is not configured');
     });
 
-    it('should send POST request to Beehiiv v2 publications endpoint with html block format', async () => {
+    it('should send POST request to Beehiiv v2 publications endpoint with body_content and without blocks', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
         json: async () => ({
@@ -80,6 +80,8 @@ describe('BeehiivService', () => {
         title: 'EZ Vibes Top Picks: Sep 10 - Sep 15, 2026',
         htmlContent:
           '<h1>Weekly Top Picks</h1><p>Check out Papadosio live!</p>',
+        subjectLine: 'Top Picks Subject',
+        previewText: 'Top Picks Preview',
       });
 
       expect(mockFetch).toHaveBeenCalledWith(
@@ -101,13 +103,12 @@ describe('BeehiivService', () => {
         status: 'draft',
         body_content:
           '<h1>Weekly Top Picks</h1><p>Check out Papadosio live!</p>',
-        blocks: [
-          {
-            type: 'html',
-            html: '<h1>Weekly Top Picks</h1><p>Check out Papadosio live!</p>',
-          },
-        ],
+        email_settings: {
+          email_subject_line: 'Top Picks Subject',
+          email_preview_text: 'Top Picks Preview',
+        },
       });
+      expect(parsedBody.blocks).toBeUndefined();
 
       expect(result.id).toBe('post_beehiiv_abc123');
       expect(result.edit_url).toBe(
@@ -116,7 +117,7 @@ describe('BeehiivService', () => {
       expect(result.status).toBe('draft');
     });
 
-    it('should send custom modular blocks when params.blocks is provided', async () => {
+    it('omits blocks whenever htmlContent is provided, and URL-encodes publicationId/postId', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
         json: async () => ({
@@ -131,19 +132,52 @@ describe('BeehiivService', () => {
 
       const customBlocks = [
         { type: 'heading', level: 2, text: 'Quick Hits' },
-        { type: 'html', html: '<p>Top Picks content</p>' },
+        { type: 'poll', question: 'Which show?', options: ['A', 'B'] },
       ];
 
       const result = await service.createDraftFromHtml({
+        publicationId: 'pub/special id',
         title: 'Modular Draft',
         htmlContent: '<p>Top Picks content</p>',
         blocks: customBlocks,
       });
 
-      const fetchCallArgs = mockFetch.mock.calls[0][1];
-      const parsedBody = JSON.parse(fetchCallArgs.body);
-      expect(parsedBody.blocks).toEqual(customBlocks);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.beehiiv.com/v2/publications/pub%2Fspecial%20id/posts',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      const parsedBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(parsedBody.body_content).toBe('<p>Top Picks content</p>');
+      expect(parsedBody.blocks).toBeUndefined();
       expect(result.id).toBe('post_beehiiv_mod123');
+    });
+
+    it('sends blocks without body_content only when htmlContent is empty', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_blocks_only',
+            title: 'Blocks Only Draft',
+            status: 'draft',
+          },
+        }),
+      });
+
+      const customBlocks = [
+        { type: 'heading', level: 2, text: 'Quick Hits' },
+        { type: 'html', html: '<p>Top Picks content</p>' },
+      ];
+
+      await service.createDraftFromHtml({
+        title: 'Blocks Only Draft',
+        htmlContent: '',
+        blocks: customBlocks,
+      });
+
+      const parsedBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(parsedBody.blocks).toEqual(customBlocks);
+      expect(parsedBody.body_content).toBeUndefined();
     });
 
     it('should handle Beehiiv API errors gracefully', async () => {
@@ -506,17 +540,42 @@ describe('BeehiivService', () => {
   });
 
   describe('upsertSundayDraft & updateDraft (OPS-5 safe upsert + edit guard)', () => {
-    it('POSTs once when existingPostId is absent and overrides subject_line / preview_text', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          data: {
-            id: 'post_sunday_1',
-            title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
-            status: 'draft',
-          },
-        }),
-      });
+    it('POSTs once when existingPostId is absent, uses v2 email_settings keys, omits blocks, and captures remote baseline', async () => {
+      const serverUpdatedAt = '2026-04-19T12:00:00.000Z';
+      const templateWrappedHtml =
+        '<div class="beehiiv-tpl"><h1>Draft</h1></div>';
+
+      // 1. listPosts duplicate-recovery check -> empty
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: [] }),
+        })
+        // 2. POST createDraftFromHtml
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+              status: 'draft',
+              updated_at: serverUpdatedAt,
+            },
+          }),
+        })
+        // 3. Readback getPost for template-wrapped content.free.web
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+              status: 'draft',
+              updated_at: serverUpdatedAt,
+              content: { free: { web: templateWrappedHtml } },
+            },
+          }),
+        });
 
       const res = await service.upsertSundayDraft({
         windowKey: '2026-04-21',
@@ -528,14 +587,63 @@ describe('BeehiivService', () => {
 
       expect(res.action).toBe('created');
       expect(res.postId).toBe('post_sunday_1');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(mockFetch.mock.calls[0][1].method).toBe('POST');
-      const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(res.stagedAt).toBe(serverUpdatedAt);
+      expect(res.remoteContentHash).toBe(
+        service.computeContentHash(templateWrappedHtml),
+      );
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(mockFetch.mock.calls[1][1].method).toBe('POST');
+      const sentBody = JSON.parse(mockFetch.mock.calls[1][1].body);
       expect(sentBody.status).toBe('draft');
+      expect(sentBody.body_content).toBe('<h1>Draft</h1>');
+      expect(sentBody.blocks).toBeUndefined();
       expect(sentBody.email_settings).toEqual({
-        subject_line: 'EZ Vibes Top Picks: Apr 21 - Apr 28',
-        preview_text: '12 approved NC shows this week',
+        email_subject_line: 'EZ Vibes Top Picks: Apr 21 - Apr 28',
+        email_preview_text: '12 approved NC shows this week',
       });
+    });
+
+    it('recovers an existing [SUNDAY DRAFT] matching title when existingPostId is null instead of creating a duplicate', async () => {
+      const templateHtml = '<div class="tpl"><h1>Old</h1></div>';
+      const stagedAt = '2026-04-19T12:00:00.000Z';
+
+      // 1. listPosts finds matching [SUNDAY DRAFT]
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: [
+              {
+                id: 'post_existing_dup',
+                title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+                status: 'draft',
+              },
+            ],
+          }),
+        })
+        // 2. getPost inspects recovered draft -> fails closed since no baseline yet
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_existing_dup',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+              status: 'draft',
+              updated_at: stagedAt,
+              content: { free: { web: templateHtml } },
+            },
+          }),
+        });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+        htmlContent: '<h1>New</h1>',
+      });
+
+      expect(res.action).toBe('conflict_external_edit');
+      expect(res.postId).toBe('post_existing_dup');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
     it('refuses to mutate a confirmed/published Beehiiv post without calling PATCH', async () => {
@@ -564,7 +672,145 @@ describe('BeehiivService', () => {
       expect(mockFetch.mock.calls[0][1].method).toBe('GET');
     });
 
-    it('blocks silent overwrite when Beehiiv draft was edited externally, and PATCHes when forceOverwrite is true', async () => {
+    it('allows PATCH without false conflict when template-wrapped content.free.web matches stagedRemoteContentHash', async () => {
+      const stagedAt = '2026-04-19T12:00:00.000Z';
+      const templateWrappedHtml =
+        '<section class="beehiiv-wrapper"><h1>Draft</h1></section>';
+      const remoteHash = service.computeContentHash(templateWrappedHtml);
+      const updatedTemplateHtml =
+        '<section class="beehiiv-wrapper"><h1>Refreshed</h1></section>';
+
+      mockFetch
+        // 1. getPost inspection
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+              status: 'draft',
+              updated_at: stagedAt,
+              content: { free: { web: templateWrappedHtml } },
+            },
+          }),
+        })
+        // 2. PATCH updateDraft
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] Monday Refresh',
+              status: 'draft',
+              updated_at: '2026-04-20T12:00:00.000Z',
+              content: { free: { web: updatedTemplateHtml } },
+            },
+          }),
+        });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_1',
+        draftStagedAt: stagedAt,
+        lastStagedRemoteContentHash: remoteHash,
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(res.action).toBe('updated');
+      expect(res.conflict).toBe(false);
+      expect(res.remoteContentHash).toBe(
+        service.computeContentHash(updatedTemplateHtml),
+      );
+      expect(mockFetch.mock.calls[1][1].method).toBe('PATCH');
+    });
+
+    it('detects conflict when content.free.web was modified externally in Beehiiv', async () => {
+      const stagedAt = '2026-04-19T12:00:00.000Z';
+      const originalHash = service.computeContentHash('<div>Original</div>');
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_sunday_1',
+            title: '[SUNDAY DRAFT] Edited',
+            status: 'draft',
+            updated_at: stagedAt,
+            content: { free: { web: '<div>Camille edited copy</div>' } },
+          },
+        }),
+      });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_1',
+        draftStagedAt: stagedAt,
+        lastStagedRemoteContentHash: originalHash,
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(res.action).toBe('conflict_external_edit');
+      expect(res.conflict).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('detects conflict when ISO-8601 updated_at is newer than draftStagedAt', async () => {
+      const stagedAt = '2026-04-19T12:00:00.000Z';
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_sunday_1',
+            title: '[SUNDAY DRAFT] Edited',
+            status: 'draft',
+            updated_at: '2026-04-20T09:15:00.000Z',
+          },
+        }),
+      });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_1',
+        draftStagedAt: stagedAt,
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(res.action).toBe('conflict_external_edit');
+      expect(res.conflict).toBe(true);
+      expect(res.externalUpdatedAt).toBe('2026-04-20T09:15:00.000Z');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed when existing draft has neither updated_at nor remote hash baseline', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_sunday_no_meta',
+            title: '[SUNDAY DRAFT] No Metadata',
+            status: 'draft',
+          },
+        }),
+      });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_no_meta',
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(res.action).toBe('conflict_external_edit');
+      expect(res.conflict).toBe(true);
+      expect(res.message).toMatch(/baseline|forceOverwrite/i);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks silent overwrite when Beehiiv draft was edited externally, and PATCHes with v2 email_settings & URL encoding when forceOverwrite is true', async () => {
       const stagedAt = new Date('2026-04-19T12:00:00.000Z');
       const externalUpdatedSec = Math.floor(
         new Date('2026-04-20T09:00:00.000Z').getTime() / 1000,
@@ -575,7 +821,7 @@ describe('BeehiivService', () => {
         ok: true,
         json: async () => ({
           data: {
-            id: 'post_sunday_1',
+            id: 'post/sunday 1',
             title: '[SUNDAY DRAFT] Edited by Camille',
             status: 'draft',
             updated_at: externalUpdatedSec,
@@ -585,7 +831,7 @@ describe('BeehiivService', () => {
 
       const conflict = await service.upsertSundayDraft({
         windowKey: '2026-04-21',
-        existingPostId: 'post_sunday_1',
+        existingPostId: 'post/sunday 1',
         draftStagedAt: stagedAt,
         title: '[SUNDAY DRAFT] Monday Refresh',
         htmlContent: '<h1>Refreshed</h1>',
@@ -594,14 +840,17 @@ describe('BeehiivService', () => {
       expect(conflict.action).toBe('conflict_external_edit');
       expect(conflict.conflict).toBe(true);
       expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toContain(
+        '/posts/post%2Fsunday%201?expand[]=free_web_content',
+      );
 
-      // Second attempt with forceOverwrite: true -> GET then PATCH
+      // Second attempt with forceOverwrite: true -> GET then PATCH (response includes updated_at + content so no extra readback needed)
       mockFetch
         .mockResolvedValueOnce({
           ok: true,
           json: async () => ({
             data: {
-              id: 'post_sunday_1',
+              id: 'post/sunday 1',
               title: '[SUNDAY DRAFT] Edited by Camille',
               status: 'draft',
               updated_at: externalUpdatedSec,
@@ -612,31 +861,40 @@ describe('BeehiivService', () => {
           ok: true,
           json: async () => ({
             data: {
-              id: 'post_sunday_1',
+              id: 'post/sunday 1',
               title: '[SUNDAY DRAFT] Monday Refresh',
               status: 'draft',
+              updated_at: '2026-04-20T12:00:00.000Z',
+              content: { free: { web: '<div><h1>Refreshed</h1></div>' } },
             },
           }),
         });
 
       const updated = await service.upsertSundayDraft({
         windowKey: '2026-04-21',
-        existingPostId: 'post_sunday_1',
+        existingPostId: 'post/sunday 1',
         draftStagedAt: stagedAt,
         forceOverwrite: true,
         title: '[SUNDAY DRAFT] Monday Refresh',
         subjectLine: 'Updated Subject',
+        previewText: 'Updated Preview',
         htmlContent: '<h1>Refreshed</h1>',
       });
 
       expect(updated.action).toBe('updated');
       expect(updated.conflict).toBe(false);
       expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(mockFetch.mock.calls[2][0]).toBe(
+        'https://api.beehiiv.com/v2/publications/pub_12345/posts/post%2Fsunday%201',
+      );
       expect(mockFetch.mock.calls[2][1].method).toBe('PATCH');
       const patchBody = JSON.parse(mockFetch.mock.calls[2][1].body);
       expect(patchBody.status).toBe('draft');
+      expect(patchBody.body_content).toBe('<h1>Refreshed</h1>');
+      expect(patchBody.blocks).toBeUndefined();
       expect(patchBody.email_settings).toEqual({
-        subject_line: 'Updated Subject',
+        email_subject_line: 'Updated Subject',
+        email_preview_text: 'Updated Preview',
       });
     });
   });

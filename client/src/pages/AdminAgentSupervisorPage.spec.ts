@@ -791,7 +791,7 @@ describe('AdminAgentSupervisorPage.vue', () => {
     ).toBe(false);
   });
 
-  it('triggers Monday Delta Refresh from /admin/agents and supports forceOverwrite confirmation on external edit conflict', async () => {
+  it('triggers Monday Delta Refresh from /admin/agents, reloads supervisor snapshot, supports forceOverwrite + Beehiiv editor link, and handles fallback_pack_only retry', async () => {
     mockTriggerDeltaRefresh
       .mockResolvedValueOnce({
         windowKey: '2026-11-03',
@@ -842,10 +842,47 @@ describe('AdminAgentSupervisorPage.vue', () => {
           coBillNotesCount: 0,
           socialConceptsCount: 0,
         },
+        beehiiv: {
+          action: 'updated',
+          postId: 'post_1',
+          editUrl: 'https://app.beehiiv.com/posts/1/edit',
+        },
+      })
+      .mockResolvedValueOnce({
+        windowKey: '2026-11-03',
+        dateRangeLabel: 'Tuesday, Nov 3, 2026 - Tuesday, Nov 10, 2026',
+        runId: 'run-delta-3',
+        approvalRequestId: 'app-delta-1',
+        starterDraftStatus: 'fallback_pack_only',
+        conflict: false,
+        refusedConfirmed: false,
+        canForceOverwrite: false,
+        message: 'Starter draft timed out; retryable.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-11-03',
+          status: 'draft',
+          beehiivPostId: null,
+          draftStagedAt: null,
+          featuredConcertIds: [],
+        },
+        editorialPackSummary: {
+          totalCandidates: 2,
+          horizonCandidates: 1,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
       });
 
-    const wrapper = mount(AdminAgentSupervisorPage);
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
     await flushPromises();
+    const initialStatusCalls = mockFetchStatus.mock.calls.length;
 
     await wrapper
       .get('[data-testid="supervisor-delta-refresh-btn"]')
@@ -857,9 +894,13 @@ describe('AdminAgentSupervisorPage.vue', () => {
       expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       { forceOverwrite: false, skipSourceSync: true },
     );
+    expect(mockFetchStatus.mock.calls.length).toBe(initialStatusCalls + 1);
     expect(
       wrapper.get('[data-testid="supervisor-delta-conflict-banner"]').text(),
     ).toContain('external_edit_conflict');
+    expect(
+      wrapper.find('[data-testid="supervisor-dismiss-delta-btn"]').exists(),
+    ).toBe(true);
 
     await wrapper
       .get('[data-testid="supervisor-force-overwrite-btn"]')
@@ -871,8 +912,135 @@ describe('AdminAgentSupervisorPage.vue', () => {
       expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       { forceOverwrite: true, skipSourceSync: true },
     );
+    expect(mockFetchStatus.mock.calls.length).toBe(initialStatusCalls + 2);
     expect(
       wrapper.get('[data-testid="action-feedback-banner"]').text(),
     ).toContain('Updated Beehiiv [SUNDAY DRAFT] post_1.');
+    expect(
+      wrapper
+        .get('[data-testid="supervisor-delta-beehiiv-link"]')
+        .attributes('href'),
+    ).toBe('https://app.beehiiv.com/posts/1/edit');
+
+    // Fallback pack-only shows warning + Retry button (not green success banner)
+    await wrapper
+      .get('[data-testid="supervisor-delta-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+    expect(
+      wrapper.find('[data-testid="action-feedback-banner"]').exists(),
+    ).toBe(false);
+    expect(
+      wrapper
+        .find('[data-testid="supervisor-retry-starter-draft-btn"]')
+        .exists(),
+    ).toBe(true);
+  });
+
+  it('surfaces cachedInputTokens and cache hit % across KPI summary, durable opsRuns, Activity runs, and Run Inspector', async () => {
+    const cachedSnapshot = JSON.parse(JSON.stringify(sampleSnapshot));
+    cachedSnapshot.summary.usage24h.measuredCachedInputTokens = 4800;
+    cachedSnapshot.summary.usage24h.cacheHitPercent = 67.4;
+    cachedSnapshot.recentRuns[0].cachedInputTokens = 2400;
+    cachedSnapshot.recentRuns[0].cacheHitPercent = 80;
+    cachedSnapshot.recentRuns[1].cachedInputTokens = null;
+    cachedSnapshot.recentRuns[1].cacheHitPercent = null;
+    mockFetchStatus.mockResolvedValueOnce(cachedSnapshot);
+
+    mockFetchOpsRuns.mockResolvedValueOnce([
+      {
+        id: 'ops-run-cached',
+        agentKey: 'firenze',
+        workflowId: 'firenze.newsletter.generate',
+        missionKey: 'NIDO-003',
+        status: 'succeeded',
+        inputSummary: {},
+        outputSummary: null,
+        usageTotals: {
+          inputTokens: 10000,
+          cachedInputTokens: 8000,
+          outputTokens: 1000,
+          totalTokens: 11000,
+          estimatedCostUsd: 0.0037,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+        startedAt: '2026-11-29T18:00:00.000Z',
+        completedAt: '2026-11-29T18:01:00.000Z',
+        createdAt: '2026-11-29T18:00:00.000Z',
+        updatedAt: '2026-11-29T18:01:00.000Z',
+        events: [],
+        approvalRequests: [],
+      },
+      {
+        id: 'ops-run-uncached',
+        agentKey: 'munchen',
+        workflowId: 'munchen.venue-scout',
+        missionKey: null,
+        status: 'succeeded',
+        inputSummary: {},
+        outputSummary: null,
+        usageTotals: {
+          inputTokens: 'unavailable',
+          outputTokens: 'unavailable',
+          totalTokens: 'unavailable',
+          estimatedCostUsd: 'unavailable',
+        },
+        startedAt: '2026-11-29T17:00:00.000Z',
+        completedAt: '2026-11-29T17:01:00.000Z',
+        createdAt: '2026-11-29T17:00:00.000Z',
+        updatedAt: '2026-11-29T17:01:00.000Z',
+        events: [],
+        approvalRequests: [],
+      },
+    ]);
+
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    // 1. 24h KPI card displays aggregate cache hit %
+    expect(wrapper.get('[data-testid="kpi-cache-hit"]').text()).toContain(
+      '67.4% cache hit',
+    );
+
+    // 2. Durable opsRuns card displays measured input tokens + cache hit % + cost
+    const cachedOpsUsage = wrapper.get(
+      '[data-testid="ops-run-usage-ops-run-cached"]',
+    );
+    expect(cachedOpsUsage.text()).toBe('10,000 in (80% cached) · $0.0037');
+    expect(
+      wrapper.find('[data-testid="ops-run-usage-ops-run-uncached"]').exists(),
+    ).toBe(false);
+
+    // 3. Activity & Runs table displays cached tokens for cached runs and hides for uncached runs
+    await wrapper.get('[data-testid="tab-activity"]').trigger('click');
+    expect(wrapper.get('[data-testid="run-cache-run-firenze-1"]').text()).toBe(
+      '2,400 cached (80%)',
+    );
+    expect(
+      wrapper.find('[data-testid="run-cache-fixture-run-rdu-001"]').exists(),
+    ).toBe(false);
+
+    // 4. Run Inspector drawer displays cached telemetry when available and Unavailable when null
+    await wrapper
+      .get('[data-testid="open-run-run-firenze-1"]')
+      .trigger('click');
+    expect(
+      wrapper.get('[data-testid="inspector-cache-telemetry"]').text(),
+    ).toBe('2,400 cached (80%)');
+
+    await wrapper.get('[data-testid="close-inspector-btn"]').trigger('click');
+    await wrapper
+      .get('[data-testid="open-run-fixture-run-rdu-001"]')
+      .trigger('click');
+    expect(
+      wrapper.get('[data-testid="inspector-cache-telemetry"]').text(),
+    ).toBe('Unavailable');
   });
 });

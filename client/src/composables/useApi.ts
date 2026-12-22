@@ -1175,6 +1175,7 @@ export async function revokeAdminVenueInvite(
 export interface GenerateNewsletterPayload {
   startDate: string;
   endDate: string;
+  windowKey?: string;
   editionType?: 'weekly' | 'monthly' | 'custom';
   dateRangeLabel?: string;
   weekendRecap?: string;
@@ -1522,6 +1523,8 @@ export interface AgentRunRecord {
   modelCalls: number;
   toolCalls: number;
   inputTokens: number | null;
+  cachedInputTokens?: number | null;
+  cacheHitPercent?: number | null;
   outputTokens: number | null;
   estimatedCostUsd: number | null;
   inputSummary: string;
@@ -1660,6 +1663,8 @@ export interface AgentSupervisorSummaryMetrics {
     modelCalls: number;
     toolCalls: number;
     measuredTokens: number | null;
+    measuredCachedInputTokens?: number | null;
+    cacheHitPercent?: number | null;
     measuredCostUsd: number | null;
     availabilityNote: string;
   };
@@ -1807,6 +1812,18 @@ export interface AgentOpsApprovalRequest {
   run?: AgentOpsRun;
 }
 
+export type AgentMeasuredNumberOrUnavailable = number | 'unavailable';
+
+export interface AgentOpsUsageTotals {
+  inputTokens: AgentMeasuredNumberOrUnavailable;
+  outputTokens: AgentMeasuredNumberOrUnavailable;
+  totalTokens: AgentMeasuredNumberOrUnavailable;
+  estimatedCostUsd: AgentMeasuredNumberOrUnavailable;
+  cachedInputTokens?: AgentMeasuredNumberOrUnavailable;
+  modelName?: string;
+  provider?: string;
+}
+
 export interface AgentOpsRun {
   id: string;
   agentKey: string;
@@ -1821,6 +1838,7 @@ export interface AgentOpsRun {
     | 'cancelled';
   inputSummary: Record<string, unknown>;
   outputSummary: Record<string, unknown> | null;
+  usageTotals?: AgentOpsUsageTotals | null;
   startedAt: string | null;
   completedAt: string | null;
   createdAt: string;

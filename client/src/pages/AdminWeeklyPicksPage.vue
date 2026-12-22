@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 import { useAuth } from '../composables/useAuth';
+import {
+  addCalendarDaysYmd,
+  getUpcomingTuesdayYmdInNewYork,
+} from '../utils/newsletterDate';
 import {
   generateNewsletter,
   getEditorialPreferences,
@@ -26,10 +30,13 @@ const beehiivDraftResult = ref<BeehiivDraftResponse | null>(null);
 const result = ref<GenerateNewsletterResponse | null>(null);
 const sourcePreview = ref<NewsletterSourcePreviewResponse | null>(null);
 
+const defaultTuesdayYmd = getUpcomingTuesdayYmdInNewYork(new Date(), true);
+const defaultSundayYmd = addCalendarDaysYmd(defaultTuesdayYmd, 5);
+
 // Form Inputs
 const form = reactive({
-  startDate: '',
-  endDate: '',
+  startDate: defaultTuesdayYmd,
+  endDate: defaultSundayYmd,
   dateRangeLabel: '',
   weekendRecap: '',
   featuredShow: '',
@@ -46,6 +53,7 @@ const form = reactive({
 const excludedConcertIds = ref<string[]>([]);
 
 // Persistent Firenze Editorial Preferences & Monday Delta Refresh (OPS-5 / #244)
+const preferencesLoaded = ref(false);
 const preferencesLoading = ref(false);
 const preferencesSaving = ref(false);
 const preferencesError = ref('');
@@ -71,6 +79,13 @@ function parseCommaOrLineList(raw: string): string[] {
     .filter(Boolean);
 }
 
+function parseLineList(raw: string): string[] {
+  return raw
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 async function loadEditorialPreferences(windowKey?: string) {
   if (typeof getEditorialPreferences !== 'function') {
     return;
@@ -91,6 +106,7 @@ async function loadEditorialPreferences(windowKey?: string) {
     preferencesForm.weeklyFeaturedShowHint =
       activeNotes?.featuredShowHint ?? '';
     preferencesForm.weeklyPartnerShoutout = activeNotes?.partnerShoutout ?? '';
+    preferencesLoaded.value = true;
   } catch (err: any) {
     preferencesError.value =
       err.response?.data?.message ||
@@ -101,7 +117,39 @@ async function loadEditorialPreferences(windowKey?: string) {
   }
 }
 
+watch(
+  user,
+  (u) => {
+    if (u && !preferencesLoaded.value && form.startDate) {
+      void loadEditorialPreferences(form.startDate);
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => form.startDate,
+  (wk) => {
+    if (user.value && /^\d{4}-\d{2}-\d{2}$/.test(wk)) {
+      void loadEditorialPreferences(wk);
+    }
+  },
+);
+
+watch(
+  preferencesForm,
+  () => {
+    if (preferencesSavedMessage.value) {
+      preferencesSavedMessage.value = '';
+    }
+  },
+  { deep: true },
+);
+
 async function handleSaveEditorialPreferences() {
+  if (!preferencesLoaded.value) {
+    return;
+  }
   preferencesSaving.value = true;
   preferencesError.value = '';
   preferencesSavedMessage.value = '';
@@ -113,9 +161,7 @@ async function handleSaveEditorialPreferences() {
         preferencesForm.priorityArtistsText,
       ),
       partnerVenues: parseCommaOrLineList(preferencesForm.partnerVenuesText),
-      preferredRegions: parseCommaOrLineList(
-        preferencesForm.preferredRegionsText,
-      ),
+      preferredRegions: parseLineList(preferencesForm.preferredRegionsText),
       preferredGenres: parseCommaOrLineList(
         preferencesForm.preferredGenresText,
       ),
@@ -144,6 +190,20 @@ async function handleSaveEditorialPreferences() {
   }
 }
 
+function deltaBannerClass(res: EditionDeltaRefreshResponse): string {
+  if (res.starterDraftStatus === 'refused_confirmed') {
+    return 'ops-banner--error';
+  }
+  if (
+    res.starterDraftStatus === 'external_edit_conflict' ||
+    res.starterDraftStatus === 'fallback_pack_only' ||
+    res.conflict
+  ) {
+    return 'ops-banner--warning';
+  }
+  return 'ops-banner--success';
+}
+
 async function handleDeltaRefresh(forceOverwrite = false) {
   if (!form.startDate) return;
   deltaRefreshLoading.value = true;
@@ -156,6 +216,7 @@ async function handleDeltaRefresh(forceOverwrite = false) {
       { forceOverwrite, skipSourceSync: true },
     );
   } catch (err: any) {
+    deltaRefreshResult.value = null;
     const responseErr = err.response?.data?.message;
     deltaRefreshError.value = Array.isArray(responseErr)
       ? responseErr.join(' ')
@@ -164,31 +225,6 @@ async function handleDeltaRefresh(forceOverwrite = false) {
     deltaRefreshLoading.value = false;
   }
 }
-
-onMounted(() => {
-  // Pre-fill date values to next week's Tuesday -> Sunday
-  const today = new Date();
-  const currentDay = today.getDay();
-
-  // Calculate next Tuesday
-  const daysUntilTuesday = (2 - currentDay + 7) % 7 || 7;
-  const nextTuesday = new Date(today);
-  nextTuesday.setDate(today.getDate() + daysUntilTuesday);
-  nextTuesday.setHours(9, 0, 0, 0);
-
-  // Calculate next Sunday
-  const nextSunday = new Date(nextTuesday);
-  nextSunday.setDate(nextTuesday.getDate() + 5);
-  nextSunday.setHours(23, 59, 59, 999);
-
-  // Format to YYYY-MM-DD for date input fields
-  form.startDate = nextTuesday.toISOString().split('T')[0] || '';
-  form.endDate = nextSunday.toISOString().split('T')[0] || '';
-
-  if (user.value) {
-    void loadEditorialPreferences(form.startDate);
-  }
-});
 
 async function token() {
   if (!user.value) throw new Error('Sign in is required.');
@@ -202,6 +238,7 @@ function buildPayload(): GenerateNewsletterPayload {
   return {
     startDate: startIso,
     endDate: endIso,
+    windowKey: form.startDate || undefined,
     dateRangeLabel: form.dateRangeLabel || undefined,
     weekendRecap: form.weekendRecap || undefined,
     featuredShow: form.featuredShow || undefined,
@@ -388,29 +425,64 @@ async function handlePushToBeehiiv() {
       <div
         v-if="deltaRefreshResult"
         class="ops-banner"
-        :class="
-          deltaRefreshResult.conflict
-            ? 'ops-banner--warning'
-            : 'ops-banner--success'
-        "
+        :class="deltaBannerClass(deltaRefreshResult)"
         data-testid="weekly-picks-delta-result"
       >
         <p class="ops-banner__text">
           <strong>{{ deltaRefreshResult.starterDraftStatus }}:</strong>
           {{ deltaRefreshResult.message }}
         </p>
-        <button
-          v-if="
-            deltaRefreshResult.conflict && deltaRefreshResult.canForceOverwrite
-          "
-          type="button"
-          class="btn-force-overwrite"
-          data-testid="weekly-picks-force-overwrite-btn"
-          :disabled="deltaRefreshLoading"
-          @click="handleDeltaRefresh(true)"
-        >
-          Confirm Overwrite Beehiiv Draft
-        </button>
+        <div class="ops-banner__actions">
+          <a
+            v-if="
+              deltaRefreshResult.starterDraftStatus === 'staged' &&
+              deltaRefreshResult.beehiiv?.editUrl
+            "
+            :href="deltaRefreshResult.beehiiv.editUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-beehiiv-link btn-sm"
+            data-testid="weekly-picks-delta-beehiiv-link"
+          >
+            Open in Beehiiv Editor ↗
+          </a>
+          <button
+            v-if="
+              deltaRefreshResult.starterDraftStatus === 'fallback_pack_only'
+            "
+            type="button"
+            class="btn-force-overwrite"
+            data-testid="weekly-picks-retry-starter-draft-btn"
+            :disabled="deltaRefreshLoading"
+            @click="handleDeltaRefresh(false)"
+          >
+            Retry Starter Draft
+          </button>
+          <button
+            v-if="
+              deltaRefreshResult.starterDraftStatus ===
+                'external_edit_conflict' && deltaRefreshResult.canForceOverwrite
+            "
+            type="button"
+            class="btn-force-overwrite"
+            data-testid="weekly-picks-force-overwrite-btn"
+            :disabled="deltaRefreshLoading"
+            @click="handleDeltaRefresh(true)"
+          >
+            Confirm Overwrite Beehiiv Draft
+          </button>
+          <button
+            v-if="
+              deltaRefreshResult.starterDraftStatus === 'external_edit_conflict'
+            "
+            type="button"
+            class="btn btn-outline btn-sm"
+            data-testid="weekly-picks-dismiss-delta-btn"
+            @click="deltaRefreshResult = null"
+          >
+            Dismiss
+          </button>
+        </div>
       </div>
     </div>
 
@@ -508,15 +580,36 @@ async function handlePushToBeehiiv() {
           type="button"
           class="btn-save-prefs"
           data-testid="save-editorial-preferences-btn"
-          :disabled="preferencesSaving || preferencesLoading"
+          :disabled="
+            !preferencesLoaded || preferencesSaving || preferencesLoading
+          "
           @click="handleSaveEditorialPreferences"
         >
           {{
             preferencesSaving
               ? 'Saving Preferences…'
-              : 'Save Editorial Preferences'
+              : preferencesLoading
+                ? 'Loading Preferences…'
+                : 'Save Editorial Preferences'
           }}
         </button>
+        <button
+          v-if="!preferencesLoaded && preferencesError"
+          type="button"
+          class="btn btn-outline btn-sm"
+          data-testid="retry-editorial-preferences-btn"
+          :disabled="preferencesLoading"
+          @click="loadEditorialPreferences(form.startDate)"
+        >
+          Retry Loading Preferences
+        </button>
+        <span
+          v-if="preferencesLoading"
+          class="prefs-status"
+          data-testid="editorial-preferences-loading"
+        >
+          Loading saved editorial preferences…
+        </span>
         <span
           v-if="preferencesSavedMessage"
           class="prefs-status prefs-status--ok"
@@ -524,7 +617,11 @@ async function handlePushToBeehiiv() {
         >
           {{ preferencesSavedMessage }}
         </span>
-        <span v-if="preferencesError" class="prefs-status prefs-status--err">
+        <span
+          v-if="preferencesError"
+          class="prefs-status prefs-status--err"
+          data-testid="editorial-preferences-error"
+        >
           {{ preferencesError }}
         </span>
       </div>

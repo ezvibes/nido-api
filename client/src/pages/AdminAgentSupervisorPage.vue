@@ -14,12 +14,14 @@ import {
   type AgentMissionSummary,
   type AgentOpsApprovalRequest,
   type AgentOpsRun,
+  type AgentOpsUsageTotals,
   type AgentRunRecord,
   type AgentSupervisorStatusResponse,
   type EditionDeltaRefreshResponse,
   type ResolveAgentActionItemPayload,
 } from '../composables/useApi';
 import { isAdminEmail } from '../utils/admin';
+import { getUpcomingTuesdayYmdInNewYork } from '../utils/newsletterDate';
 
 type DashboardTab = 'overview' | 'activity' | 'attention' | 'missions';
 
@@ -61,11 +63,7 @@ const opsErrorMessage = ref('');
 
 // Monday Delta Refresh state (OPS-5 / #244)
 function getDefaultUpcomingTuesdayKey(): string {
-  const today = new Date();
-  const daysUntilTuesday = (2 - today.getDay() + 7) % 7;
-  const tue = new Date(today);
-  tue.setDate(today.getDate() + daysUntilTuesday);
-  return tue.toISOString().split('T')[0] || '';
+  return getUpcomingTuesdayYmdInNewYork(new Date(), true);
 }
 
 const deltaRefreshWindowKey = ref(getDefaultUpcomingTuesdayKey());
@@ -86,10 +84,14 @@ async function handleSupervisorDeltaRefresh(forceOverwrite = false) {
       { forceOverwrite, skipSourceSync: true },
     );
     deltaRefreshResult.value = res;
-    if (!res.conflict) {
+    if (res.starterDraftStatus === 'staged') {
       actionFeedbackBanner.value = res.message;
+    } else if (res.starterDraftStatus === 'refused_confirmed') {
+      errorMessage.value = res.message;
     }
+    await loadSupervisorSnapshot({ silent: true });
   } catch (err: any) {
+    deltaRefreshResult.value = null;
     errorMessage.value =
       err.response?.data?.message || err.message || 'Delta refresh failed.';
   } finally {
@@ -430,6 +432,72 @@ function readinessBadgeClass(readiness: string): string {
   }
 }
 
+function computeRunCacheHitPercent(
+  inputTokens?: number | 'unavailable' | null,
+  cachedInputTokens?: number | 'unavailable' | null,
+): number | null {
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens <= 0 ||
+    typeof cachedInputTokens !== 'number' ||
+    !Number.isFinite(cachedInputTokens) ||
+    cachedInputTokens < 0
+  ) {
+    return null;
+  }
+  return Math.min(
+    100,
+    Math.round((cachedInputTokens / inputTokens) * 1000) / 10,
+  );
+}
+
+function formatOpsRunUsageSummary(
+  usage?: AgentOpsUsageTotals | null,
+): string | null {
+  if (!usage) return null;
+  const parts: string[] = [];
+  if (
+    typeof usage.inputTokens === 'number' &&
+    Number.isFinite(usage.inputTokens)
+  ) {
+    const cachePct = computeRunCacheHitPercent(
+      usage.inputTokens,
+      usage.cachedInputTokens,
+    );
+    const inputLabel = `${usage.inputTokens.toLocaleString('en-US')} in`;
+    parts.push(
+      cachePct !== null ? `${inputLabel} (${cachePct}% cached)` : inputLabel,
+    );
+  }
+  if (
+    typeof usage.estimatedCostUsd === 'number' &&
+    Number.isFinite(usage.estimatedCostUsd)
+  ) {
+    parts.push(`$${usage.estimatedCostUsd.toFixed(4)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function formatRunCacheLabel(run: AgentRunRecord): string | null {
+  const hitPct =
+    typeof run.cacheHitPercent === 'number' &&
+    Number.isFinite(run.cacheHitPercent)
+      ? run.cacheHitPercent
+      : computeRunCacheHitPercent(run.inputTokens, run.cachedInputTokens);
+  if (
+    typeof run.cachedInputTokens === 'number' &&
+    Number.isFinite(run.cachedInputTokens)
+  ) {
+    const tokenText = `${run.cachedInputTokens.toLocaleString('en-US')} cached`;
+    return hitPct !== null ? `${tokenText} (${hitPct}%)` : tokenText;
+  }
+  if (hitPct !== null) {
+    return `${hitPct}% cached`;
+  }
+  return null;
+}
+
 function latestOpsEventMessage(run: AgentOpsRun): string {
   const events = run.events ?? [];
   const latest = events[events.length - 1];
@@ -689,10 +757,20 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <!-- Monday Delta Refresh External Edit Conflict Notice -->
+      <!-- Monday Delta Refresh Status & Conflict Notices -->
       <div
-        v-if="deltaRefreshResult?.conflict"
-        class="banner banner--info"
+        v-if="
+          deltaRefreshResult &&
+          (deltaRefreshResult.starterDraftStatus === 'external_edit_conflict' ||
+            deltaRefreshResult.starterDraftStatus === 'fallback_pack_only' ||
+            deltaRefreshResult.starterDraftStatus === 'refused_confirmed')
+        "
+        class="banner"
+        :class="
+          deltaRefreshResult.starterDraftStatus === 'refused_confirmed'
+            ? 'banner--error'
+            : 'banner--info'
+        "
         role="alert"
         data-testid="supervisor-delta-conflict-banner"
       >
@@ -701,7 +779,20 @@ onBeforeUnmount(() => {
           {{ deltaRefreshResult.message }}
         </span>
         <button
-          v-if="deltaRefreshResult.canForceOverwrite"
+          v-if="deltaRefreshResult.starterDraftStatus === 'fallback_pack_only'"
+          type="button"
+          class="btn btn--primary"
+          data-testid="supervisor-retry-starter-draft-btn"
+          :disabled="deltaRefreshLoading"
+          @click="handleSupervisorDeltaRefresh(false)"
+        >
+          Retry Starter Draft
+        </button>
+        <button
+          v-if="
+            deltaRefreshResult.starterDraftStatus ===
+              'external_edit_conflict' && deltaRefreshResult.canForceOverwrite
+          "
           type="button"
           class="btn btn--primary"
           data-testid="supervisor-force-overwrite-btn"
@@ -709,6 +800,17 @@ onBeforeUnmount(() => {
           @click="handleSupervisorDeltaRefresh(true)"
         >
           Confirm Overwrite Beehiiv Draft
+        </button>
+        <button
+          v-if="
+            deltaRefreshResult.starterDraftStatus === 'external_edit_conflict'
+          "
+          type="button"
+          class="banner__dismiss"
+          data-testid="supervisor-dismiss-delta-btn"
+          @click="deltaRefreshResult = null"
+        >
+          Dismiss
         </button>
       </div>
 
@@ -734,6 +836,19 @@ onBeforeUnmount(() => {
         data-testid="action-feedback-banner"
       >
         <span>{{ actionFeedbackBanner }}</span>
+        <a
+          v-if="
+            deltaRefreshResult?.starterDraftStatus === 'staged' &&
+            deltaRefreshResult.beehiiv?.editUrl
+          "
+          :href="deltaRefreshResult.beehiiv.editUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn--ghost"
+          data-testid="supervisor-delta-beehiiv-link"
+        >
+          Open in Beehiiv Editor ↗
+        </a>
         <button
           type="button"
           class="banner__dismiss"
@@ -809,6 +924,15 @@ onBeforeUnmount(() => {
           <span class="kpi-card__meta">
             {{ snapshot.summary.usage24h.modelCalls }} model calls ·
             {{ snapshot.summary.usage24h.toolCalls }} tool calls (24h)
+            <span
+              v-if="
+                snapshot.summary.usage24h.cacheHitPercent !== null &&
+                snapshot.summary.usage24h.cacheHitPercent !== undefined
+              "
+              data-testid="kpi-cache-hit"
+            >
+              · {{ snapshot.summary.usage24h.cacheHitPercent }}% cache hit
+            </span>
           </span>
         </article>
       </div>
@@ -1405,6 +1529,13 @@ onBeforeUnmount(() => {
                   <p class="ops-card__meta">
                     Created {{ formatTimestamp(run.createdAt) }}
                   </p>
+                  <p
+                    v-if="formatOpsRunUsageSummary(run.usageTotals)"
+                    class="ops-card__meta"
+                    :data-testid="`ops-run-usage-${run.id}`"
+                  >
+                    {{ formatOpsRunUsageSummary(run.usageTotals) }}
+                  </p>
                 </article>
               </div>
             </div>
@@ -1847,6 +1978,13 @@ onBeforeUnmount(() => {
                   <div v-if="run.estimatedCostUsd !== null" class="muted-small">
                     ${{ run.estimatedCostUsd.toFixed(4) }}
                   </div>
+                  <div
+                    v-if="formatRunCacheLabel(run)"
+                    class="muted-small"
+                    :data-testid="`run-cache-${run.id}`"
+                  >
+                    {{ formatRunCacheLabel(run) }}
+                  </div>
                 </td>
                 <td>{{ formatTimestamp(run.startedAt) }}</td>
                 <td>
@@ -2036,6 +2174,14 @@ onBeforeUnmount(() => {
                         ? `$${selectedRun.estimatedCostUsd.toFixed(4)}`
                         : 'Unavailable'
                     }}
+                  </strong>
+                </div>
+              </div>
+              <div>
+                <span class="muted-small">Prompt Cache</span>
+                <div>
+                  <strong data-testid="inspector-cache-telemetry">
+                    {{ formatRunCacheLabel(selectedRun) || 'Unavailable' }}
                   </strong>
                 </div>
               </div>

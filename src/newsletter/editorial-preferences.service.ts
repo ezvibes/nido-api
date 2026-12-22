@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { AgentMemory } from '../apis/agents/entities/agent-memory.entity';
 import {
   FirenzeEditorialPreferences,
+  FirenzeEditorialPreferencesReadSchema,
   FirenzeEditorialPreferencesSchema,
   UpdateFirenzeEditorialPreferencesInput,
   UpdateFirenzeEditorialPreferencesSchema,
@@ -17,6 +18,9 @@ import {
 export const FIRENZE_EDITORIAL_PREFERENCES_SCOPE = 'GLOBAL';
 export const FIRENZE_EDITORIAL_PREFERENCES_KEY =
   'firenze.editorial_preferences';
+
+export const MAX_EDITORIAL_PREFS_PROMPT_CHARS = 4_000;
+export const MAX_WEEKLY_NOTES_RETENTION_WEEKS = 52;
 
 export const DEFAULT_PREFERRED_NC_REGIONS = [
   'Triangle (Raleigh / Durham / Chapel Hill)',
@@ -72,7 +76,7 @@ export class EditorialPreferencesService {
       return this.getDefaultPreferences();
     }
 
-    const parsed = FirenzeEditorialPreferencesSchema.safeParse(row.value);
+    const parsed = FirenzeEditorialPreferencesReadSchema.safeParse(row.value);
     if (!parsed.success) {
       this.logger.warn(
         `Invalid firenze.editorial_preferences payload in agent_memories; falling back to defaults: ${parsed.error.message}`,
@@ -96,15 +100,29 @@ export class EditorialPreferencesService {
     };
 
     if (input.windowKey && input.weeklyNotes) {
-      const cleanedNotes: WeeklyEditorNotes = {
-        weekendRecap: input.weeklyNotes.weekendRecap?.trim() || undefined,
-        featuredShowHint:
-          input.weeklyNotes.featuredShowHint?.trim() || undefined,
-        partnerShoutout: input.weeklyNotes.partnerShoutout?.trim() || undefined,
-        updatedAt: nowIso,
-      };
-      nextWeeklyNotes[input.windowKey] = cleanedNotes;
+      const weekendRecap = this.sanitizePromptText(
+        input.weeklyNotes.weekendRecap,
+      );
+      const featuredShowHint = this.sanitizePromptText(
+        input.weeklyNotes.featuredShowHint,
+      );
+      const partnerShoutout = this.sanitizePromptText(
+        input.weeklyNotes.partnerShoutout,
+      );
+
+      if (!weekendRecap && !featuredShowHint && !partnerShoutout) {
+        delete nextWeeklyNotes[input.windowKey];
+      } else {
+        nextWeeklyNotes[input.windowKey] = {
+          ...(weekendRecap ? { weekendRecap } : {}),
+          ...(featuredShowHint ? { featuredShowHint } : {}),
+          ...(partnerShoutout ? { partnerShoutout } : {}),
+          updatedAt: nowIso,
+        };
+      }
     }
+
+    const prunedWeeklyNotes = this.pruneWeeklyNotes(nextWeeklyNotes);
 
     const next = FirenzeEditorialPreferencesSchema.parse({
       priorityArtists:
@@ -123,7 +141,7 @@ export class EditorialPreferencesService {
         input.preferredGenres !== undefined
           ? this.dedupeTrimmed(input.preferredGenres)
           : current.preferredGenres,
-      weeklyNotes: nextWeeklyNotes,
+      weeklyNotes: prunedWeeklyNotes,
       updatedAt: nowIso,
       updatedBy: updatedBy?.trim() || current.updatedBy,
     });
@@ -158,14 +176,13 @@ export class EditorialPreferencesService {
     if (!key) {
       return null;
     }
+    if (!Object.prototype.hasOwnProperty.call(prefs.weeklyNotes, key)) {
+      return null;
+    }
     return prefs.weeklyNotes[key] ?? null;
   }
 
-  formatPromptContext(
-    prefs: FirenzeEditorialPreferences,
-    windowKey?: string,
-  ): string {
-    const weeklyNotes = this.getWeeklyNotesForWindow(prefs, windowKey);
+  formatGlobalPreferencesContext(prefs: FirenzeEditorialPreferences): string {
     const lines: string[] = [
       '### PERSISTENT EDITORIAL PREFERENCES (FROM NIDO AGENT_MEMORIES)',
       `- **Priority / Radar Artists:** ${prefs.priorityArtists.length ? prefs.priorityArtists.join(', ') : 'None configured'}`,
@@ -173,32 +190,119 @@ export class EditorialPreferencesService {
       `- **Preferred NC Regions:** ${prefs.preferredRegions.length ? prefs.preferredRegions.join('; ') : 'None configured'}`,
       `- **Preferred Genres:** ${prefs.preferredGenres.length ? prefs.preferredGenres.join(', ') : 'None configured'}`,
     ];
+    return this.enforceCharBudget(lines.join('\n'), 2_400);
+  }
 
+  formatWeeklyNotesContext(
+    prefs: FirenzeEditorialPreferences,
+    windowKey?: string,
+  ): string {
+    const weeklyNotes = this.getWeeklyNotesForWindow(prefs, windowKey);
+    const lines: string[] = ['### WEEKLY EDITOR NOTES'];
     if (windowKey) {
       lines.push(`- **Active Edition Window Key:** ${windowKey}`);
     }
 
-    if (weeklyNotes?.weekendRecap) {
-      lines.push(`- **Weekly Editor Recap Note:** ${weeklyNotes.weekendRecap}`);
+    const recap = this.sanitizePromptText(weeklyNotes?.weekendRecap);
+    const featuredHint = this.sanitizePromptText(weeklyNotes?.featuredShowHint);
+    const partnerShoutout = this.sanitizePromptText(
+      weeklyNotes?.partnerShoutout,
+    );
+
+    if (recap) {
+      lines.push(`- **Weekly Editor Recap Note:** ${recap}`);
     } else {
       lines.push(
         '- **Weekly Editor Recap Note:** [NONE PROVIDED — emit `[EDITOR RECAP PLACEHOLDER]` in The EZ Vibes Update instead of inventing personal attendance or experiences.]',
       );
     }
 
-    if (weeklyNotes?.featuredShowHint) {
+    if (featuredHint) {
+      lines.push(`- **Weekly Featured Show Hint:** ${featuredHint}`);
+    }
+
+    if (partnerShoutout) {
+      lines.push(`- **Weekly Partner Shoutout:** ${partnerShoutout}`);
+    }
+
+    return this.enforceCharBudget(lines.join('\n'), 1_600);
+  }
+
+  formatPromptContext(
+    prefs: FirenzeEditorialPreferences,
+    windowKey?: string,
+  ): string {
+    const globalBlock = this.formatGlobalPreferencesContext(prefs);
+    const weeklyNotes = this.getWeeklyNotesForWindow(prefs, windowKey);
+    const lines: string[] = [globalBlock];
+
+    if (windowKey) {
+      lines.push(`- **Active Edition Window Key:** ${windowKey}`);
+    }
+
+    const recap = this.sanitizePromptText(weeklyNotes?.weekendRecap);
+    const featuredHint = this.sanitizePromptText(weeklyNotes?.featuredShowHint);
+    const partnerShoutout = this.sanitizePromptText(
+      weeklyNotes?.partnerShoutout,
+    );
+
+    if (recap) {
+      lines.push(`- **Weekly Editor Recap Note:** ${recap}`);
+    } else {
       lines.push(
-        `- **Weekly Featured Show Hint:** ${weeklyNotes.featuredShowHint}`,
+        '- **Weekly Editor Recap Note:** [NONE PROVIDED — emit `[EDITOR RECAP PLACEHOLDER]` in The EZ Vibes Update instead of inventing personal attendance or experiences.]',
       );
     }
 
-    if (weeklyNotes?.partnerShoutout) {
-      lines.push(
-        `- **Weekly Partner Shoutout:** ${weeklyNotes.partnerShoutout}`,
-      );
+    if (featuredHint) {
+      lines.push(`- **Weekly Featured Show Hint:** ${featuredHint}`);
     }
 
-    return lines.join('\n');
+    if (partnerShoutout) {
+      lines.push(`- **Weekly Partner Shoutout:** ${partnerShoutout}`);
+    }
+
+    return this.enforceCharBudget(
+      lines.join('\n'),
+      MAX_EDITORIAL_PREFS_PROMPT_CHARS,
+    );
+  }
+
+  private sanitizePromptText(value?: string): string | undefined {
+    if (!value) {
+      return undefined;
+    }
+    // Strip ASCII control characters (except newline/tab) and leading markdown heading markers
+    const cleaned = value
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*#+\s*/, '').trimEnd())
+      .join('\n')
+      .trim();
+    return cleaned || undefined;
+  }
+
+  private pruneWeeklyNotes(
+    notes: Record<string, WeeklyEditorNotes>,
+  ): Record<string, WeeklyEditorNotes> {
+    const keys = Object.keys(notes).sort();
+    if (keys.length <= MAX_WEEKLY_NOTES_RETENTION_WEEKS) {
+      return notes;
+    }
+    const keepKeys = keys.slice(keys.length - MAX_WEEKLY_NOTES_RETENTION_WEEKS);
+    const pruned: Record<string, WeeklyEditorNotes> = {};
+    for (const key of keepKeys) {
+      pruned[key] = notes[key];
+    }
+    return pruned;
+  }
+
+  private enforceCharBudget(text: string, maxChars: number): string {
+    if (text.length <= maxChars) {
+      return text;
+    }
+    const suffix = '… [truncated]';
+    return `${text.slice(0, Math.max(0, maxChars - suffix.length)).trimEnd()}${suffix}`;
   }
 
   private dedupeTrimmed(items: string[]): string[] {

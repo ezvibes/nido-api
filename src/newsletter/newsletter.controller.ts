@@ -36,6 +36,7 @@ import { SocialConceptGeneratorService } from './social-concept-generator.servic
 import { PriorWeekRundownService } from './prior-week-rundown.service';
 import { EditorialPreferencesService } from './editorial-preferences.service';
 import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
+import { EDITION_WINDOW_KEY_REGEX } from './newsletter-window.util';
 import { UpdateFirenzeEditorialPreferencesSchema } from '../contracts/editorial-preferences.contract';
 import { GenerateNewsletterDto } from './dto/generate-newsletter.dto';
 import { GenerateNewsletterResponseDto } from './dto/generate-newsletter-response.dto';
@@ -715,13 +716,19 @@ export class NewsletterController {
         'EditorialPreferencesService is not configured.',
       );
     }
+    const trimmedWindowKey = windowKey?.trim();
+    if (trimmedWindowKey && !EDITION_WINDOW_KEY_REGEX.test(trimmedWindowKey)) {
+      throw new BadRequestException(
+        `Invalid windowKey "${trimmedWindowKey}". Expected YYYY-MM-DD format.`,
+      );
+    }
     const preferences = await this.editorialPreferencesService.getPreferences();
     return {
       ...preferences,
       activeWeeklyNotes:
         this.editorialPreferencesService.getWeeklyNotesForWindow(
           preferences,
-          windowKey,
+          trimmedWindowKey,
         ),
     };
   }
@@ -773,12 +780,18 @@ export class NewsletterController {
         'SundayCatalogIntelligenceWorkflowService is not configured.',
       );
     }
+    const trimmedWindowKey = windowKey?.trim() ?? '';
+    if (!EDITION_WINDOW_KEY_REGEX.test(trimmedWindowKey)) {
+      throw new BadRequestException(
+        `Invalid windowKey "${windowKey}". Expected YYYY-MM-DD Tuesday anchor.`,
+      );
+    }
     const parsedBody = this.parseOptionalObjectBody(
       body,
       DeltaRefreshRequestSchema,
       'delta-refresh',
     );
-    return this.sundayWorkflowService.runDeltaRefresh(windowKey, {
+    return this.sundayWorkflowService.runDeltaRefresh(trimmedWindowKey, {
       forceOverwrite: parsedBody.forceOverwrite,
       skipSourceSync: parsedBody.skipSourceSync,
       dryRun: parsedBody.dryRun,

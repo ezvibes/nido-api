@@ -26,7 +26,7 @@ function addCalendarDays(ymd: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function formatYmdInNewYork(date: Date): string {
+export function formatYmdInNewYork(date: Date): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: CONCERT_TIME_ZONE,
     year: 'numeric',
@@ -84,6 +84,7 @@ export function getUpcomingTuesdayWindowKey(
 export function resolveCanonicalEditionWindow(
   windowKey?: string,
   referenceDate: Date = new Date(),
+  options?: { allowNonTuesday?: boolean },
 ): CanonicalEditionWindow {
   const resolvedKey = windowKey?.trim()
     ? windowKey.trim()
@@ -102,6 +103,15 @@ export function resolveCanonicalEditionWindow(
   if (!windowStart) {
     throw new BadRequestException(
       `Invalid calendar date for windowKey "${resolvedKey}".`,
+    );
+  }
+
+  if (
+    options?.allowNonTuesday !== true &&
+    getWeekdayIndexInNewYork(windowStart) !== 2
+  ) {
+    throw new BadRequestException(
+      `Invalid windowKey "${resolvedKey}". Canonical edition windowKey must be a Tuesday in ${CONCERT_TIME_ZONE}.`,
     );
   }
 
