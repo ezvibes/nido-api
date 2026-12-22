@@ -15,19 +15,23 @@ export interface GeminiUsageMetadataLike {
   candidatesTokenCount?: number | null;
   totalTokenCount?: number | null;
   thoughtsTokenCount?: number | null;
+  cachedContentTokenCount?: number | null;
   prompt_token_count?: number | null;
   candidates_token_count?: number | null;
   total_token_count?: number | null;
   thoughts_token_count?: number | null;
+  cached_content_token_count?: number | null;
 }
 
 interface ModelPricingPerMillionUsd {
   inputUsdPerMillion: number;
+  cachedInputUsdPerMillion: number;
   outputUsdPerMillion: number;
 }
 
 /**
  * Conservative reference pricing per 1M tokens (USD) for Gemini models used in Nido.
+ * Cached input tokens receive Gemini's standard 75% discount (25% of standard input rate).
  * Models outside this table preserve exact token counts while marking cost `'unavailable'`.
  */
 const GEMINI_MODEL_PRICING: ReadonlyArray<{
@@ -36,15 +40,27 @@ const GEMINI_MODEL_PRICING: ReadonlyArray<{
 }> = [
   {
     match: (m) => m.includes('flash-lite'),
-    pricing: { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4 },
+    pricing: {
+      inputUsdPerMillion: 0.1,
+      cachedInputUsdPerMillion: 0.025,
+      outputUsdPerMillion: 0.4,
+    },
   },
   {
     match: (m) => m.includes('flash'),
-    pricing: { inputUsdPerMillion: 0.3, outputUsdPerMillion: 2.5 },
+    pricing: {
+      inputUsdPerMillion: 0.3,
+      cachedInputUsdPerMillion: 0.075,
+      outputUsdPerMillion: 2.5,
+    },
   },
   {
     match: (m) => m.includes('pro'),
-    pricing: { inputUsdPerMillion: 1.25, outputUsdPerMillion: 10.0 },
+    pricing: {
+      inputUsdPerMillion: 1.25,
+      cachedInputUsdPerMillion: 0.3125,
+      outputUsdPerMillion: 10.0,
+    },
   },
 ];
 
@@ -119,12 +135,17 @@ export function extractGeminiUsageTotals(
   const rawTotalTokens = toFiniteNonNegative(
     usageMetadata.totalTokenCount ?? usageMetadata.total_token_count,
   );
+  const rawCachedTokens = toFiniteNonNegative(
+    usageMetadata.cachedContentTokenCount ??
+      usageMetadata.cached_content_token_count,
+  );
 
   const hasAnyMetric =
     promptTokens !== undefined ||
     candidatesTokens !== undefined ||
     thoughtsTokens !== undefined ||
-    rawTotalTokens !== undefined;
+    rawTotalTokens !== undefined ||
+    rawCachedTokens !== undefined;
 
   if (!hasAnyMetric) {
     return createUnavailableAgentUsageTotals({
@@ -135,6 +156,13 @@ export function extractGeminiUsageTotals(
 
   const inputTokens: AgentMeasuredNumberOrUnavailable =
     promptTokens !== undefined ? promptTokens : 'unavailable';
+
+  const cachedInputTokens: number | undefined =
+    rawCachedTokens !== undefined
+      ? typeof inputTokens === 'number'
+        ? Math.min(rawCachedTokens, inputTokens)
+        : rawCachedTokens
+      : undefined;
 
   const outputTokens: AgentMeasuredNumberOrUnavailable =
     candidatesTokens !== undefined || thoughtsTokens !== undefined
@@ -156,8 +184,15 @@ export function extractGeminiUsageTotals(
     typeof inputTokens === 'number' &&
     typeof outputTokens === 'number'
   ) {
+    const cachedTokensForPricing = cachedInputTokens ?? 0;
+    const uncachedInputTokens = Math.max(
+      0,
+      inputTokens - cachedTokensForPricing,
+    );
     estimatedCostUsd = roundUsd(
-      (inputTokens / 1_000_000) * pricing.inputUsdPerMillion +
+      (uncachedInputTokens / 1_000_000) * pricing.inputUsdPerMillion +
+        (cachedTokensForPricing / 1_000_000) *
+          pricing.cachedInputUsdPerMillion +
         (outputTokens / 1_000_000) * pricing.outputUsdPerMillion,
     );
   }
@@ -167,6 +202,7 @@ export function extractGeminiUsageTotals(
     outputTokens,
     totalTokens,
     estimatedCostUsd,
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(normalizedModel ? { modelName: normalizedModel } : {}),
     provider: GOOGLE_GEMINI_PROVIDER,
   };
@@ -216,6 +252,19 @@ export function mergeAgentUsageTotals(
         : 'mixed'
       : (b.provider ?? a.provider);
 
+  let cachedInputTokens: AgentMeasuredNumberOrUnavailable | undefined;
+  if (a.cachedInputTokens !== undefined || b.cachedInputTokens !== undefined) {
+    if (
+      a.cachedInputTokens === 'unavailable' ||
+      b.cachedInputTokens === 'unavailable'
+    ) {
+      cachedInputTokens = 'unavailable';
+    } else {
+      cachedInputTokens =
+        (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0);
+    }
+  }
+
   return {
     inputTokens: sumMeasuredOrUnavailable(a.inputTokens, b.inputTokens),
     outputTokens: sumMeasuredOrUnavailable(a.outputTokens, b.outputTokens),
@@ -225,7 +274,39 @@ export function mergeAgentUsageTotals(
       b.estimatedCostUsd,
       true,
     ),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(modelName ? { modelName } : {}),
     ...(provider ? { provider } : {}),
   };
+}
+
+/**
+ * Computes prompt cache hit percentage (0-100, 1 decimal place, clamped to 100)
+ * when both `inputTokens` (> 0) and `cachedInputTokens` are measured finite numbers.
+ */
+export function computeCacheHitPercent(
+  usage:
+    | Pick<AgentUsageTotals, 'inputTokens' | 'cachedInputTokens'>
+    | null
+    | undefined,
+): number | null {
+  if (!usage) {
+    return null;
+  }
+  const { inputTokens, cachedInputTokens } = usage;
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens <= 0 ||
+    typeof cachedInputTokens !== 'number' ||
+    !Number.isFinite(cachedInputTokens) ||
+    cachedInputTokens < 0
+  ) {
+    return null;
+  }
+
+  return Math.min(
+    100,
+    Math.round((cachedInputTokens / inputTokens) * 1000) / 10,
+  );
 }

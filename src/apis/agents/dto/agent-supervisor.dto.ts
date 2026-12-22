@@ -120,6 +120,8 @@ export interface AgentRunRecord {
   modelCalls: number;
   toolCalls: number;
   inputTokens: number | null;
+  cachedInputTokens?: number | null;
+  cacheHitPercent?: number | null;
   outputTokens: number | null;
   estimatedCostUsd: number | null;
   inputSummary: string;
@@ -212,8 +214,18 @@ export interface AgentMissionSummary {
   totalSlices: number;
   blocker: string | null;
   nextStep: string;
-  linkedIssues: Array<{ number: number; title: string; state: 'open' | 'closed'; url: string }>;
-  linkedPrs: Array<{ number: number; title: string; state: 'merged' | 'open'; url: string }>;
+  linkedIssues: Array<{
+    number: number;
+    title: string;
+    state: 'open' | 'closed';
+    url: string;
+  }>;
+  linkedPrs: Array<{
+    number: number;
+    title: string;
+    state: 'merged' | 'open';
+    url: string;
+  }>;
   evidence: Array<{ label: string; verified: boolean; detail: string }>;
 }
 
@@ -248,6 +260,8 @@ export interface AgentSupervisorSummaryMetrics {
     modelCalls: number;
     toolCalls: number;
     measuredTokens: number | null;
+    measuredCachedInputTokens: number | null;
+    cacheHitPercent: number | null;
     measuredCostUsd: number | null;
     availabilityNote: string;
   };
@@ -262,20 +276,34 @@ export interface AgentSupervisorStatusResponse {
 }
 
 export class ListAgentRunsQueryDto {
-  @ApiPropertyOptional({ description: 'Filter by canonical agent key', example: 'firenze' })
+  @ApiPropertyOptional({
+    description: 'Filter by canonical agent key',
+    example: 'firenze',
+  })
   @IsOptional()
   @IsString()
   agentKey?: string;
 
   @ApiPropertyOptional({
     description: 'Filter by run status',
-    enum: ['queued', 'running', 'waiting_for_approval', 'succeeded', 'failed', 'cancelled', 'all'],
+    enum: [
+      'queued',
+      'running',
+      'waiting_for_approval',
+      'succeeded',
+      'failed',
+      'cancelled',
+      'all',
+    ],
   })
   @IsOptional()
   @IsString()
   status?: string;
 
-  @ApiPropertyOptional({ description: 'Include demo fixture records (non-production only)', example: 'false' })
+  @ApiPropertyOptional({
+    description: 'Include demo fixture records (non-production only)',
+    example: 'false',
+  })
   @IsOptional()
   @IsString()
   fixture?: string;
@@ -389,17 +417,24 @@ export class ResolveAgentActionItemDto {
     | 'acknowledge'
     | 'approve_pr';
 
-  @ApiPropertyOptional({ description: 'Target concert ID when linking or merging a duplicate' })
+  @ApiPropertyOptional({
+    description: 'Target concert ID when linking or merging a duplicate',
+  })
   @IsOptional()
   @IsString()
   targetConcertId?: string;
 
-  @ApiPropertyOptional({ description: 'Operator feedback, rejection reason, or review notes' })
+  @ApiPropertyOptional({
+    description: 'Operator feedback, rejection reason, or review notes',
+  })
   @IsOptional()
   @IsString()
   feedback?: string;
 
-  @ApiPropertyOptional({ description: 'Review duration in milliseconds', default: 1500 })
+  @ApiPropertyOptional({
+    description: 'Review duration in milliseconds',
+    default: 1500,
+  })
   @IsOptional()
   @IsNumber()
   @Min(0)
@@ -415,7 +450,8 @@ export class ResolveAgentActionItemDto {
 
 export class SteerAgentDto {
   @ApiProperty({
-    description: 'Bounded operator steering instruction or intervention note for the agent session',
+    description:
+      'Bounded operator steering instruction or intervention note for the agent session',
     example: 'Prioritize independent Durham venues and exclude sold-out shows.',
   })
   @IsString()
@@ -476,7 +512,9 @@ export class ReportMissionTelemetryDto {
   @IsString()
   summary?: string;
 
-  @ApiPropertyOptional({ description: 'Staff Architect 3-Optimization + 1-Concern rubric' })
+  @ApiPropertyOptional({
+    description: 'Staff Architect 3-Optimization + 1-Concern rubric',
+  })
   @IsOptional()
   @IsObject()
   rubric?: {
@@ -504,11 +542,19 @@ export class ReportMissionTelemetryDto {
   @IsString()
   error?: string;
 
-  @ApiPropertyOptional({ description: 'Structured tool call and verification event trace for Glass Box Inspector' })
+  @ApiPropertyOptional({
+    description:
+      'Structured tool call and verification event trace for Glass Box Inspector',
+  })
   @IsOptional()
   @IsArray()
   traceEvents?: Array<{
-    type: 'tool_call' | 'tool_response' | 'verification_gate' | 'lifecycle' | 'approval_gate';
+    type:
+      | 'tool_call'
+      | 'tool_response'
+      | 'verification_gate'
+      | 'lifecycle'
+      | 'approval_gate';
     title: string;
     summary: string;
     toolName?: string;
@@ -518,7 +564,9 @@ export class ReportMissionTelemetryDto {
     latencyMs?: number;
   }>;
 
-  @ApiPropertyOptional({ description: 'Machine-readable mission evidence receipt' })
+  @ApiPropertyOptional({
+    description: 'Machine-readable mission evidence receipt',
+  })
   @IsOptional()
   @IsObject()
   receipt?: Record<string, any>;

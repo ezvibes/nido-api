@@ -441,6 +441,63 @@ describe('NewsletterService', () => {
       expect(prompt).toContain(
         'Never put door/show times in parentheses at the end of *The Vibe*',
       );
+      // Venue scout cache is injected exactly once (never duplicated)
+      expect(prompt.split('Yarn, Dune Dogs')).toHaveLength(2);
+    });
+
+    it('keeps static editorial rules and core rosters in an invariant prefix before per-run dynamic context', async () => {
+      const promptA = await service.buildPrompt({
+        dateRange: 'Tuesday, Aug 11 - Sunday, Aug 16, 2026',
+        editionType: 'weekly',
+        recapNotes: 'Caught Dr. Bacon at Pour House.',
+        featuredShow: 'Big Something at Lincoln Theatre',
+        featuredFestival: 'Shakori Hills GrassRoots',
+        rawCalendarData: '[{"title":"Show A"}]',
+        venueScoutContext: '- Yarn, Dune Dogs | Lincoln Theatre',
+      });
+
+      const promptB = await service.buildPrompt({
+        dateRange: 'Tuesday, Nov 3 - Sunday, Nov 8, 2026',
+        editionType: 'weekly',
+        recapNotes: 'Road trip to Asheville for Papadosio.',
+        featuredShow: 'Eggy at Cat’s Cradle',
+        featuredFestival: 'Rooster Walk',
+        rawCalendarData: '[{"title":"Show B"}]',
+        venueScoutContext: '- Toubab Krewe | Salvage Station',
+      });
+
+      const dynamicMarker = '### PER-RUN DYNAMIC CONTEXT';
+      const splitIndexA = promptA.indexOf(dynamicMarker);
+      const splitIndexB = promptB.indexOf(dynamicMarker);
+
+      expect(splitIndexA).toBeGreaterThan(2000);
+      expect(splitIndexB).toBe(splitIndexA);
+
+      // Static prefix is byte-for-byte identical across different weekly runs
+      const prefixA = promptA.slice(0, splitIndexA);
+      const prefixB = promptB.slice(0, splitIndexB);
+      expect(prefixA).toBe(prefixB);
+
+      // Static editorial rules & core rosters sit strictly inside the invariant prefix
+      expect(prefixA).toContain('### CORE INSTRUCTIONS');
+      expect(prefixA).toContain('### OUTPUT FORMAT');
+      expect(prefixA).toContain(
+        '### EDITORIAL TASTE PROFILE & VOICE GUIDELINES',
+      );
+      expect(prefixA).toContain('Priority Artist Radar:');
+      expect(prefixA).toContain('Priority Venue Roster:');
+      expect(prefixA).toContain('Priority Festival Roster:');
+
+      // Dynamic per-run variables sit strictly after the static prefix
+      expect(prefixA).not.toContain('Tuesday, Aug 11 - Sunday, Aug 16, 2026');
+      expect(prefixA).not.toContain('Caught Dr. Bacon at Pour House.');
+      expect(prefixA).not.toContain('Yarn, Dune Dogs');
+
+      const dynamicA = promptA.slice(splitIndexA);
+      expect(dynamicA).toContain('Tuesday, Aug 11 - Sunday, Aug 16, 2026');
+      expect(dynamicA).toContain('Caught Dr. Bacon at Pour House.');
+      expect(dynamicA).toContain('Yarn, Dune Dogs');
+      expect(dynamicA.split('Yarn, Dune Dogs')).toHaveLength(2);
     });
   });
 });

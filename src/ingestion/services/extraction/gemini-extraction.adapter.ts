@@ -40,6 +40,33 @@ export const CANONICAL_GENRES = [
   'Electronic',
 ] as const;
 
+/**
+ * Invariant static system instruction for multimodal poster extraction.
+ * Kept free of per-request dates and hints so Gemini implicit context caching
+ * can reuse the full instruction prefix across extraction jobs.
+ */
+export const POSTER_EXTRACTION_SYSTEM_INSTRUCTION = `You are a high-precision live music concert poster analyzer for Nido (nido.events).
+Your goal is to extract structured, publication-ready show candidates from this event poster.
+
+Rules & Guidelines:
+1. DATE ANCHOR: Use the per-request "Reference date" supplied in the user prompt. If the poster omits the year (e.g. "FRIDAY OCT 31"), determine the upcoming calendar year deterministically relative to that Reference date.
+2. DOORS vs SHOW TIMES:
+   - Extract "doorsTime" and "startTime" separately in 24-hour HH:MM:SS format (e.g. "19:00:00" for 7 PM).
+   - NEVER output "00:00:00" if no time is printed on the poster; leave it null or omitted.
+3. CANONICAL GENRES & FESTIVALS:
+   - "primaryGenre": Choose the best matching primary genre from: ${CANONICAL_GENRES.join(', ')}. If none fit, use the closest musical genre.
+   - "genres": Array of all applicable genres/subgenres (e.g. ["Folk", "Bluegrass", "Americana"]).
+   - "isFestival": true if the graphic is a festival, multi-stage, or multi-day lineup; false for standard club show.
+4. LINEUP vs PROMOTERS:
+   - "performers": Band/artist names only. Mark the headliner with isHeadliner=true. Optional "setTime" or "stage" if printed.
+   - "promotersAndSponsors": Presenters, venues, radio sponsors, or partners (e.g. "Cat's Cradle Presents", "WKNC 88.1", "AEG Presents"). NEVER put promoters in performers!
+5. PRICING & RESTRICTIONS:
+   - "ticketPrice": Extract door/advance prices (e.g. "$15 ADV / $20 DOS", "Free").
+   - "ageRestriction": Extract age limits (e.g. "21+", "18+", "All Ages").
+   - "ticketUrlOrInfo": Printed ticketing links, box office phone, or sales locations.
+6. HINTS PRECEDENCE:
+   - Clear printed poster text is authoritative. Use hints only to resolve ambiguity or missing details.`;
+
 @Injectable()
 export class GeminiExtractionAdapter implements IExtractionAdapter {
   private readonly logger = new Logger(GeminiExtractionAdapter.name);
@@ -113,37 +140,16 @@ export class GeminiExtractionAdapter implements IExtractionAdapter {
       const activeMimeType = validation.normalizedMimeType || 'image/jpeg';
       const todayIso = new Date().toISOString().slice(0, 10);
 
-      const prompt = `You are a high-precision live music concert poster analyzer for Nido (nido.events).
-Your goal is to extract structured, publication-ready show candidates from this event poster.
-
-Rules & Guidelines:
-1. DATE ANCHOR: Today's reference date is ${todayIso}. If the poster omits the year (e.g. "FRIDAY OCT 31"), determine the upcoming calendar year deterministically relative to ${todayIso}.
-2. DOORS vs SHOW TIMES:
-   - Extract "doorsTime" and "startTime" separately in 24-hour HH:MM:SS format (e.g. "19:00:00" for 7 PM).
-   - NEVER output "00:00:00" if no time is printed on the poster; leave it null or omitted.
-3. CANONICAL GENRES & FESTIVALS:
-   - "primaryGenre": Choose the best matching primary genre from: ${CANONICAL_GENRES.join(', ')}. If none fit, use the closest musical genre.
-   - "genres": Array of all applicable genres/subgenres (e.g. ["Folk", "Bluegrass", "Americana"]).
-   - "isFestival": true if the graphic is a festival, multi-stage, or multi-day lineup; false for standard club show.
-4. LINEUP vs PROMOTERS:
-   - "performers": Band/artist names only. Mark the headliner with isHeadliner=true. Optional "setTime" or "stage" if printed.
-   - "promotersAndSponsors": Presenters, venues, radio sponsors, or partners (e.g. "Cat's Cradle Presents", "WKNC 88.1", "AEG Presents"). NEVER put promoters in performers!
-5. PRICING & RESTRICTIONS:
-   - "ticketPrice": Extract door/advance prices (e.g. "$15 ADV / $20 DOS", "Free").
-   - "ageRestriction": Extract age limits (e.g. "21+", "18+", "All Ages").
-   - "ticketUrlOrInfo": Printed ticketing links, box office phone, or sales locations.
-6. HINTS PRECEDENCE:
-   - Clear printed poster text is authoritative. Use hints only to resolve ambiguity or missing details.`;
-
-      let hintText = '';
+      const dynamicPromptLines = [`Reference date: ${todayIso}`];
       if (hints) {
-        hintText =
-          '\nUser Context Hints (use to resolve missing fields, but poster text is authoritative):\n' +
-          JSON.stringify(hints);
+        dynamicPromptLines.push(
+          'User Context Hints (use to resolve missing fields, but poster text is authoritative):',
+          JSON.stringify(hints),
+        );
       }
 
       const parts: any[] = [
-        { text: prompt + hintText },
+        { text: dynamicPromptLines.join('\n') },
         {
           inlineData: {
             mimeType: activeMimeType,
@@ -153,6 +159,7 @@ Rules & Guidelines:
       ];
 
       const requestConfig = {
+        systemInstruction: POSTER_EXTRACTION_SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
         // Cap thinking tokens to keep per-poster OCR fast (~2.5s) and low-cost (~$0.0002/poster)
         thinkingConfig: {

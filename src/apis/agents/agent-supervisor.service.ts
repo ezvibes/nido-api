@@ -20,6 +20,8 @@ import { IngestionCandidate } from '../../ingestion/entities/ingestion-candidate
 import { IngestionStage } from '../../ingestion/interfaces/ingestion-enums';
 import { IngestionPublicationService } from '../../ingestion/services/ingestion-publication.service';
 import { BeehiivService } from '../../newsletter/beehiiv.service';
+import { computeCacheHitPercent } from '../../common/ai/gemini-usage.util';
+import type { AgentUsageTotals } from '../../contracts';
 import {
   AgentActionItem,
   AgentActiveTaskSummary,
@@ -172,7 +174,8 @@ const CANONICAL_AGENT_REGISTRY: readonly CanonicalAgentSpec[] = Object.freeze([
     readiness: 'available_runtime',
     readinessLabel: 'Available runtime',
     defaultModel: 'gemini-3.8-flash',
-    documentationPath: 'src/ingestion/services/extraction/gemini-extraction.adapter.ts',
+    documentationPath:
+      'src/ingestion/services/extraction/gemini-extraction.adapter.ts',
     expectedMaxRuntimeSeconds: 180,
     supportedWorkflows: [
       'Multimodal poster extraction (Cloud Tasks worker)',
@@ -234,11 +237,7 @@ const CANONICAL_AGENT_REGISTRY: readonly CanonicalAgentSpec[] = Object.freeze([
       'Venue normalization & deduplication',
       'Sync Doctor guidance queue',
     ],
-    tools: [
-      'syncCalendarEvents',
-      'resolveVenueSlug',
-      'flagEventForGuidance',
-    ],
+    tools: ['syncCalendarEvents', 'resolveVenueSlug', 'flagEventForGuidance'],
     defaultNextAction: {
       label: 'Open Sync Doctor',
       route: '/concert-sync',
@@ -440,12 +439,16 @@ export class AgentSupervisorService implements OnModuleInit {
     }
 
     if (Array.isArray(value)) {
-      return value.slice(0, 20).map((item) => this.sanitizeMetadata(item, depth + 1));
+      return value
+        .slice(0, 20)
+        .map((item) => this.sanitizeMetadata(item, depth + 1));
     }
 
     if (typeof value === 'object') {
       const result: Record<string, unknown> = {};
-      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      for (const [key, val] of Object.entries(
+        value as Record<string, unknown>,
+      )) {
         if (SENSITIVE_KEY_PATTERN.test(key)) {
           result[key] = '[REDACTED]';
         } else {
@@ -554,10 +557,13 @@ export class AgentSupervisorService implements OnModuleInit {
       modelCalls: 0,
       toolCalls: 0,
       inputTokens: null,
+      cachedInputTokens: null,
+      cacheHitPercent: null,
       outputTokens: null,
       estimatedCostUsd: null,
       inputSummary: String(
-        this.sanitizeMetadata(params.inputSummary || params.missionSummary) || '',
+        this.sanitizeMetadata(params.inputSummary || params.missionSummary) ||
+          '',
       ),
       outputSummary: 'Workflow in progress…',
       errorCategory: null,
@@ -675,6 +681,7 @@ export class AgentSupervisorService implements OnModuleInit {
     agentKey: string;
     gateTitle: string;
     gateSummary: string;
+    usageTotals?: AgentUsageTotals | null;
     newsletterDraft?: {
       title: string;
       dateRangeLabel: string;
@@ -688,6 +695,7 @@ export class AgentSupervisorService implements OnModuleInit {
       run.status = 'waiting_for_approval';
       run.updatedAt = now;
       run.outputSummary = params.gateSummary;
+      this.applyUsageTotalsToRun(run, params.usageTotals);
     }
 
     const liveState = this.liveAgentStates.get(params.agentKey);
@@ -744,6 +752,7 @@ export class AgentSupervisorService implements OnModuleInit {
     status: 'succeeded' | 'failed' | 'cancelled';
     outputSummary: string;
     errorCategory?: string;
+    usageTotals?: AgentUsageTotals | null;
   }): void {
     const now = new Date().toISOString();
     const run = this.liveRuns.get(params.runId);
@@ -767,6 +776,7 @@ export class AgentSupervisorService implements OnModuleInit {
         this.sanitizeMetadata(params.outputSummary) || params.outputSummary,
       );
       run.errorCategory = params.errorCategory || null;
+      this.applyUsageTotalsToRun(run, params.usageTotals);
     }
 
     this.recordAgentTraceEvent({
@@ -1024,7 +1034,10 @@ export class AgentSupervisorService implements OnModuleInit {
           } else if (agentActionItems.length > 0 || waitingRun) {
             status = 'WAITING_FOR_HUMAN';
             currentTask = {
-              runId: waitingRun?.id || agentActionItems[0].runId || agentActionItems[0].id,
+              runId:
+                waitingRun?.id ||
+                agentActionItems[0].runId ||
+                agentActionItems[0].id,
               workflow: waitingRun?.workflow || spec.supportedWorkflows[0],
               missionSummary:
                 agentActionItems[0]?.title ||
@@ -1247,11 +1260,17 @@ export class AgentSupervisorService implements OnModuleInit {
         const bandNames: string[] = Array.isArray(prov.bands)
           ? prov.bands
               .map((b: any) => b?.rawValue)
-              .filter((v: unknown): v is string => typeof v === 'string' && Boolean(v.trim()))
+              .filter(
+                (v: unknown): v is string =>
+                  typeof v === 'string' && Boolean(v.trim()),
+              )
           : Array.isArray(prov.performerLineup?.normalizedValue)
             ? prov.performerLineup.normalizedValue
                 .map((b: any) => b?.name || b?.rawValue)
-                .filter((v: unknown): v is string => typeof v === 'string' && Boolean(v.trim()))
+                .filter(
+                  (v: unknown): v is string =>
+                    typeof v === 'string' && Boolean(v.trim()),
+                )
             : [];
         const warnings: string[] = [
           ...(prov.title?.warnings || []),
@@ -1299,9 +1318,7 @@ export class AgentSupervisorService implements OnModuleInit {
             city: candidate.upload?.city,
             state: candidate.upload?.state,
             genre:
-              prov.genres?.rawValue ||
-              candidate.upload?.genre ||
-              'Live Music',
+              prov.genres?.rawValue || candidate.upload?.genre || 'Live Music',
             bandNames,
             confidence: prov.title?.confidence ?? null,
             warnings,
@@ -1463,7 +1480,10 @@ export class AgentSupervisorService implements OnModuleInit {
     }
 
     // 2. Handle Frankfurt & RDU Autonomous Mission PR Confirmation Gate
-    if (actionItemId.startsWith('frankfurt-pr-') || actionItemId.startsWith('rdu-pr-')) {
+    if (
+      actionItemId.startsWith('frankfurt-pr-') ||
+      actionItemId.startsWith('rdu-pr-')
+    ) {
       const isRdu = actionItemId.startsWith('rdu-pr-');
       const agentKey = isRdu ? 'rdu' : 'frankfurt';
       const pending = this.pendingMissionPrApprovals.get(actionItemId);
@@ -1623,7 +1643,8 @@ export class AgentSupervisorService implements OnModuleInit {
               targetConcertId,
               publishData: defaultPublishData,
               reviewDurationMs: dto.reviewDurationMs ?? 1500,
-              rejectReason: dto.feedback || 'Rejected from Agent Supervisor Hub',
+              rejectReason:
+                dto.feedback || 'Rejected from Agent Supervisor Hub',
             },
             reviewerUserId,
           );
@@ -1797,7 +1818,11 @@ export class AgentSupervisorService implements OnModuleInit {
     }
 
     if (dto.state === 'progress') {
-      if (dto.traceEvents && Array.isArray(dto.traceEvents) && dto.traceEvents.length > 0) {
+      if (
+        dto.traceEvents &&
+        Array.isArray(dto.traceEvents) &&
+        dto.traceEvents.length > 0
+      ) {
         for (const evt of dto.traceEvents) {
           this.recordAgentTraceEvent({
             runId: dto.runId,
@@ -2039,6 +2064,8 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: Math.max(1, modelCalls),
         toolCalls,
         inputTokens: null,
+        cachedInputTokens: null,
+        cacheHitPercent: null,
         outputTokens: null,
         estimatedCostUsd: null,
         inputSummary: `Session ${session.id.slice(0, 8)} initialized for ${session.appName}`,
@@ -2093,9 +2120,7 @@ export class AgentSupervisorService implements OnModuleInit {
           ? job.createdAt.toISOString()
           : new Date().toISOString();
       const updatedAt =
-        job.updatedAt instanceof Date
-          ? job.updatedAt.toISOString()
-          : startedAt;
+        job.updatedAt instanceof Date ? job.updatedAt.toISOString() : startedAt;
       const durationMs = Math.max(
         800,
         new Date(updatedAt).getTime() - new Date(startedAt).getTime(),
@@ -2226,6 +2251,8 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: 1,
         toolCalls: primaryCandidate ? 2 : 1,
         inputTokens: 1250,
+        cachedInputTokens: null,
+        cacheHitPercent: null,
         outputTokens: 320,
         estimatedCostUsd: 0.0002,
         inputSummary: `Flyer asset ${filename} (${job.concertUpload?.city || 'Durham'}, ${job.concertUpload?.state || 'NC'})`,
@@ -2234,7 +2261,8 @@ export class AgentSupervisorService implements OnModuleInit {
           : primaryCandidate
             ? `Extracted "${prov.title?.rawValue || filename}" (${primaryCandidate.status})`
             : `Stage: ${job.stage}`,
-        errorCategory: job.errorCode || (job.errorMessage ? 'EXTRACTION_ERROR' : null),
+        errorCategory:
+          job.errorCode || (job.errorMessage ? 'EXTRACTION_ERROR' : null),
         evidenceLinks: [
           { label: 'Admin Poster Review', url: '/admin/ingestion/uploads' },
         ],
@@ -2290,7 +2318,12 @@ export class AgentSupervisorService implements OnModuleInit {
         : 0;
     const p95DurationMs7d =
       durations7d.length > 0
-        ? durations7d[Math.min(durations7d.length - 1, Math.floor(durations7d.length * 0.95))]
+        ? durations7d[
+            Math.min(
+              durations7d.length - 1,
+              Math.floor(durations7d.length * 0.95),
+            )
+          ]
         : 0;
 
     const activeRuns = params.runs.filter((r) => r.status === 'running').length;
@@ -2316,13 +2349,35 @@ export class AgentSupervisorService implements OnModuleInit {
       0,
     );
 
+    let hasMeasuredCached = false;
+    let measuredCachedInputTokens = 0;
+    let cacheEligibleInputTokens = 0;
+    for (const r of runs24h) {
+      if (
+        typeof r.cachedInputTokens === 'number' &&
+        Number.isFinite(r.cachedInputTokens)
+      ) {
+        hasMeasuredCached = true;
+        measuredCachedInputTokens += r.cachedInputTokens;
+        if (typeof r.inputTokens === 'number' && r.inputTokens > 0) {
+          cacheEligibleInputTokens += r.inputTokens;
+        }
+      }
+    }
+    const cacheHitPercent24h =
+      hasMeasuredCached && cacheEligibleInputTokens > 0
+        ? computeCacheHitPercent({
+            inputTokens: cacheEligibleInputTokens,
+            cachedInputTokens: measuredCachedInputTokens,
+          })
+        : null;
+
     const hasUnavailable = Object.values(params.sources).some(
       (s) => s === 'unavailable',
     );
 
     return {
-      environment:
-        this.configService.get<string>('NODE_ENV') || 'development',
+      environment: this.configService.get<string>('NODE_ENV') || 'development',
       generatedAt: new Date(now).toISOString(),
       fixtureMode: params.fixtureMode,
       freshness: {
@@ -2348,12 +2403,45 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: modelCalls24h,
         toolCalls: toolCalls24h,
         measuredTokens: measuredTokens > 0 ? measuredTokens : null,
+        measuredCachedInputTokens: hasMeasuredCached
+          ? measuredCachedInputTokens
+          : null,
+        cacheHitPercent: cacheHitPercent24h,
         measuredCostUsd:
           measuredCost > 0 ? Number(measuredCost.toFixed(4)) : null,
         availabilityNote:
           'Token and cost figures reflect measured Gemini Vision/ADK runs; uninstrumented provider calls are reported as null rather than estimated.',
       },
     };
+  }
+
+  private applyUsageTotalsToRun(
+    run: AgentRunRecord,
+    usageTotals?: AgentUsageTotals | null,
+  ): void {
+    if (!usageTotals) {
+      return;
+    }
+    if (typeof usageTotals.inputTokens === 'number') {
+      run.inputTokens = usageTotals.inputTokens;
+    }
+    if (typeof usageTotals.outputTokens === 'number') {
+      run.outputTokens = usageTotals.outputTokens;
+    }
+    if (typeof usageTotals.cachedInputTokens === 'number') {
+      run.cachedInputTokens = usageTotals.cachedInputTokens;
+    }
+    if (typeof usageTotals.estimatedCostUsd === 'number') {
+      run.estimatedCostUsd = usageTotals.estimatedCostUsd;
+    }
+    run.cacheHitPercent = computeCacheHitPercent({
+      inputTokens:
+        typeof run.inputTokens === 'number' ? run.inputTokens : 'unavailable',
+      cachedInputTokens:
+        typeof run.cachedInputTokens === 'number'
+          ? run.cachedInputTokens
+          : undefined,
+    });
   }
 
   private buildCanonicalMissions(
@@ -2370,8 +2458,7 @@ export class AgentSupervisorService implements OnModuleInit {
           'Async Cloud Tasks Poster Ingestion, Gemini 3.8 Extraction & Human Publication Pipeline',
         coordinator: 'Frankfurt',
         integrationSpecialist: 'Innsbruck',
-        status:
-          pendingCount > 0 ? 'waiting_for_verification' : 'completed',
+        status: pendingCount > 0 ? 'waiting_for_verification' : 'completed',
         summary:
           'End-to-end multimodal flyer upload, Cloud Tasks OIDC worker dispatch, Gemini structured extraction, probable duplicate detection, and human-in-the-loop catalog publication.',
         completedSlices: 5,
@@ -2399,7 +2486,8 @@ export class AgentSupervisorService implements OnModuleInit {
           },
           {
             number: 168,
-            title: 'Multimodal Poster Extraction v2: Multi-genre Festivals & Timezones',
+            title:
+              'Multimodal Poster Extraction v2: Multi-genre Festivals & Timezones',
             state: 'open',
             url: 'https://github.com/ezvibes/nido-api/issues/168',
           },
@@ -2407,7 +2495,8 @@ export class AgentSupervisorService implements OnModuleInit {
         linkedPrs: [
           {
             number: 165,
-            title: 'fix(ingestion): upgrade retired Gemini model to gemini-3.8-flash',
+            title:
+              'fix(ingestion): upgrade retired Gemini model to gemini-3.8-flash',
             state: 'merged',
             url: 'https://github.com/ezvibes/nido-api/pull/165',
           },
@@ -2422,10 +2511,12 @@ export class AgentSupervisorService implements OnModuleInit {
           {
             label: 'Direct VPC Egress & Zero Public IP Cloud SQL',
             verified: true,
-            detail: 'Verified on Cloud Run revision nido-api-00083-gmt (/health/deep).',
+            detail:
+              'Verified on Cloud Run revision nido-api-00083-gmt (/health/deep).',
           },
           {
-            label: 'Live Multimodal Extraction (Fringe.avif & voodoorevue.webp)',
+            label:
+              'Live Multimodal Extraction (Fringe.avif & voodoorevue.webp)',
             verified: true,
             detail: 'Extracted and published to canonical concerts catalog.',
           },
@@ -2458,7 +2549,8 @@ export class AgentSupervisorService implements OnModuleInit {
           },
           {
             number: 153,
-            title: 'feat(agent-ops): Add protected registry, summary, and run-detail API',
+            title:
+              'feat(agent-ops): Add protected registry, summary, and run-detail API',
             state: 'open',
             url: 'https://github.com/ezvibes/nido-api/issues/153',
           },
@@ -2470,7 +2562,8 @@ export class AgentSupervisorService implements OnModuleInit {
           },
           {
             number: 156,
-            title: 'test(agent-ops): Add sanitized demo fixtures and dev walkthrough',
+            title:
+              'test(agent-ops): Add sanitized demo fixtures and dev walkthrough',
             state: 'open',
             url: 'https://github.com/ezvibes/nido-api/issues/156',
           },
@@ -2478,14 +2571,17 @@ export class AgentSupervisorService implements OnModuleInit {
         linkedPrs: [],
         evidence: [
           {
-            label: 'Source-controlled 7-agent registry with honest readiness labels',
+            label:
+              'Source-controlled 7-agent registry with honest readiness labels',
             verified: true,
-            detail: 'Distinguishes available_runtime, partially_implemented, and operating_role.',
+            detail:
+              'Distinguishes available_runtime, partially_implemented, and operating_role.',
           },
           {
             label: 'Sanitized demo fixture mode blocked in production',
             verified: true,
-            detail: 'Enforced in AgentSupervisorService.onModuleInit and query guard.',
+            detail:
+              'Enforced in AgentSupervisorService.onModuleInit and query guard.',
           },
         ],
       },
@@ -2520,9 +2616,12 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: 2,
         toolCalls: 4,
         inputTokens: 3180,
+        cachedInputTokens: 2544,
+        cacheHitPercent: 80,
         outputTokens: 940,
         estimatedCostUsd: 0.0006,
-        inputSummary: 'Date window 2026-11-01 to 2026-11-08 (Triangle NC approved catalog)',
+        inputSummary:
+          'Date window 2026-11-01 to 2026-11-08 (Triangle NC approved catalog)',
         outputSummary:
           'Staged 6 Triangle Top Picks with verified ticket links; awaiting human confirmation before Beehiiv push.',
         errorCategory: null,
@@ -2538,7 +2637,8 @@ export class AgentSupervisorService implements OnModuleInit {
             runId: 'fixture-run-firenze-001',
             type: 'lifecycle',
             title: 'Firenze started Weekly Top Picks Curation',
-            summary: 'Initialized @google/adk Runner with TypeOrmSessionService',
+            summary:
+              'Initialized @google/adk Runner with TypeOrmSessionService',
             status: 'ok',
           },
           {
@@ -2549,7 +2649,8 @@ export class AgentSupervisorService implements OnModuleInit {
             runId: 'fixture-run-firenze-001',
             type: 'tool_call',
             title: 'Tool Call: fetchApprovedConcerts',
-            summary: 'Queried approved catalog concerts for 2026-11-01..2026-11-08',
+            summary:
+              'Queried approved catalog concerts for 2026-11-01..2026-11-08',
             toolName: 'fetchApprovedConcerts',
             arguments: {
               startDate: '2026-11-01',
@@ -2568,7 +2669,8 @@ export class AgentSupervisorService implements OnModuleInit {
             runId: 'fixture-run-firenze-001',
             type: 'tool_call',
             title: 'Tool Call: getCoBillRecommendations',
-            summary: 'Computed co-bill pairings for Cattyrompus & Carolina Theatre shows',
+            summary:
+              'Computed co-bill pairings for Cattyrompus & Carolina Theatre shows',
             toolName: 'getCoBillRecommendations',
             arguments: { headlinerGenre: 'Indie Rock', limit: 3 },
             latencyMs: 92,
@@ -2623,6 +2725,8 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: 1,
         toolCalls: 2,
         inputTokens: 1250,
+        cachedInputTokens: 500,
+        cacheHitPercent: 40,
         outputTokens: 310,
         estimatedCostUsd: 0.0002,
         inputSummary: 'cattyrompus.png (Durham, NC)',
@@ -2641,7 +2745,8 @@ export class AgentSupervisorService implements OnModuleInit {
             runId: 'fixture-run-venezia-002',
             type: 'tool_call',
             title: 'Tool Call: GeminiExtractionAdapter.extract',
-            summary: 'Extracted structured show candidate with thinkingBudget=256',
+            summary:
+              'Extracted structured show candidate with thinkingBudget=256',
             toolName: 'GeminiExtractionAdapter.extract',
             arguments: { filename: 'cattyrompus.png', thinkingBudget: 256 },
             latencyMs: 2310,
@@ -2668,6 +2773,8 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: 1,
         toolCalls: 1,
         inputTokens: null,
+        cachedInputTokens: null,
+        cacheHitPercent: null,
         outputTokens: null,
         estimatedCostUsd: null,
         inputSummary: 'corrupted-flyer-sample.webp',
@@ -2708,9 +2815,12 @@ export class AgentSupervisorService implements OnModuleInit {
         modelCalls: 4,
         toolCalls: 9,
         inputTokens: 4120,
+        cachedInputTokens: 2472,
+        cacheHitPercent: 60,
         outputTokens: 1180,
         estimatedCostUsd: 0.0009,
-        inputSummary: 'Issue #181: Introduce RDU dedicated developer & QA builder agent',
+        inputSummary:
+          'Issue #181: Introduce RDU dedicated developer & QA builder agent',
         outputSummary:
           'Staged PR #182 with 10 files changed, full verification evidence, and Bologna 4-B narrative.',
         errorCategory: null,
@@ -2903,8 +3013,7 @@ export class AgentSupervisorService implements OnModuleInit {
 
     const agents: AgentDirectoryEntry[] = CANONICAL_AGENT_REGISTRY.map(
       (spec) => {
-        const isWaiting =
-          spec.key === 'firenze' || spec.key === 'venezia';
+        const isWaiting = spec.key === 'firenze' || spec.key === 'venezia';
         return {
           key: spec.key,
           name: spec.name,
@@ -2924,7 +3033,8 @@ export class AgentSupervisorService implements OnModuleInit {
               ? {
                   runId: 'fixture-run-firenze-001',
                   workflow: 'Weekly Top Picks Curation (@google/adk)',
-                  missionSummary: 'Curate Triangle Weekly Top Picks (Nov Week 1)',
+                  missionSummary:
+                    'Curate Triangle Weekly Top Picks (Nov Week 1)',
                   activeStep: 'Paused at Beehiiv draft confirmation gate',
                   startedAt: iso(14),
                   elapsedMs: 8420,
@@ -2937,7 +3047,8 @@ export class AgentSupervisorService implements OnModuleInit {
                 ? {
                     runId: 'fixture-run-venezia-002',
                     workflow: 'Multimodal Poster Extraction',
-                    missionSummary: 'Resolve duplicate conflict for Cattyrompus poster',
+                    missionSummary:
+                      'Resolve duplicate conflict for Cattyrompus poster',
                     activeStep: '1 candidate awaiting duplicate decision',
                     startedAt: iso(45),
                     elapsedMs: 2340,

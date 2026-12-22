@@ -101,6 +101,49 @@ describe('AgentSupervisorService', () => {
       expect(frankfurtEntry?.status).toBe('IDLE');
       expect(rduEntry?.readiness).toBe('available_runtime');
       expect(rduEntry?.cityCode).toBe('RDU');
+
+      const firenzeRun = snapshot.recentRuns.find(
+        (r) => r.id === 'fixture-run-firenze-001',
+      );
+      expect(firenzeRun?.cachedInputTokens).toBe(2544);
+      expect(firenzeRun?.cacheHitPercent).toBe(80);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(
+        2544 + 500 + 2472,
+      );
+      // (2544 + 500 + 2472) / (3180 + 1250 + 4120) = 5516 / 8550 = 64.5%
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(64.5);
+    });
+
+    it('aggregates live run cachedInputTokens and cacheHitPercent into 24h summary metrics', async () => {
+      const runId = service.recordAgentRunStart({
+        runId: 'firenze-cached-live',
+        agentKey: 'firenze',
+        workflow: 'Weekly Top Picks',
+        missionSummary: 'Draft Weekly Top Picks with prompt caching',
+      });
+
+      service.recordAgentRunComplete({
+        runId,
+        agentKey: 'firenze',
+        status: 'succeeded',
+        outputSummary: 'Staged draft cleanly',
+        usageTotals: {
+          inputTokens: 10_000,
+          cachedInputTokens: 8_000,
+          outputTokens: 1_000,
+          totalTokens: 11_000,
+          estimatedCostUsd: 0.0037,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const snapshot = await service.getSupervisorStatus({ fixture: 'false' });
+      const liveRun = snapshot.recentRuns.find((r) => r.id === runId);
+      expect(liveRun?.cachedInputTokens).toBe(8_000);
+      expect(liveRun?.cacheHitPercent).toBe(80);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(8_000);
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(80);
     });
   });
 
@@ -203,7 +246,9 @@ describe('AgentSupervisorService', () => {
             venueExtracted: { rawValue: 'The Pinhook' },
           },
         },
-        probableDuplicates: [{ id: 'concert-existing-1', title: 'Cattyrompus' }],
+        probableDuplicates: [
+          { id: 'concert-existing-1', title: 'Cattyrompus' },
+        ],
       });
       mockPublicationService.handleDuplicateDecision.mockResolvedValue({
         publishedConcertId: 'concert-existing-1',
@@ -221,7 +266,9 @@ describe('AgentSupervisorService', () => {
       );
 
       expect(res.status).toBe('resolved');
-      expect(mockPublicationService.handleDuplicateDecision).toHaveBeenCalledWith(
+      expect(
+        mockPublicationService.handleDuplicateDecision,
+      ).toHaveBeenCalledWith(
         'cand-123',
         expect.objectContaining({
           decision: 'merge',
@@ -326,9 +373,7 @@ describe('AgentSupervisorService', () => {
 
       // 3. Inspect action items
       const actionItems = await service.getActionItems({ fixture: 'false' });
-      const rduItem = actionItems.find(
-        (item) => item.id === `rdu-pr-${runId}`,
-      );
+      const rduItem = actionItems.find((item) => item.id === `rdu-pr-${runId}`);
       expect(rduItem).toBeDefined();
       expect(rduItem?.agentKey).toBe('rdu');
       expect(rduItem?.agentName).toBe('RDU');

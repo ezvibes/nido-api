@@ -8,7 +8,10 @@ import {
   fetchApprovedConcertsOutputSchema,
 } from './contracts/fetch-approved-concerts.schema';
 import { NewsletterAgentToolRegistry } from './newsletter-agent-tool-registry.service';
-import { FETCH_APPROVED_CONCERTS_TOOL_NAME } from './tools/fetch-approved-concerts.tool';
+import {
+  FETCH_APPROVED_CONCERTS_TOOL_NAME,
+  MAX_TOOL_CONCERT_DESCRIPTION_CHARS,
+} from './tools/fetch-approved-concerts.tool';
 import { GET_CO_BILL_RECOMMENDATIONS_TOOL_NAME } from './tools/get-co-bill-recommendations.tool';
 import { STAGE_BEEHIIV_DRAFT_TOOL_NAME } from './tools/stage-beehiiv-draft.tool';
 import { VERIFY_TICKET_URL_TOOL_NAME } from './tools/verify-ticket-url.tool';
@@ -134,6 +137,47 @@ describe('NewsletterAgentToolRegistry', () => {
       }),
     ).rejects.toThrow(`Error in tool '${FETCH_APPROVED_CONCERTS_TOOL_NAME}'`);
     expect(findApprovedConcerts).not.toHaveBeenCalled();
+  });
+
+  it('compacts verbose descriptions while preserving ticket URLs and omitting redundant rawText', async () => {
+    const ticketUrl = 'https://lincolntheatre.com/event/dr-bacon-2026';
+    const bloatedDescription = `  Doors 7:00 PM / Show 8:00 PM.\n\n${'High-energy Appalachian funk collective bringing horns and heavy grooves to Raleigh. '.repeat(12)}Tickets available now at ${ticketUrl}  `;
+    findApprovedConcerts.mockResolvedValue([
+      {
+        ...approvedConcert,
+        description: bloatedDescription,
+        rawText: bloatedDescription,
+      },
+      {
+        ...approvedConcert,
+        id: '33d96775-806a-43a4-a526-824c73027199',
+        description: '   \n\t  ',
+        rawText: '   ',
+      },
+    ]);
+
+    const [tool] = createRegistry().getTools();
+    const result = (await tool.runAsync({
+      args: {
+        startDate: '2026-10-09T00:00:00.000Z',
+        endDate: '2026-10-11T23:59:59.999Z',
+      },
+      toolContext: {} as Context,
+    })) as { concerts: Array<Record<string, unknown>>; count: number };
+
+    expect(result.count).toBe(2);
+    const first = result.concerts[0];
+    expect(typeof first.description).toBe('string');
+    expect((first.description as string).length).toBeLessThanOrEqual(
+      MAX_TOOL_CONCERT_DESCRIPTION_CHARS,
+    );
+    expect(first.description).toContain(ticketUrl);
+    expect(first.description).not.toContain('\n');
+    expect('rawText' in first).toBe(false);
+
+    const second = result.concerts[1];
+    expect('description' in second).toBe(false);
+    expect('rawText' in second).toBe(false);
   });
 });
 
