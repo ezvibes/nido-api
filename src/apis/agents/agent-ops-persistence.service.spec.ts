@@ -441,6 +441,29 @@ describe('AgentOpsPersistenceService', () => {
       });
       expect(run.usageTotals).toEqual(unavailable);
     });
+
+    it('persists and reads usageTotals with cachedInputTokens while staying backwards-compatible', async () => {
+      const cachedUsage = AgentUsageTotalsSchema.parse({
+        inputTokens: 10_000,
+        cachedInputTokens: 8_000,
+        outputTokens: 1_000,
+        totalTokens: 11_000,
+        estimatedCostUsd: 0.0037,
+        modelName: 'gemini-3.6-flash',
+        provider: 'google-gemini',
+      });
+
+      const run = await service.createRun({
+        agentKey: 'firenze',
+        workflowId: 'firenze.newsletter.generate',
+        usageTotals: cachedUsage,
+      });
+      expect(run.usageTotals).toEqual(cachedUsage);
+
+      const loaded = await service.getRunWithEventsAndApprovals(run.id);
+      expect(loaded.usageTotals).toEqual(cachedUsage);
+      expect(loaded.usageTotals?.cachedInputTokens).toBe(8_000);
+    });
   });
 
   describe('approval resolution and queries', () => {

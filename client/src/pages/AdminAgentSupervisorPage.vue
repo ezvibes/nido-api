@@ -13,6 +13,7 @@ import {
   type AgentMissionSummary,
   type AgentOpsApprovalRequest,
   type AgentOpsRun,
+  type AgentOpsUsageTotals,
   type AgentRunRecord,
   type AgentSupervisorStatusResponse,
   type ResolveAgentActionItemPayload,
@@ -390,6 +391,72 @@ function readinessBadgeClass(readiness: string): string {
   }
 }
 
+function computeRunCacheHitPercent(
+  inputTokens?: number | 'unavailable' | null,
+  cachedInputTokens?: number | 'unavailable' | null,
+): number | null {
+  if (
+    typeof inputTokens !== 'number' ||
+    !Number.isFinite(inputTokens) ||
+    inputTokens <= 0 ||
+    typeof cachedInputTokens !== 'number' ||
+    !Number.isFinite(cachedInputTokens) ||
+    cachedInputTokens < 0
+  ) {
+    return null;
+  }
+  return Math.min(
+    100,
+    Math.round((cachedInputTokens / inputTokens) * 1000) / 10,
+  );
+}
+
+function formatOpsRunUsageSummary(
+  usage?: AgentOpsUsageTotals | null,
+): string | null {
+  if (!usage) return null;
+  const parts: string[] = [];
+  if (
+    typeof usage.inputTokens === 'number' &&
+    Number.isFinite(usage.inputTokens)
+  ) {
+    const cachePct = computeRunCacheHitPercent(
+      usage.inputTokens,
+      usage.cachedInputTokens,
+    );
+    const inputLabel = `${usage.inputTokens.toLocaleString('en-US')} in`;
+    parts.push(
+      cachePct !== null ? `${inputLabel} (${cachePct}% cached)` : inputLabel,
+    );
+  }
+  if (
+    typeof usage.estimatedCostUsd === 'number' &&
+    Number.isFinite(usage.estimatedCostUsd)
+  ) {
+    parts.push(`$${usage.estimatedCostUsd.toFixed(4)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function formatRunCacheLabel(run: AgentRunRecord): string | null {
+  const hitPct =
+    typeof run.cacheHitPercent === 'number' &&
+    Number.isFinite(run.cacheHitPercent)
+      ? run.cacheHitPercent
+      : computeRunCacheHitPercent(run.inputTokens, run.cachedInputTokens);
+  if (
+    typeof run.cachedInputTokens === 'number' &&
+    Number.isFinite(run.cachedInputTokens)
+  ) {
+    const tokenText = `${run.cachedInputTokens.toLocaleString('en-US')} cached`;
+    return hitPct !== null ? `${tokenText} (${hitPct}%)` : tokenText;
+  }
+  if (hitPct !== null) {
+    return `${hitPct}% cached`;
+  }
+  return null;
+}
+
 function latestOpsEventMessage(run: AgentOpsRun): string {
   const events = run.events ?? [];
   const latest = events[events.length - 1];
@@ -733,6 +800,15 @@ onBeforeUnmount(() => {
           <span class="kpi-card__meta">
             {{ snapshot.summary.usage24h.modelCalls }} model calls ·
             {{ snapshot.summary.usage24h.toolCalls }} tool calls (24h)
+            <span
+              v-if="
+                snapshot.summary.usage24h.cacheHitPercent !== null &&
+                snapshot.summary.usage24h.cacheHitPercent !== undefined
+              "
+              data-testid="kpi-cache-hit"
+            >
+              · {{ snapshot.summary.usage24h.cacheHitPercent }}% cache hit
+            </span>
           </span>
         </article>
       </div>
@@ -1329,6 +1405,13 @@ onBeforeUnmount(() => {
                   <p class="ops-card__meta">
                     Created {{ formatTimestamp(run.createdAt) }}
                   </p>
+                  <p
+                    v-if="formatOpsRunUsageSummary(run.usageTotals)"
+                    class="ops-card__meta"
+                    :data-testid="`ops-run-usage-${run.id}`"
+                  >
+                    {{ formatOpsRunUsageSummary(run.usageTotals) }}
+                  </p>
                 </article>
               </div>
             </div>
@@ -1771,6 +1854,13 @@ onBeforeUnmount(() => {
                   <div v-if="run.estimatedCostUsd !== null" class="muted-small">
                     ${{ run.estimatedCostUsd.toFixed(4) }}
                   </div>
+                  <div
+                    v-if="formatRunCacheLabel(run)"
+                    class="muted-small"
+                    :data-testid="`run-cache-${run.id}`"
+                  >
+                    {{ formatRunCacheLabel(run) }}
+                  </div>
                 </td>
                 <td>{{ formatTimestamp(run.startedAt) }}</td>
                 <td>
@@ -1960,6 +2050,14 @@ onBeforeUnmount(() => {
                         ? `$${selectedRun.estimatedCostUsd.toFixed(4)}`
                         : 'Unavailable'
                     }}
+                  </strong>
+                </div>
+              </div>
+              <div>
+                <span class="muted-small">Prompt Cache</span>
+                <div>
+                  <strong data-testid="inspector-cache-telemetry">
+                    {{ formatRunCacheLabel(selectedRun) || 'Unavailable' }}
                   </strong>
                 </div>
               </div>

@@ -45,16 +45,16 @@ flowchart LR
     W4 --> W5["Wk 8: Capstone & Certs\nPCA Exam & Production Launch"]
 ```
 
-| Week       | Focus Area                            | Certification / Theory Milestone                                          | Hands-On Production Milestone (`nido-api`)                                                         |
-| :--------- | :------------------------------------ | :------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------- |
-| **Week 1** | **Agent Identity & Core Runtime**     | GEAR 2: Course 1 & 2 (ADK Environment, Core 4 Parameters, `root_agent`)   | ADK local web sandbox; Venue Scout spike ([PR #108](https://github.com/ezvibes/nido-api/pull/108)) |
-| **Week 2** | **Tooling & Data Contracts**          | ADK FunctionTools, Zod schemas, Type safety in LLM function calling       | Newsletter Agent Slice 1 (Issue #102: 4 Core ADK Tools)                                            |
-| **Week 3** | **Multimodal Ingestion & Vision**     | Multimodal Gemini inference, structured schema extraction, GCP Storage    | Flyer Ingestion v2: metadata hints, OCR parsing, candidate staging                                 |
-| **Week 4** | **Cloud Architecture, Security & Multimodal Ingestion**     | PCA: Cloud Run v2, Direct VPC Egress, Cloud SQL Private IP, Workload Identity  | PR #145: Zero public DB IP; NIDO-001: End-to-end poster ingestion pipeline                                    |
-| **Week 5** | **Session State & Persistent Memory** | ADK Session Services (Memory $\rightarrow$ Cloud SQL / Redis state store) | Multi-turn conversational venue discovery & curation session memory                                |
-| **Week 6** | **Graph Workflows & Quality Gates**   | Directed Acyclic Graphs (DAGs), deterministic gates + LLM-as-a-judge      | Agent Development Testing Harness & Brand Voice Benchmark (Issue #106)                             |
-| **Week 7** | **Model Context Protocol (MCP)**      | MCP Server setup, tool sharing across agents and IDEs                     | Exposing Nido Catalog as an internal MCP server for Jules & Claude                                 |
-| **Week 8** | **Certification Sprint & Capstone**   | Google Cloud PCA Exam + GEAR Level 2 Skill Badge completion               | End-to-end Autonomous Newsletter Curation v2 live in production                                    |
+| Week       | Focus Area                                              | Certification / Theory Milestone                                              | Hands-On Production Milestone (`nido-api`)                                                         |
+| :--------- | :------------------------------------------------------ | :---------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
+| **Week 1** | **Agent Identity & Core Runtime**                       | GEAR 2: Course 1 & 2 (ADK Environment, Core 4 Parameters, `root_agent`)       | ADK local web sandbox; Venue Scout spike ([PR #108](https://github.com/ezvibes/nido-api/pull/108)) |
+| **Week 2** | **Tooling & Data Contracts**                            | ADK FunctionTools, Zod schemas, Type safety in LLM function calling           | Newsletter Agent Slice 1 (Issue #102: 4 Core ADK Tools)                                            |
+| **Week 3** | **Multimodal Ingestion & Vision**                       | Multimodal Gemini inference, structured schema extraction, GCP Storage        | Flyer Ingestion v2: metadata hints, OCR parsing, candidate staging                                 |
+| **Week 4** | **Cloud Architecture, Security & Multimodal Ingestion** | PCA: Cloud Run v2, Direct VPC Egress, Cloud SQL Private IP, Workload Identity | PR #145: Zero public DB IP; NIDO-001: End-to-end poster ingestion pipeline                         |
+| **Week 5** | **Session State & Persistent Memory**                   | ADK Session Services (Memory $\rightarrow$ Cloud SQL / Redis state store)     | Multi-turn conversational venue discovery & curation session memory                                |
+| **Week 6** | **Graph Workflows & Quality Gates**                     | Directed Acyclic Graphs (DAGs), deterministic gates + LLM-as-a-judge          | Agent Development Testing Harness & Brand Voice Benchmark (Issue #106)                             |
+| **Week 7** | **Model Context Protocol (MCP)**                        | MCP Server setup, tool sharing across agents and IDEs                         | Exposing Nido Catalog as an internal MCP server for Jules & Claude                                 |
+| **Week 8** | **Certification Sprint & Capstone**                     | Google Cloud PCA Exam + GEAR Level 2 Skill Badge completion                   | End-to-end Autonomous Newsletter Curation v2 live in production                                    |
 
 ---
 
@@ -78,6 +78,19 @@ Copy this template for every training session:
 ---
 
 ## 📖 Session Logs
+
+### 🗓️ 2026-12-22 | Issue #275: Prompt Caching Telemetry (`cachedContentTokenCount`), Static-First Prefixes & Bounded Memory Hydration
+
+- **1. Breakthrough (The Concept):**
+  - Implicit Gemini prompt caching yields up to a 90% discount on cached input reads on Gemini 2.5 / 3.6 / 3.8 with zero storage overhead, **only** when static instructions, rubrics, and rosters sit at the top of the prompt as a byte-for-byte invariant prefix while per-run dates, hints, and hydrated catalog memory sit strictly at the bottom.
+- **2. Build (The Code):**
+  - Extended `AgentUsageTotalsSchema` and `gemini-usage.util.ts` with optional backwards-compatible `cachedInputTokens`, an explicit model-and-provider pricing registry (`gemini-3.6-flash`/`gemini-3.8-flash` `$0.75/$0.075/$3.75` through Dec 31, 2026 and `$1.50/$0.15/$7.50` starting Jan 1, 2027; `gemini-2.5-flash`, `gemini-2.5-flash-lite`, tiered `gemini-2.5-pro`; `'unavailable'` for unmapped models/providers), multi-turn merging, and `computeCacheHitPercent`.
+  - Restructured Firenze (`NewsletterService.buildPrompt` + `.gemini/prompts/weekly_top_picks.md`) and Venezia (`POSTER_EXTRACTION_SYSTEM_INSTRUCTION` via `config.systemInstruction`) for invariant static prefixes, compacted `fetchApprovedConcerts` tool outputs (`280`-char ceiling preserving ticket URLs), and enforced `MEMORY_HYDRATION_BUDGET` (`maxCoBillSpotlights: 5`, `maxEnrichedEntries: 20`, `maxTotalChars: 4_000`) with America/New_York date-window scoping.
+  - Wired durable `agent_runs` rehydration into `AgentSupervisorService` (so cached tokens and cost survive Cloud Run restarts and multi-replica routing), surfaced `cachedInputTokens` and cache hit % across `AdminAgentSupervisorPage.vue`, and published `gemini-neon-caching-benchmark-and-memory-budget.md`.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Injecting `[Date Range]` inline inside `.gemini/prompts/weekly_top_picks.md` and duplicating `venueScoutContext` previously invalidated implicit prefix caching on every run, and fuzzy substring model pricing risked over/under-estimating costs; explicit model/provider pricing and durable `agent_runs` rehydration keep telemetry honest across restarts and pricing transitions.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Prompt caching is an architecture habit, not a toggle. By moving static rubrics and rosters to an invariant top prefix, compacting ADK tool payloads, and rehydrating durable `cachedContentTokenCount` metrics in our Agent Control Center, Nido unlocks Gemini's 90% cached-read discount with zero schema migrations. 🚀 #GoogleCloud #Gemini #ADK #AIagents"
 
 ### 🗓️ 2026-12-12 | Week 45: Autonomous RDU Builder Execution: Issue #242
 

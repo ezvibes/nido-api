@@ -118,6 +118,12 @@ export class NewsletterService {
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
       DEFAULT_GEMINI_MODEL;
 
+    const { start: windowStart, end: windowEnd } = this.resolveDates(
+      params.startDate,
+      params.endDate,
+      params.editionType || 'weekly',
+      params.dateRangeLabel,
+    );
     const preview = await this.previewNewsletterSources(params);
     const combinedConcerts = [...preview.concerts, ...preview.calendarEvents];
 
@@ -129,8 +135,10 @@ export class NewsletterService {
 
     const cacheService =
       this.venueScoutCacheService ?? new VenueScoutCoBillCacheService();
-    const venueScoutContext =
-      cacheService.formatPromptHydrationContext(combinedConcerts);
+    const venueScoutContext = cacheService.formatPromptHydrationContext(
+      combinedConcerts,
+      { windowStart, windowEnd },
+    );
 
     const systemInstruction = await this.buildPrompt({
       dateRange: preview.dateRangeLabel,
@@ -189,10 +197,12 @@ export class NewsletterService {
           const opsRun = await this.agentOpsPersistence.createRun({
             agentKey: 'firenze',
             workflowId: 'firenze.newsletter.generate',
+            externalEvidenceRef: `session:${session.id}`,
             triggerType: 'manual',
             executorType: 'agent',
             aiInvoked: true,
             inputSummary: {
+              sessionId: session.id,
               editionType: params.editionType || 'weekly',
               dateRangeLabel: preview.dateRangeLabel,
               concertsCount: preview.totalCount,
@@ -318,6 +328,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
             agentKey: 'firenze',
             status: 'succeeded',
             outputSummary: `Generated & staged "${postTitle}" (${preview.totalCount} concerts) to Beehiiv.`,
+            usageTotals: accumulatedUsage,
           });
         }
       } else if (activeSessionId) {
@@ -326,6 +337,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           agentKey: 'firenze',
           gateTitle: `Confirm Beehiiv Draft: ${postTitle}`,
           gateSummary: `Firenze curated ${preview.totalCount} concerts for ${preview.dateRangeLabel}. Ready for operator confirmation.`,
+          usageTotals: accumulatedUsage,
           newsletterDraft: {
             title: postTitle,
             dateRangeLabel: preview.dateRangeLabel,
@@ -397,6 +409,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           status: 'failed',
           outputSummary: `Newsletter generation failed: ${err.message}`,
           errorCategory: 'GEMINI_ADK_ERROR',
+          usageTotals: accumulatedUsage,
         });
       }
       this.logger.error(
@@ -543,43 +556,15 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       );
     }
 
-    return (
-      template
-        .replace(/{{DATE_RANGE}}/g, params.dateRange)
-        .replace(/\[Date Range\]/g, params.dateRange)
-        .replace(
-          /\[e\.g\., Tuesday, Aug 11 - Sunday, Aug 16, 2026\]/g,
-          params.dateRange,
-        )
-        .replace(/{{RECAP_NOTES}}/g, params.recapNotes || 'None provided.')
-        .replace(
-          /- \*\*Weekend Recap Notes:\*\* \[Provided by Evan\]/g,
-          `- **Weekend Recap Notes:** ${params.recapNotes || 'None'}`,
-        )
-        .replace(/{{FEATURED_SHOW}}/g, params.featuredShow || 'None specified.')
-        .replace(
-          /- \*\*Featured Show Notes:\*\* \[Provided by Evan\]/g,
-          `- **Featured Show Notes:** ${params.featuredShow || 'None'}`,
-        )
-        .replace(
-          /{{FEATURED_FESTIVAL}}/g,
-          params.featuredFestival || 'None specified.',
-        )
-        .replace(
-          /- \*\*Featured Festival Notes:\*\* \[Provided by Evan\]/g,
-          `- **Featured Festival Notes:** ${params.featuredFestival || 'None'}`,
-        )
-        .replace(/{{RAW_CALENDAR_DATA}}/g, params.rawCalendarData)
-        .replace(
-          /\[Injected programmatically or pasted here\]/g,
-          params.rawCalendarData,
-        )
-        .replace(
-          /{{VENUE_SCOUT_CO_BILL_CACHE}}/g,
-          params.venueScoutContext ||
-            'No cached venue scout or co-bill metadata provided.',
-        ) +
-      `\n\n### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
+    // Strip any trailing template INPUT VARIABLES placeholder section so the entire
+    // static instruction + taste profile + core rosters + output format forms a single
+    // invariant prefix for Gemini implicit context caching.
+    const staticTemplatePrefix = template
+      .replace(/\n*---\s*\n+### INPUT VARIABLES[\s\S]*$/i, '')
+      .replace(/\n*### INPUT VARIABLES[\s\S]*$/i, '')
+      .trimEnd();
+
+    const staticEditorialProfile = `### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
 - **Voice & Identity:** You are the authentic editorial voice of Evan and Camille, founders of EZ Vibes. Warm, soulful, local NC scene insider, community-first.
 - **Scene DNA:** Jam-adjacent, funk, soul, bluegrass, roots, psychedelic rock, Americana, reggae.
 - **Priority Artist Radar:** ${EZ_VIBES_CORE_ARTISTS.join(', ')}.
@@ -597,12 +582,23 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
   - 8. Weekly Community Poll: Ask readers which show/festival they are hitting this week.
   - 9. Partner with EZ Vibes: Highlight the 40%+ open rate.
   - 10. Join the Street Team: 5 referrals = sticker, 10 = hat, 20 = pair of free tickets to The Pour House or Bowstring (with {{ referral_program }}).
-  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".${
-    params.venueScoutContext
-      ? `\n\n### VENUE SCOUT & CO-BILL CACHE\n${params.venueScoutContext}`
-      : ''
-  }`
-    );
+  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".`;
+
+    const dynamicContextBlock = [
+      '### PER-RUN DYNAMIC CONTEXT',
+      '',
+      `- **Date Range:** ${params.dateRange}`,
+      `- **Weekend Recap Notes:** ${params.recapNotes || 'None provided.'}`,
+      `- **Featured Show Notes:** ${params.featuredShow || 'None specified.'}`,
+      `- **Featured Festival Notes:** ${params.featuredFestival || 'None specified.'}`,
+      `- **Raw Calendar Dump / ICS Feed Data:** ${params.rawCalendarData}`,
+      '',
+      '### VENUE SCOUT & CO-BILL CACHE',
+      params.venueScoutContext ||
+        'No cached venue scout or co-bill metadata provided.',
+    ].join('\n');
+
+    return `${staticTemplatePrefix}\n\n${staticEditorialProfile}\n\n---\n\n${dynamicContextBlock}`;
   }
 
   public convertMarkdownToHtml(markdown: string): string {
@@ -845,15 +841,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
 
   private getDefaultPromptTemplate(): string {
     return `You are the lead editor for EZ Vibes, an open live music discovery catalog.
-Create a high-energy, engaging weekly live music newsletter for the date range: {{DATE_RANGE}}.
-
-### Context & Highlights:
-- Recap Notes: {{RECAP_NOTES}}
-- Featured Show: {{FEATURED_SHOW}}
-- Featured Festival: {{FEATURED_FESTIVAL}}
-
-### Approved Source Concerts Data:
-{{RAW_CALENDAR_DATA}}
+Create a high-energy, engaging weekly live music newsletter for the target date range provided in PER-RUN DYNAMIC CONTEXT.
 
 ### Formatting Instructions:
 1. Quick Hits section with weekend highlights and top picks.

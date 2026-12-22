@@ -787,4 +787,111 @@ describe('AdminAgentSupervisorPage.vue', () => {
       wrapper.find('[data-testid="ops-load-more-approvals"]').exists(),
     ).toBe(false);
   });
+
+  it('surfaces cachedInputTokens and cache hit % across KPI summary, durable opsRuns, Activity runs, and Run Inspector', async () => {
+    const cachedSnapshot = JSON.parse(JSON.stringify(sampleSnapshot));
+    cachedSnapshot.summary.usage24h.measuredCachedInputTokens = 4800;
+    cachedSnapshot.summary.usage24h.cacheHitPercent = 67.4;
+    cachedSnapshot.recentRuns[0].cachedInputTokens = 2400;
+    cachedSnapshot.recentRuns[0].cacheHitPercent = 80;
+    cachedSnapshot.recentRuns[1].cachedInputTokens = null;
+    cachedSnapshot.recentRuns[1].cacheHitPercent = null;
+    mockFetchStatus.mockResolvedValueOnce(cachedSnapshot);
+
+    mockFetchOpsRuns.mockResolvedValueOnce([
+      {
+        id: 'ops-run-cached',
+        agentKey: 'firenze',
+        workflowId: 'firenze.newsletter.generate',
+        missionKey: 'NIDO-003',
+        status: 'succeeded',
+        inputSummary: {},
+        outputSummary: null,
+        usageTotals: {
+          inputTokens: 10000,
+          cachedInputTokens: 8000,
+          outputTokens: 1000,
+          totalTokens: 11000,
+          estimatedCostUsd: 0.0037,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+        startedAt: '2026-11-29T18:00:00.000Z',
+        completedAt: '2026-11-29T18:01:00.000Z',
+        createdAt: '2026-11-29T18:00:00.000Z',
+        updatedAt: '2026-11-29T18:01:00.000Z',
+        events: [],
+        approvalRequests: [],
+      },
+      {
+        id: 'ops-run-uncached',
+        agentKey: 'munchen',
+        workflowId: 'munchen.venue-scout',
+        missionKey: null,
+        status: 'succeeded',
+        inputSummary: {},
+        outputSummary: null,
+        usageTotals: {
+          inputTokens: 'unavailable',
+          outputTokens: 'unavailable',
+          totalTokens: 'unavailable',
+          estimatedCostUsd: 'unavailable',
+        },
+        startedAt: '2026-11-29T17:00:00.000Z',
+        completedAt: '2026-11-29T17:01:00.000Z',
+        createdAt: '2026-11-29T17:00:00.000Z',
+        updatedAt: '2026-11-29T17:01:00.000Z',
+        events: [],
+        approvalRequests: [],
+      },
+    ]);
+
+    const wrapper = mount(AdminAgentSupervisorPage, {
+      global: {
+        stubs: {
+          'router-link': { template: '<a><slot /></a>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    // 1. 24h KPI card displays aggregate cache hit %
+    expect(wrapper.get('[data-testid="kpi-cache-hit"]').text()).toContain(
+      '67.4% cache hit',
+    );
+
+    // 2. Durable opsRuns card displays measured input tokens + cache hit % + cost
+    const cachedOpsUsage = wrapper.get(
+      '[data-testid="ops-run-usage-ops-run-cached"]',
+    );
+    expect(cachedOpsUsage.text()).toBe('10,000 in (80% cached) · $0.0037');
+    expect(
+      wrapper.find('[data-testid="ops-run-usage-ops-run-uncached"]').exists(),
+    ).toBe(false);
+
+    // 3. Activity & Runs table displays cached tokens for cached runs and hides for uncached runs
+    await wrapper.get('[data-testid="tab-activity"]').trigger('click');
+    expect(wrapper.get('[data-testid="run-cache-run-firenze-1"]').text()).toBe(
+      '2,400 cached (80%)',
+    );
+    expect(
+      wrapper.find('[data-testid="run-cache-fixture-run-rdu-001"]').exists(),
+    ).toBe(false);
+
+    // 4. Run Inspector drawer displays cached telemetry when available and Unavailable when null
+    await wrapper
+      .get('[data-testid="open-run-run-firenze-1"]')
+      .trigger('click');
+    expect(
+      wrapper.get('[data-testid="inspector-cache-telemetry"]').text(),
+    ).toBe('2,400 cached (80%)');
+
+    await wrapper.get('[data-testid="close-inspector-btn"]').trigger('click');
+    await wrapper
+      .get('[data-testid="open-run-fixture-run-rdu-001"]')
+      .trigger('click');
+    expect(
+      wrapper.get('[data-testid="inspector-cache-telemetry"]').text(),
+    ).toBe('Unavailable');
+  });
 });

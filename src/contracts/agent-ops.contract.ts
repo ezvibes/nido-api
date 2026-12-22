@@ -92,6 +92,7 @@ export const AgentUsageTotalsSchema = z
     outputTokens: AgentMeasuredNumberOrUnavailableSchema,
     totalTokens: AgentMeasuredNumberOrUnavailableSchema,
     estimatedCostUsd: AgentMeasuredNumberOrUnavailableSchema,
+    cachedInputTokens: AgentMeasuredNumberOrUnavailableSchema.optional(),
     modelName: z.string().min(1).max(128).optional(),
     provider: z.string().min(1).max(64).optional(),
   })
