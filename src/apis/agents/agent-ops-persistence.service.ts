@@ -417,7 +417,10 @@ export class AgentOpsPersistenceService {
       | 'leaseExpiresAt'
       | 'outputSummary'
       | 'terminalErrorCategory'
-    > & { status?: 'succeeded' | 'failed'; completedAt?: Date },
+    > & {
+      status?: 'succeeded' | 'failed' | 'waiting_for_approval';
+      completedAt?: Date | null;
+    },
   ): Promise<void> {
     const values = { ...patch };
     if (patch.stepCheckpoints !== undefined) {

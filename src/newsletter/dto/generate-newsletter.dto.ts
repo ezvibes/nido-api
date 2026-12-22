@@ -200,6 +200,15 @@ export class GenerateNewsletterDto {
 
   @ApiPropertyOptional({
     description:
+      'Optional canonical YYYY-MM-DD Tuesday anchor windowKey for DST-safe edition targeting and weekly editor notes.',
+    example: '2026-09-08',
+  })
+  @IsOptional()
+  @IsString()
+  windowKey?: string;
+
+  @ApiPropertyOptional({
+    description:
       'Optional Beehiiv Post Template ID to override environment default.',
     example: 'tpl_123456',
   })

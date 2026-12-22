@@ -3,9 +3,13 @@ import { onMounted, reactive, ref } from 'vue';
 import { useAuth } from '../composables/useAuth';
 import {
   generateNewsletter,
+  getEditorialPreferences,
   previewNewsletterSources,
   pushBeehiivDraft,
+  triggerEditionDeltaRefresh,
+  updateEditorialPreferences,
   type BeehiivDraftResponse,
+  type EditionDeltaRefreshResponse,
   type GenerateNewsletterPayload,
   type GenerateNewsletterResponse,
   type NewsletterSourcePreviewResponse,
@@ -41,6 +45,126 @@ const form = reactive({
 
 const excludedConcertIds = ref<string[]>([]);
 
+// Persistent Firenze Editorial Preferences & Monday Delta Refresh (OPS-5 / #244)
+const preferencesLoading = ref(false);
+const preferencesSaving = ref(false);
+const preferencesError = ref('');
+const preferencesSavedMessage = ref('');
+const preferencesForm = reactive({
+  priorityArtistsText: '',
+  partnerVenuesText: '',
+  preferredRegionsText: '',
+  preferredGenresText: '',
+  weeklyRecapNote: '',
+  weeklyFeaturedShowHint: '',
+  weeklyPartnerShoutout: '',
+});
+
+const deltaRefreshLoading = ref(false);
+const deltaRefreshError = ref('');
+const deltaRefreshResult = ref<EditionDeltaRefreshResponse | null>(null);
+
+function parseCommaOrLineList(raw: string): string[] {
+  return raw
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+async function loadEditorialPreferences(windowKey?: string) {
+  if (typeof getEditorialPreferences !== 'function') {
+    return;
+  }
+  preferencesLoading.value = true;
+  preferencesError.value = '';
+  try {
+    const authToken = await token();
+    const prefs = await getEditorialPreferences(authToken, windowKey);
+    preferencesForm.priorityArtistsText = prefs.priorityArtists.join(', ');
+    preferencesForm.partnerVenuesText = prefs.partnerVenues.join(', ');
+    preferencesForm.preferredRegionsText = prefs.preferredRegions.join('\n');
+    preferencesForm.preferredGenresText = prefs.preferredGenres.join(', ');
+    const activeNotes =
+      prefs.activeWeeklyNotes ??
+      (windowKey ? prefs.weeklyNotes?.[windowKey] : undefined);
+    preferencesForm.weeklyRecapNote = activeNotes?.weekendRecap ?? '';
+    preferencesForm.weeklyFeaturedShowHint =
+      activeNotes?.featuredShowHint ?? '';
+    preferencesForm.weeklyPartnerShoutout = activeNotes?.partnerShoutout ?? '';
+  } catch (err: any) {
+    preferencesError.value =
+      err.response?.data?.message ||
+      err.message ||
+      'Unable to load editorial preferences.';
+  } finally {
+    preferencesLoading.value = false;
+  }
+}
+
+async function handleSaveEditorialPreferences() {
+  preferencesSaving.value = true;
+  preferencesError.value = '';
+  preferencesSavedMessage.value = '';
+  try {
+    const authToken = await token();
+    const activeWindowKey = form.startDate || undefined;
+    await updateEditorialPreferences(authToken, {
+      priorityArtists: parseCommaOrLineList(
+        preferencesForm.priorityArtistsText,
+      ),
+      partnerVenues: parseCommaOrLineList(preferencesForm.partnerVenuesText),
+      preferredRegions: parseCommaOrLineList(
+        preferencesForm.preferredRegionsText,
+      ),
+      preferredGenres: parseCommaOrLineList(
+        preferencesForm.preferredGenresText,
+      ),
+      ...(activeWindowKey
+        ? {
+            windowKey: activeWindowKey,
+            weeklyNotes: {
+              weekendRecap: preferencesForm.weeklyRecapNote || undefined,
+              featuredShowHint:
+                preferencesForm.weeklyFeaturedShowHint || undefined,
+              partnerShoutout:
+                preferencesForm.weeklyPartnerShoutout || undefined,
+            },
+          }
+        : {}),
+    });
+    preferencesSavedMessage.value =
+      'Saved Firenze editorial preferences to agent_memories.';
+  } catch (err: any) {
+    preferencesError.value =
+      err.response?.data?.message ||
+      err.message ||
+      'Failed to save editorial preferences.';
+  } finally {
+    preferencesSaving.value = false;
+  }
+}
+
+async function handleDeltaRefresh(forceOverwrite = false) {
+  if (!form.startDate) return;
+  deltaRefreshLoading.value = true;
+  deltaRefreshError.value = '';
+  try {
+    const authToken = await token();
+    deltaRefreshResult.value = await triggerEditionDeltaRefresh(
+      authToken,
+      form.startDate,
+      { forceOverwrite, skipSourceSync: true },
+    );
+  } catch (err: any) {
+    const responseErr = err.response?.data?.message;
+    deltaRefreshError.value = Array.isArray(responseErr)
+      ? responseErr.join(' ')
+      : responseErr || err.message || 'Delta refresh failed.';
+  } finally {
+    deltaRefreshLoading.value = false;
+  }
+}
+
 onMounted(() => {
   // Pre-fill date values to next week's Tuesday -> Sunday
   const today = new Date();
@@ -60,6 +184,10 @@ onMounted(() => {
   // Format to YYYY-MM-DD for date input fields
   form.startDate = nextTuesday.toISOString().split('T')[0] || '';
   form.endDate = nextSunday.toISOString().split('T')[0] || '';
+
+  if (user.value) {
+    void loadEditorialPreferences(form.startDate);
+  }
 });
 
 async function token() {
@@ -232,6 +360,174 @@ async function handlePushToBeehiiv() {
         hydrate the curation prompt, and output copy-pasteable newsletter
         templates for Beehiiv.
       </p>
+      <div class="ops-delta-bar">
+        <button
+          type="button"
+          class="btn-delta-refresh"
+          data-testid="weekly-picks-delta-refresh-btn"
+          :disabled="deltaRefreshLoading || !form.startDate"
+          @click="handleDeltaRefresh(false)"
+        >
+          {{
+            deltaRefreshLoading
+              ? 'Running Delta Refresh…'
+              : 'Re-run Delta Refresh'
+          }}
+        </button>
+        <span v-if="form.startDate" class="ops-window-badge">
+          Window Key: <code>{{ form.startDate }}</code>
+        </span>
+      </div>
+      <div
+        v-if="deltaRefreshError"
+        class="ops-banner ops-banner--error"
+        data-testid="weekly-picks-delta-error"
+      >
+        {{ deltaRefreshError }}
+      </div>
+      <div
+        v-if="deltaRefreshResult"
+        class="ops-banner"
+        :class="
+          deltaRefreshResult.conflict
+            ? 'ops-banner--warning'
+            : 'ops-banner--success'
+        "
+        data-testid="weekly-picks-delta-result"
+      >
+        <p class="ops-banner__text">
+          <strong>{{ deltaRefreshResult.starterDraftStatus }}:</strong>
+          {{ deltaRefreshResult.message }}
+        </p>
+        <button
+          v-if="
+            deltaRefreshResult.conflict && deltaRefreshResult.canForceOverwrite
+          "
+          type="button"
+          class="btn-force-overwrite"
+          data-testid="weekly-picks-force-overwrite-btn"
+          :disabled="deltaRefreshLoading"
+          @click="handleDeltaRefresh(true)"
+        >
+          Confirm Overwrite Beehiiv Draft
+        </button>
+      </div>
+    </div>
+
+    <!-- Persistent Firenze Editorial Preferences Panel -->
+    <div
+      class="panel-card preferences-panel"
+      data-testid="editorial-preferences-panel"
+    >
+      <h3 class="panel-title">
+        Firenze Editorial Preferences &amp; Weekly Notes
+      </h3>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="prefPriorityArtists" class="form-label"
+            >Priority / Radar Artists (comma-separated)</label
+          >
+          <textarea
+            id="prefPriorityArtists"
+            v-model="preferencesForm.priorityArtistsText"
+            rows="2"
+            class="form-control"
+          ></textarea>
+        </div>
+        <div class="form-group">
+          <label for="prefPartnerVenues" class="form-label"
+            >Partner Venues (comma-separated)</label
+          >
+          <textarea
+            id="prefPartnerVenues"
+            v-model="preferencesForm.partnerVenuesText"
+            rows="2"
+            class="form-control"
+          ></textarea>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="prefRegions" class="form-label"
+            >Preferred NC Regions (one per line)</label
+          >
+          <textarea
+            id="prefRegions"
+            v-model="preferencesForm.preferredRegionsText"
+            rows="2"
+            class="form-control"
+          ></textarea>
+        </div>
+        <div class="form-group">
+          <label for="prefGenres" class="form-label"
+            >Preferred Genres (comma-separated)</label
+          >
+          <textarea
+            id="prefGenres"
+            v-model="preferencesForm.preferredGenresText"
+            rows="2"
+            class="form-control"
+          ></textarea>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="prefWeeklyRecap" class="form-label"
+            >Weekly Recap Note ({{ form.startDate || 'active window' }})</label
+          >
+          <textarea
+            id="prefWeeklyRecap"
+            v-model="preferencesForm.weeklyRecapNote"
+            rows="2"
+            placeholder="Leave blank to emit [EDITOR RECAP PLACEHOLDER] on Sunday."
+            class="form-control"
+          ></textarea>
+        </div>
+        <div class="form-group">
+          <label for="prefFeaturedHint" class="form-label"
+            >Featured Show Hint &amp; Partner Shoutout</label
+          >
+          <input
+            id="prefFeaturedHint"
+            v-model="preferencesForm.weeklyFeaturedShowHint"
+            type="text"
+            placeholder="Featured show hint (optional)"
+            class="form-control"
+          />
+          <input
+            id="prefPartnerShoutout"
+            v-model="preferencesForm.weeklyPartnerShoutout"
+            type="text"
+            placeholder="Partner shoutout (optional)"
+            class="form-control"
+          />
+        </div>
+      </div>
+      <div class="preferences-actions">
+        <button
+          type="button"
+          class="btn-save-prefs"
+          data-testid="save-editorial-preferences-btn"
+          :disabled="preferencesSaving || preferencesLoading"
+          @click="handleSaveEditorialPreferences"
+        >
+          {{
+            preferencesSaving
+              ? 'Saving Preferences…'
+              : 'Save Editorial Preferences'
+          }}
+        </button>
+        <span
+          v-if="preferencesSavedMessage"
+          class="prefs-status prefs-status--ok"
+          data-testid="editorial-preferences-saved"
+        >
+          {{ preferencesSavedMessage }}
+        </span>
+        <span v-if="preferencesError" class="prefs-status prefs-status--err">
+          {{ preferencesError }}
+        </span>
+      </div>
     </div>
 
     <div class="grid-layout">
@@ -1191,5 +1487,93 @@ textarea.form-control {
 
 .mb-3 {
   margin-bottom: 0.75rem;
+}
+
+.ops-delta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.btn-delta-refresh,
+.btn-save-prefs,
+.btn-force-overwrite {
+  border-radius: 8px;
+  padding: 0.5rem 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border);
+}
+
+.btn-delta-refresh,
+.btn-save-prefs {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  border-color: transparent;
+}
+
+.btn-force-overwrite {
+  background: #d97706;
+  color: #fff;
+  border-color: transparent;
+  margin-top: 0.5rem;
+}
+
+.ops-window-badge {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.ops-banner {
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+
+.ops-banner--success {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.ops-banner--warning {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.ops-banner--error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.ops-banner__text {
+  margin: 0;
+}
+
+.preferences-panel {
+  margin-bottom: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.preferences-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.prefs-status {
+  font-size: 0.88rem;
+}
+
+.prefs-status--ok {
+  color: #10b981;
+}
+
+.prefs-status--err {
+  color: #ef4444;
 }
 </style>

@@ -7,6 +7,7 @@ import {
   Optional,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -33,6 +34,9 @@ import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.servic
 import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
 import { PriorWeekRundownService } from './prior-week-rundown.service';
+import { EditorialPreferencesService } from './editorial-preferences.service';
+import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
+import { UpdateFirenzeEditorialPreferencesSchema } from '../contracts/editorial-preferences.contract';
 import { GenerateNewsletterDto } from './dto/generate-newsletter.dto';
 import { GenerateNewsletterResponseDto } from './dto/generate-newsletter-response.dto';
 import { NewsletterSourcePreviewResponseDto } from './dto/newsletter-source-preview-response.dto';
@@ -67,10 +71,19 @@ const SocialConceptFromBriefRequestSchema = z.object({
 
 const StageWeeklyBriefRequestSchema = z
   .object({
+    windowKey: z.string().optional(),
     daysAhead: z.number().int().optional(),
     limit: z.number().int().optional(),
     campaignTheme: z.string().optional(),
     format: z.enum(['json', 'markdown']).optional(),
+  })
+  .strict();
+
+const DeltaRefreshRequestSchema = z
+  .object({
+    forceOverwrite: z.boolean().optional(),
+    skipSourceSync: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
   })
   .strict();
 
@@ -109,6 +122,10 @@ export class NewsletterController {
     private readonly socialConceptGeneratorService: SocialConceptGeneratorService,
     @Optional()
     private readonly priorWeekRundownService?: PriorWeekRundownService,
+    @Optional()
+    private readonly editorialPreferencesService?: EditorialPreferencesService,
+    @Optional()
+    private readonly sundayWorkflowService?: SundayCatalogIntelligenceWorkflowService,
   ) {}
 
   @Get('weekly-brief')
@@ -136,6 +153,7 @@ export class NewsletterController {
     @Query('campaignTheme') campaignTheme?: string,
     @Query('format') format?: string,
     @Res({ passthrough: true }) res?: Response,
+    @Query('windowKey') windowKey?: string,
   ): Promise<WeeklyContentBrief | string> {
     const daysAhead = this.parseOptionalInt(daysAheadRaw, 'daysAhead');
     const limit = this.parseOptionalInt(limitRaw, 'limit');
@@ -148,6 +166,7 @@ export class NewsletterController {
     }
 
     const brief = await this.weeklyContentBriefService.generateBrief({
+      ...(windowKey?.trim() ? { windowKey: windowKey.trim() } : {}),
       daysAhead,
       limit,
       campaignTheme,
@@ -210,6 +229,9 @@ export class NewsletterController {
     }
 
     const brief = await this.weeklyContentBriefService.generateBrief({
+      ...(parsedBody.windowKey?.trim()
+        ? { windowKey: parsedBody.windowKey.trim() }
+        : {}),
       daysAhead,
       limit,
       campaignTheme,
@@ -676,6 +698,91 @@ export class NewsletterController {
     return this.priorWeekRundownService.compileRundown({
       windowKey,
       beehiivPostId,
+    });
+  }
+
+  @Get('editorial-preferences')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Get persistent Firenze editorial preferences & weekly editor notes from agent_memories (Admin only)',
+  })
+  @ApiQuery({ name: 'windowKey', required: false, type: String })
+  async getEditorialPreferences(@Query('windowKey') windowKey?: string) {
+    if (!this.editorialPreferencesService) {
+      throw new BadRequestException(
+        'EditorialPreferencesService is not configured.',
+      );
+    }
+    const preferences = await this.editorialPreferencesService.getPreferences();
+    return {
+      ...preferences,
+      activeWeeklyNotes:
+        this.editorialPreferencesService.getWeeklyNotesForWindow(
+          preferences,
+          windowKey,
+        ),
+    };
+  }
+
+  @Put('editorial-preferences')
+  @UseGuards(FirebaseAuthGuard, AdminEmailGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Update persistent Firenze editorial preferences & optional per-windowKey weekly editor notes in agent_memories (Admin only)',
+  })
+  async updateEditorialPreferences(
+    @Body() body: unknown,
+    @Req() req?: Request & { user?: { email?: string; uid?: string } },
+  ) {
+    if (!this.editorialPreferencesService) {
+      throw new BadRequestException(
+        'EditorialPreferencesService is not configured.',
+      );
+    }
+    const parsed = UpdateFirenzeEditorialPreferencesSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        `Invalid editorial preferences payload: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+      );
+    }
+    const updatedBy = req?.user?.email || req?.user?.uid || 'admin';
+    return this.editorialPreferencesService.upsertPreferences(
+      parsed.data,
+      updatedBy,
+    );
+  }
+
+  @Post('editions/:windowKey/delta-refresh')
+  @UseGuards(SchedulerOrAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Re-run Sunday/Monday Delta Refresh for a canonical windowKey with Beehiiv external edit guard (Admin & Scheduler)',
+  })
+  async deltaRefreshEdition(
+    @Param('windowKey') windowKey: string,
+    @Body() body?: unknown,
+    @Req() req?: Request & { user?: { email?: string; uid?: string } },
+  ) {
+    if (!this.sundayWorkflowService) {
+      throw new BadRequestException(
+        'SundayCatalogIntelligenceWorkflowService is not configured.',
+      );
+    }
+    const parsedBody = this.parseOptionalObjectBody(
+      body,
+      DeltaRefreshRequestSchema,
+      'delta-refresh',
+    );
+    return this.sundayWorkflowService.runDeltaRefresh(windowKey, {
+      forceOverwrite: parsedBody.forceOverwrite,
+      skipSourceSync: parsedBody.skipSourceSync,
+      dryRun: parsedBody.dryRun,
+      initiatedByPrincipal: req?.user?.email || req?.user?.uid || 'admin',
     });
   }
 

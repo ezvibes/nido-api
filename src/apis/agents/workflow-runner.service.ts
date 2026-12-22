@@ -564,13 +564,17 @@ export class WorkflowRunnerService {
       const finalUsageTotals =
         usageTotals ?? (!aiInvoked ? createZeroAgentUsageTotals() : null);
       const outputSummary = normalizeOutputSummary(currentInput);
+      const finalStatus =
+        workflow.approvalGatePolicy !== 'none'
+          ? 'waiting_for_approval'
+          : 'succeeded';
 
       await this.agentOpsPersistence.updateLeasedWorkflowRun(
         run.id,
         leaseOwner,
         {
-          status: 'succeeded',
-          completedAt: new Date(),
+          status: finalStatus,
+          completedAt: finalStatus === 'succeeded' ? new Date() : null,
           outputSummary,
           currentStepKey: null,
           stepCheckpoints: checkpoints,
@@ -585,13 +589,20 @@ export class WorkflowRunnerService {
 
       await this.agentOpsPersistence.appendEvent({
         runId: run.id,
-        eventType: 'run_succeeded',
-        message: `Workflow "${workflow.workflowId}" completed (${stepsExecuted.length} executed, ${stepsSkipped.length} skipped).`,
+        eventType:
+          finalStatus === 'waiting_for_approval'
+            ? 'approval_requested'
+            : 'run_succeeded',
+        message:
+          finalStatus === 'waiting_for_approval'
+            ? `Workflow "${workflow.workflowId}" staged for human approval (${stepsExecuted.length} executed, ${stepsSkipped.length} skipped).`
+            : `Workflow "${workflow.workflowId}" completed (${stepsExecuted.length} executed, ${stepsSkipped.length} skipped).`,
         payload: {
           workflowId: workflow.workflowId,
           stepsExecuted,
           stepsSkipped,
           aiInvoked,
+          finalStatus,
         },
       });
 

@@ -8,6 +8,7 @@ import {
   resolveAgentActionItem,
   resolveAgentOpsApproval,
   steerAgentSession,
+  triggerEditionDeltaRefresh,
   type AgentActionItem,
   type AgentDirectoryEntry,
   type AgentMissionSummary,
@@ -15,6 +16,7 @@ import {
   type AgentOpsRun,
   type AgentRunRecord,
   type AgentSupervisorStatusResponse,
+  type EditionDeltaRefreshResponse,
   type ResolveAgentActionItemPayload,
 } from '../composables/useApi';
 import { isAdminEmail } from '../utils/admin';
@@ -56,6 +58,44 @@ const loadingMoreOpsApprovals = ref(false);
 const resolvingOpsApprovalId = ref<string | null>(null);
 const opsApprovalNotes = ref<Record<string, string>>({});
 const opsErrorMessage = ref('');
+
+// Monday Delta Refresh state (OPS-5 / #244)
+function getDefaultUpcomingTuesdayKey(): string {
+  const today = new Date();
+  const daysUntilTuesday = (2 - today.getDay() + 7) % 7;
+  const tue = new Date(today);
+  tue.setDate(today.getDate() + daysUntilTuesday);
+  return tue.toISOString().split('T')[0] || '';
+}
+
+const deltaRefreshWindowKey = ref(getDefaultUpcomingTuesdayKey());
+const deltaRefreshLoading = ref(false);
+const deltaRefreshResult = ref<EditionDeltaRefreshResponse | null>(null);
+
+async function handleSupervisorDeltaRefresh(forceOverwrite = false) {
+  if (!deltaRefreshWindowKey.value) return;
+  deltaRefreshLoading.value = true;
+  errorMessage.value = '';
+  actionFeedbackBanner.value = '';
+  try {
+    const token = await getIdToken();
+    if (!token) throw new Error('Sign in is required.');
+    const res = await triggerEditionDeltaRefresh(
+      token,
+      deltaRefreshWindowKey.value,
+      { forceOverwrite, skipSourceSync: true },
+    );
+    deltaRefreshResult.value = res;
+    if (!res.conflict) {
+      actionFeedbackBanner.value = res.message;
+    }
+  } catch (err: any) {
+    errorMessage.value =
+      err.response?.data?.message || err.message || 'Delta refresh failed.';
+  } finally {
+    deltaRefreshLoading.value = false;
+  }
+}
 
 const pendingOpsApprovals = computed<AgentOpsApprovalRequest[]>(() =>
   opsApprovals.value.filter((item) => item.status === 'pending'),
@@ -618,6 +658,19 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn--ghost"
+            :disabled="deltaRefreshLoading || !deltaRefreshWindowKey"
+            data-testid="supervisor-delta-refresh-btn"
+            @click="handleSupervisorDeltaRefresh(false)"
+          >
+            {{
+              deltaRefreshLoading
+                ? 'Refreshing Edition…'
+                : 'Re-run Delta Refresh'
+            }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--ghost"
             :aria-pressed="fixtureMode"
             data-testid="toggle-fixture-btn"
             @click="toggleFixtureMode"
@@ -635,6 +688,29 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
+
+      <!-- Monday Delta Refresh External Edit Conflict Notice -->
+      <div
+        v-if="deltaRefreshResult?.conflict"
+        class="banner banner--info"
+        role="alert"
+        data-testid="supervisor-delta-conflict-banner"
+      >
+        <span>
+          <strong>{{ deltaRefreshResult.starterDraftStatus }}:</strong>
+          {{ deltaRefreshResult.message }}
+        </span>
+        <button
+          v-if="deltaRefreshResult.canForceOverwrite"
+          type="button"
+          class="btn btn--primary"
+          data-testid="supervisor-force-overwrite-btn"
+          :disabled="deltaRefreshLoading"
+          @click="handleSupervisorDeltaRefresh(true)"
+        >
+          Confirm Overwrite Beehiiv Draft
+        </button>
+      </div>
 
       <!-- Partial Data / Fixture Warnings -->
       <div

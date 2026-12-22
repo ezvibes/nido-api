@@ -505,6 +505,142 @@ describe('BeehiivService', () => {
     });
   });
 
+  describe('upsertSundayDraft & updateDraft (OPS-5 safe upsert + edit guard)', () => {
+    it('POSTs once when existingPostId is absent and overrides subject_line / preview_text', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_sunday_1',
+            title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+            status: 'draft',
+          },
+        }),
+      });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+        subjectLine: 'EZ Vibes Top Picks: Apr 21 - Apr 28',
+        previewText: '12 approved NC shows this week',
+        htmlContent: '<h1>Draft</h1>',
+      });
+
+      expect(res.action).toBe('created');
+      expect(res.postId).toBe('post_sunday_1');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+      const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(sentBody.status).toBe('draft');
+      expect(sentBody.email_settings).toEqual({
+        subject_line: 'EZ Vibes Top Picks: Apr 21 - Apr 28',
+        preview_text: '12 approved NC shows this week',
+      });
+    });
+
+    it('refuses to mutate a confirmed/published Beehiiv post without calling PATCH', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_published_1',
+            title: 'Already Sent',
+            status: 'confirmed',
+          },
+        }),
+      });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_published_1',
+        forceOverwrite: true,
+        title: '[SUNDAY DRAFT] Updated',
+        htmlContent: '<h1>Updated</h1>',
+      });
+
+      expect(res.action).toBe('refused_confirmed');
+      expect(res.refusedConfirmed).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][1].method).toBe('GET');
+    });
+
+    it('blocks silent overwrite when Beehiiv draft was edited externally, and PATCHes when forceOverwrite is true', async () => {
+      const stagedAt = new Date('2026-04-19T12:00:00.000Z');
+      const externalUpdatedSec = Math.floor(
+        new Date('2026-04-20T09:00:00.000Z').getTime() / 1000,
+      );
+
+      // First attempt without forceOverwrite -> conflict, no PATCH
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_sunday_1',
+            title: '[SUNDAY DRAFT] Edited by Camille',
+            status: 'draft',
+            updated_at: externalUpdatedSec,
+          },
+        }),
+      });
+
+      const conflict = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_1',
+        draftStagedAt: stagedAt,
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(conflict.action).toBe('conflict_external_edit');
+      expect(conflict.conflict).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      // Second attempt with forceOverwrite: true -> GET then PATCH
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] Edited by Camille',
+              status: 'draft',
+              updated_at: externalUpdatedSec,
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_sunday_1',
+              title: '[SUNDAY DRAFT] Monday Refresh',
+              status: 'draft',
+            },
+          }),
+        });
+
+      const updated = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_sunday_1',
+        draftStagedAt: stagedAt,
+        forceOverwrite: true,
+        title: '[SUNDAY DRAFT] Monday Refresh',
+        subjectLine: 'Updated Subject',
+        htmlContent: '<h1>Refreshed</h1>',
+      });
+
+      expect(updated.action).toBe('updated');
+      expect(updated.conflict).toBe(false);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(mockFetch.mock.calls[2][1].method).toBe('PATCH');
+      const patchBody = JSON.parse(mockFetch.mock.calls[2][1].body);
+      expect(patchBody.status).toBe('draft');
+      expect(patchBody.email_settings).toEqual({
+        subject_line: 'Updated Subject',
+      });
+    });
+  });
+
   describe('NewsletterController.subscribe abuse protection', () => {
     it('rejects honeypot bot submissions and rate-limits repeated attempts from the same IP', async () => {
       const mockSubscribe = jest.fn().mockResolvedValue({

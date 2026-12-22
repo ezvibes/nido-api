@@ -20,10 +20,17 @@ import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
 import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
 import { AgentSession } from '../apis/agents/entities/agent-session.entity';
+import { AgentMemory } from '../apis/agents/entities/agent-memory.entity';
+import { AgentApprovalRequest } from '../apis/agents/entities/agent-approval-request.entity';
+import { CatalogChangeProposal } from '../apis/concerts/entities/catalog-change-proposal.entity';
+import { CatalogSource } from '../apis/concerts/entities/catalog-source.entity';
 import { TypeOrmSessionService } from '../apis/agents/session/typeorm-session.service';
 import { InstagramModule } from '../instagram/instagram.module';
+import { ConcertSyncModule } from '../concert-sync/concert-sync.module';
 import { NewsletterEdition } from './entities/newsletter-edition.entity';
 import { PriorWeekRundownService } from './prior-week-rundown.service';
+import { EditorialPreferencesService } from './editorial-preferences.service';
+import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
 
 @Module({
   imports: [
@@ -31,12 +38,17 @@ import { PriorWeekRundownService } from './prior-week-rundown.service';
       Concert,
       ConcertBandLineup,
       AgentSession,
+      AgentMemory,
+      AgentApprovalRequest,
+      CatalogChangeProposal,
+      CatalogSource,
       Band,
       ConcertUpload,
       NewsletterEdition,
     ]),
     AuthModule,
     InstagramModule,
+    ConcertSyncModule,
   ],
   controllers: [NewsletterController],
   providers: [
@@ -55,6 +67,8 @@ import { PriorWeekRundownService } from './prior-week-rundown.service';
     VenueScoutCoBillCacheService,
     TypeOrmSessionService,
     PriorWeekRundownService,
+    EditorialPreferencesService,
+    SundayCatalogIntelligenceWorkflowService,
   ],
   exports: [
     NewsletterService,
@@ -72,6 +86,8 @@ import { PriorWeekRundownService } from './prior-week-rundown.service';
     VenueScoutCoBillCacheService,
     TypeOrmSessionService,
     PriorWeekRundownService,
+    EditorialPreferencesService,
+    SundayCatalogIntelligenceWorkflowService,
   ],
 })
 export class NewsletterModule {}

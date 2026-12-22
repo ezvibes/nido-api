@@ -5,6 +5,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { Agent, Runner } from '@google/adk';
 import { BeehiivService, BeehiivDraftResponse } from './beehiiv.service';
 import {
@@ -26,6 +28,10 @@ import {
 } from '../common/ai/gemini-usage.util';
 import { formatNewsletterMarkdownToHtml } from './newsletter-html-formatter.util';
 import { VenueScoutCoBillCacheService } from './venue-scout-co-bill-cache.service';
+import { EditorialPreferencesService } from './editorial-preferences.service';
+import { PriorWeekRundownService } from './prior-week-rundown.service';
+import { NewsletterEdition } from './entities/newsletter-edition.entity';
+import { resolveCanonicalEditionWindow } from './newsletter-window.util';
 import {
   JAMBASE_NC_ICAL_URL,
   GOOGLE_CALENDAR_EZ_VIBES_ICAL_URL,
@@ -71,6 +77,7 @@ export interface NewsletterRequestParams {
   strictFiltering?: boolean;
   autoPushToBeehiiv?: boolean;
   postTemplateId?: string;
+  windowKey?: string;
 }
 
 interface GoogleCalendarEvent {
@@ -97,6 +104,13 @@ export class NewsletterService {
     private readonly venueScoutCacheService?: VenueScoutCoBillCacheService,
     @Optional()
     private readonly agentOpsPersistence?: AgentOpsPersistenceService,
+    @Optional()
+    private readonly editorialPreferencesService?: EditorialPreferencesService,
+    @Optional()
+    private readonly priorWeekRundownService?: PriorWeekRundownService,
+    @Optional()
+    @InjectRepository(NewsletterEdition)
+    private readonly editionRepository?: Repository<NewsletterEdition>,
   ) {}
 
   /**
@@ -132,15 +146,26 @@ export class NewsletterService {
     const venueScoutContext =
       cacheService.formatPromptHydrationContext(combinedConcerts);
 
+    const {
+      editorialPreferencesContext,
+      resolvedRecapNotes,
+      resolvedFeaturedShow,
+    } = await this.resolveEditorialPreferencesContext(params);
+    const priorWeekContext = await this.buildPriorWeekPromptContext(
+      params.windowKey,
+    );
+
     const systemInstruction = await this.buildPrompt({
       dateRange: preview.dateRangeLabel,
       editionType: params.editionType || 'weekly',
-      recapNotes: params.weekendRecap,
-      featuredShow: params.featuredShow,
+      recapNotes: resolvedRecapNotes,
+      featuredShow: resolvedFeaturedShow,
       featuredFestival: params.featuredFestival,
       rawCalendarData:
         'Use the fetchApprovedConcertsTool to retrieve verified catalog events, and verify URLs as necessary.',
       venueScoutContext,
+      priorWeekContext,
+      editorialPreferencesContext,
     });
 
     const agent = new Agent({
@@ -412,12 +437,23 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
   async previewNewsletterSources(
     params: NewsletterRequestParams,
   ): Promise<NewsletterSourcePreview> {
-    const { start, end, label } = this.resolveDates(
-      params.startDate,
-      params.endDate,
-      params.editionType || 'weekly',
-      params.dateRangeLabel,
-    );
+    const resolved =
+      params.windowKey && !params.startDate && !params.endDate
+        ? (() => {
+            const win = resolveCanonicalEditionWindow(params.windowKey);
+            return {
+              start: win.windowStart,
+              end: win.windowEnd,
+              label: params.dateRangeLabel || win.dateRangeLabel,
+            };
+          })()
+        : this.resolveDates(
+            params.startDate,
+            params.endDate,
+            params.editionType || 'weekly',
+            params.dateRangeLabel,
+          );
+    const { start, end, label } = resolved;
 
     let concerts: NewsletterSourceConcert[] = [];
     if (params.useDatabase !== false) {
@@ -506,6 +542,139 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     };
   }
 
+  async buildPriorWeekPromptContext(activeWindowKey?: string): Promise<string> {
+    const lines: string[] = [
+      '### PRIOR-WEEK EDITION CONTEXT (DETERMINISTIC — DO NOT INVENT UNAVAILABLE SIGNALS)',
+    ];
+
+    let hasAnyEvidence = false;
+
+    if (this.priorWeekRundownService) {
+      try {
+        const rundown = await this.priorWeekRundownService.compileRundown({
+          includeInstagram: false,
+        });
+        hasAnyEvidence = true;
+        lines.push(
+          `- **Latest Prior Edition:** windowKey=${rundown.verifiedFacts.edition.windowKey ?? 'none'}, postId=${rundown.verifiedFacts.edition.beehiivPostId ?? 'none'}, status=${rundown.verifiedFacts.edition.status ?? 'none'}, title=${rundown.verifiedFacts.edition.title ?? 'none'}`,
+        );
+        if (rundown.verifiedFacts.featuredConcerts.length > 0) {
+          lines.push(
+            `- **Prior Featured / Top Pick Shows (avoid repeating):** ${rundown.verifiedFacts.featuredConcerts
+              .slice(0, 8)
+              .map(
+                (c) =>
+                  `${c.title}${c.venueName ? ` @ ${c.venueName}` : ''}${c.eventDate ? ` (${c.eventDate.slice(0, 10)})` : ''}`,
+              )
+              .join('; ')}`,
+          );
+        }
+        const bh = rundown.measuredSignals.beehiiv;
+        lines.push(
+          `- **Measured Beehiiv Signals:** recipients=${bh.recipientsCount}, open_rate=${bh.openRate}, click_rate=${bh.clickRate}, total_clicks=${bh.totalClicks}, unique_clicks=${bh.uniqueClicks}, unsubscribes=${bh.unsubscribes}`,
+        );
+        if (rundown.unavailableSignals.length > 0) {
+          lines.push(
+            `- **Unavailable Signals (do NOT guess or fabricate):** ${rundown.unavailableSignals
+              .map((s) => `${s.source}.${s.signal}`)
+              .join(', ')}`,
+          );
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Prior-week rundown context skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (this.editionRepository) {
+      try {
+        const recentEditions = await this.editionRepository.find({
+          order: { publishedAt: 'DESC', createdAt: 'DESC' },
+          take: 3,
+        });
+        const priorEditions = recentEditions.filter(
+          (ed) => !activeWindowKey || ed.windowKey !== activeWindowKey,
+        );
+        if (priorEditions.length > 0) {
+          hasAnyEvidence = true;
+          lines.push('- **Recent Edition Ledger (last 2-3 editions):**');
+          for (const ed of priorEditions.slice(0, 3)) {
+            const meta = ed.spotlightMetadata ?? {};
+            const subject =
+              typeof meta.subjectLine === 'string'
+                ? meta.subjectLine
+                : typeof meta.title === 'string'
+                  ? meta.title
+                  : 'untitled';
+            const theme =
+              typeof meta.campaignTheme === 'string'
+                ? `, theme="${meta.campaignTheme}"`
+                : '';
+            lines.push(
+              `  - ${ed.windowKey} [${ed.status}]: "${subject}"${theme} (${ed.featuredConcertIds?.length ?? 0} featured concerts)`,
+            );
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Recent newsletter_editions context skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    if (!hasAnyEvidence) {
+      lines.push(
+        '- No prior edition context available. Treat all engagement signals as `unavailable`.',
+      );
+    }
+
+    return lines.join('\n');
+  }
+
+  private async resolveEditorialPreferencesContext(
+    params: NewsletterRequestParams,
+  ): Promise<{
+    editorialPreferencesContext?: string;
+    resolvedRecapNotes?: string;
+    resolvedFeaturedShow?: string;
+  }> {
+    if (!this.editorialPreferencesService) {
+      return {
+        resolvedRecapNotes: params.weekendRecap,
+        resolvedFeaturedShow: params.featuredShow,
+      };
+    }
+
+    try {
+      const prefs = await this.editorialPreferencesService.getPreferences();
+      const weeklyNotes =
+        this.editorialPreferencesService.getWeeklyNotesForWindow(
+          prefs,
+          params.windowKey,
+        );
+      return {
+        editorialPreferencesContext:
+          this.editorialPreferencesService.formatPromptContext(
+            prefs,
+            params.windowKey,
+          ),
+        resolvedRecapNotes:
+          params.weekendRecap?.trim() || weeklyNotes?.weekendRecap,
+        resolvedFeaturedShow:
+          params.featuredShow?.trim() || weeklyNotes?.featuredShowHint,
+      };
+    } catch (err: any) {
+      this.logger.warn(
+        `Editorial preferences lookup failed; continuing with request params: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return {
+        resolvedRecapNotes: params.weekendRecap,
+        resolvedFeaturedShow: params.featuredShow,
+      };
+    }
+  }
+
   async buildPrompt(params: {
     dateRange: string;
     editionType: string;
@@ -514,6 +683,8 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     featuredFestival?: string;
     rawCalendarData: string;
     venueScoutContext?: string;
+    priorWeekContext?: string;
+    editorialPreferencesContext?: string;
   }): Promise<string> {
     const promptPath = path.join(
       process.cwd(),
@@ -543,6 +714,10 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       );
     }
 
+    const recapValue =
+      params.recapNotes?.trim() ||
+      '[EDITOR RECAP PLACEHOLDER] (No weekly recap notes provided — do not fabricate personal attendance.)';
+
     return (
       template
         .replace(/{{DATE_RANGE}}/g, params.dateRange)
@@ -551,10 +726,10 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           /\[e\.g\., Tuesday, Aug 11 - Sunday, Aug 16, 2026\]/g,
           params.dateRange,
         )
-        .replace(/{{RECAP_NOTES}}/g, params.recapNotes || 'None provided.')
+        .replace(/{{RECAP_NOTES}}/g, recapValue)
         .replace(
           /- \*\*Weekend Recap Notes:\*\* \[Provided by Evan\]/g,
-          `- **Weekend Recap Notes:** ${params.recapNotes || 'None'}`,
+          `- **Weekend Recap Notes:** ${recapValue}`,
         )
         .replace(/{{FEATURED_SHOW}}/g, params.featuredShow || 'None specified.')
         .replace(
@@ -578,6 +753,16 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
           /{{VENUE_SCOUT_CO_BILL_CACHE}}/g,
           params.venueScoutContext ||
             'No cached venue scout or co-bill metadata provided.',
+        )
+        .replace(
+          /{{PRIOR_WEEK_CONTEXT}}/g,
+          params.priorWeekContext ||
+            'No prior-week edition context available; treat engagement signals as unavailable.',
+        )
+        .replace(
+          /{{EDITORIAL_PREFERENCES}}/g,
+          params.editorialPreferencesContext ||
+            'No custom editorial preferences stored; use canonical EZ Vibes scene defaults.',
         ) +
       `\n\n### EDITORIAL TASTE PROFILE & VOICE GUIDELINES (LEARNED FROM PRODUCTION EDITIONS)
 - **Voice & Identity:** You are the authentic editorial voice of Evan and Camille, founders of EZ Vibes. Warm, soulful, local NC scene insider, community-first.
@@ -586,20 +771,18 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
 - **Priority Venue Roster:** ${EZ_VIBES_CORE_VENUES.join(', ')}.
 - **Priority Festival Roster:** ${EZ_VIBES_CORE_FESTIVALS.join(', ')}.
 - **Language Discipline:** Natural scene vocabulary ("in the pocket", "heaters", "heads", "bring a friend"). Strictly avoid corporate superlatives ("a night you won't forget", "must-see sensation"), fake firsthand attendance, or forced hype.
-- **Structural Rules (10-Section Canonical Flow):**
-  - 1. Header Banner & Date Range
-  - 2. Quick Hits (6 emoji bullets: 👑 EZ Vibes Update, 🐸 Featured Show, 💫 Featured Festival, 🚨 Recently Announced, ✅ Top Picks, 🤝 Partnership Opportunities)
-  - 3. The EZ Vibes Update (personal recap & community photos)
-  - 4. Featured Show Breakdown (high-contrast ticket button)
-  - 5. Featured Festival Spotlight (ticket/info button)
-  - 6. Recently Announced (tour dates or runs recently dropped in NC)
-  - 7. Top Picks Schedule (chronological layout: [**Band Name, Support Act 1, Support Act 2**](Ticket URL) [(FREE!) if applicable] \\n **Venue Name** – City, State • Doors X:XX PM / Show X:XX PM \\n *The Vibe:* One punchy sentence. Always use COMMAS between headliners and support acts, never "w/" or "with". Never put door/show times in parentheses at the end of *The Vibe*.)
-  - 8. Weekly Community Poll: Ask readers which show/festival they are hitting this week.
-  - 9. Partner with EZ Vibes: Highlight the 40%+ open rate.
-  - 10. Join the Street Team: 5 referrals = sticker, 10 = hat, 20 = pair of free tickets to The Pour House or Bowstring (with {{ referral_program }}).
-  - 11. Sign-off & Social Links: "Find a show and bring a friend,\\nEvan and Camille from EZ Vibes".${
+- **Production Benchmark Rules:**
+  - The EZ Vibes Update: 90–140 words max (1–2 short paragraphs). If no recap notes were provided, emit [EDITOR RECAP PLACEHOLDER].
+  - Featured Show: 80–120 words max (1–2 punchy paragraphs, zero nested subheadings). Omit Featured Festival unless explicitly provided.
+  - Top Picks Schedule: Title Case H3 date headers (### Friday, April 24), comma-separated artist bills (never "w/" or "with"), doors/showtimes on venue line, 1-sentence *The Vibe:* (12–22 words max). Never put door/show times in parentheses at the end of *The Vibe*.
+  - High-Signal Mid-Post Poll: 4 specific shows/venues from the issue or regional guide roll-call (no generic fluff polls).
+  - Sign-off: "Find a show and bring a friend,\\nEvan Bonertz and Camille Tate from EZ Vibes".${
     params.venueScoutContext
       ? `\n\n### VENUE SCOUT & CO-BILL CACHE\n${params.venueScoutContext}`
+      : ''
+  }${params.priorWeekContext ? `\n\n${params.priorWeekContext}` : ''}${
+    params.editorialPreferencesContext
+      ? `\n\n${params.editorialPreferencesContext}`
       : ''
   }`
     );

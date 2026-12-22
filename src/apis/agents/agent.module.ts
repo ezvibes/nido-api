@@ -18,6 +18,7 @@ import { AgentOpsPersistenceService } from './agent-ops-persistence.service';
 import { WorkflowRunnerService } from './workflow-runner.service';
 import { WorkflowWorkerController } from './workflow-worker.controller';
 import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.service';
+import { OpsArtifactStore } from './ops-artifact-store.service';
 
 @Global()
 @Module({
@@ -43,11 +44,13 @@ import { WorkflowTasksDispatcherService } from './workflow-tasks-dispatcher.serv
     AgentOpsPersistenceService,
     WorkflowRunnerService,
     WorkflowTasksDispatcherService,
+    OpsArtifactStore,
   ],
   exports: [
     AgentSupervisorService,
     AgentOpsPersistenceService,
     WorkflowRunnerService,
+    OpsArtifactStore,
   ],
 })
 export class AgentModule {}

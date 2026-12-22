@@ -223,6 +223,118 @@ export function lintEditorialCoAuthors(
 }
 
 /**
+ * Production Editorial Benchmark Linter (warnings):
+ * - Update word count > 140 words
+ * - Featured Show word count > 120 words
+ * - ALL CAPS date headers inside Top Picks
+ * - "w/" or "with" lineup separators inside Top Picks (should be comma-separated)
+ * - *The Vibe:* exceeding 22 words or multiple sentences
+ * - Generic fluff poll questions
+ */
+export function lintEditorialBenchmark(markdown: string): string[] {
+  const warnings: string[] = [];
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+
+  let currentSection = '';
+  const sectionWordCounts: Record<string, number> = {};
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^#{2,4}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#+\s+/, '').trim();
+      if (/EZ Vibes Update/i.test(headingText)) {
+        currentSection = 'update';
+      } else if (/Featured Show/i.test(headingText)) {
+        currentSection = 'featured_show';
+      } else if (/Top Picks/i.test(headingText)) {
+        currentSection = 'top_picks';
+      } else if (/Poll/i.test(headingText)) {
+        currentSection = 'poll';
+      } else if (
+        currentSection === 'top_picks' &&
+        /^(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\b/.test(
+          headingText,
+        )
+      ) {
+        warnings.push(
+          `Benchmark (line ${i + 1}): Date header "${headingText}" uses ALL CAPS; use Title Case H3 (e.g. "### Friday, April 24").`,
+        );
+      } else if (
+        !(
+          currentSection === 'top_picks' &&
+          /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(
+            headingText,
+          )
+        )
+      ) {
+        currentSection = 'other';
+      }
+      continue;
+    }
+
+    if (
+      (currentSection === 'update' || currentSection === 'featured_show') &&
+      trimmed &&
+      !trimmed.startsWith('`[') &&
+      !trimmed.startsWith('>') &&
+      !trimmed.startsWith('-') &&
+      !CTA_LINK_LINE_REGEX.test(trimmed)
+    ) {
+      const words = trimmed.split(/\s+/).filter(Boolean).length;
+      sectionWordCounts[currentSection] =
+        (sectionWordCounts[currentSection] ?? 0) + words;
+    }
+
+    if (currentSection === 'top_picks') {
+      if (/^\[.+?\]\(https?:\/\/.+?\)/.test(trimmed)) {
+        if (/\bw\/\b|\bwith\b/i.test(trimmed)) {
+          warnings.push(
+            `Benchmark (line ${i + 1}): Top Picks artist bill uses "w/" or "with"; use comma-separated artist bills instead.`,
+          );
+        }
+      }
+
+      if (/\*{1,3}The Vibe:\*{1,3}/i.test(trimmed)) {
+        const vibeBody = trimmed
+          .replace(/^.*?\*{1,3}The Vibe:\*{1,3}\s*/i, '')
+          .replace(/^[_*]+|[_*]+$/g, '')
+          .trim();
+        const vibeWords = vibeBody.split(/\s+/).filter(Boolean).length;
+        if (vibeWords > 22) {
+          warnings.push(
+            `Benchmark (line ${i + 1}): "The Vibe" is ${vibeWords} words (target 12-22 words max, 1 crisp sentence).`,
+          );
+        }
+      }
+    }
+
+    if (currentSection === 'poll' && trimmed.endsWith('?')) {
+      if (
+        /how are you feeling|what's your vibe|how was your week/i.test(trimmed)
+      ) {
+        warnings.push(
+          `Benchmark (line ${i + 1}): Poll question looks generic ("${trimmed}"); use a high-signal Ticket Intent or Regional Guide poll.`,
+        );
+      }
+    }
+  }
+
+  if ((sectionWordCounts.update ?? 0) > 140) {
+    warnings.push(
+      `Benchmark: "The EZ Vibes Update" is ${sectionWordCounts.update} words (target 90-140 words max).`,
+    );
+  }
+  if ((sectionWordCounts.featured_show ?? 0) > 120) {
+    warnings.push(
+      `Benchmark: "Featured Show" is ${sectionWordCounts.featured_show} words (target 80-120 words max).`,
+    );
+  }
+
+  return warnings;
+}
+
+/**
  * Runs all pre-flight lint checks on a compiled newsletter draft.
  */
 export function runNewsletterPreflightLint(input: {
@@ -236,7 +348,7 @@ export function runNewsletterPreflightLint(input: {
     ...lintEditorialCoAuthors(input.markdown, input.authors),
   ];
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...lintEditorialBenchmark(input.markdown)];
   const htmlBlocks = input.blocks.filter((b) => b.type === 'html');
   if (htmlBlocks.length === 0) {
     warnings.push('No HTML content blocks were generated.');

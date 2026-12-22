@@ -48,6 +48,7 @@ import { TicketUrlVerificationService } from './services/ticket-url-verification
     ConcertSyncService,
     CatalogReconciliationService,
     TicketUrlVerificationService,
+    IcalCalendarClientService,
   ],
 })
 export class ConcertSyncModule {}

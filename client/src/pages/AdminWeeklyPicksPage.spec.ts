@@ -6,6 +6,9 @@ const api = vi.hoisted(() => ({
   generateNewsletter: vi.fn(),
   previewNewsletterSources: vi.fn(),
   pushBeehiivDraft: vi.fn(),
+  getEditorialPreferences: vi.fn(),
+  updateEditorialPreferences: vi.fn(),
+  triggerEditionDeltaRefresh: vi.fn(),
 }));
 
 const auth = vi.hoisted(() => ({
@@ -62,6 +65,46 @@ describe('AdminWeeklyPicksPage', () => {
       status: 'draft',
       web_url: 'https://ezvibes.beehiiv.com/p/test',
       edit_url: 'https://app.beehiiv.com/posts/post_beehiiv_test_123/edit',
+    });
+    api.getEditorialPreferences.mockResolvedValue({
+      priorityArtists: ['Dr. Bacon', 'Big Fur'],
+      partnerVenues: ['The Pour House Music Hall'],
+      preferredRegions: ['Triangle (Raleigh / Durham / Chapel Hill)'],
+      preferredGenres: ['Funk', 'Bluegrass'],
+      weeklyNotes: {},
+      activeWeeklyNotes: null,
+    });
+    api.updateEditorialPreferences.mockResolvedValue({
+      priorityArtists: ['Dr. Bacon', 'Big Fur', 'Toubab Krewe'],
+      partnerVenues: ['The Pour House Music Hall'],
+      preferredRegions: ['Triangle (Raleigh / Durham / Chapel Hill)'],
+      preferredGenres: ['Funk', 'Bluegrass'],
+      weeklyNotes: {},
+    });
+    api.triggerEditionDeltaRefresh.mockResolvedValue({
+      windowKey: '2026-09-01',
+      dateRangeLabel: 'Tuesday, Sep 1, 2026 - Tuesday, Sep 8, 2026',
+      runId: 'run-1',
+      approvalRequestId: 'app-1',
+      starterDraftStatus: 'staged',
+      conflict: false,
+      refusedConfirmed: false,
+      canForceOverwrite: false,
+      message: 'Updated Beehiiv [SUNDAY DRAFT] post_1.',
+      edition: {
+        id: 'ed-1',
+        windowKey: '2026-09-01',
+        status: 'draft',
+        beehiivPostId: 'post_1',
+        draftStagedAt: '2026-09-01T12:00:00.000Z',
+        featuredConcertIds: ['concert-1'],
+      },
+      editorialPackSummary: {
+        totalCandidates: 1,
+        horizonCandidates: 0,
+        coBillNotesCount: 0,
+        socialConceptsCount: 0,
+      },
     });
   });
 
@@ -251,6 +294,119 @@ describe('AdminWeeklyPicksPage', () => {
 
     expect(wrapper.get('.preview-panel .error-banner').text()).toContain(
       'Context variable not found',
+    );
+  });
+
+  it('loads and saves persistent Firenze editorial preferences & weekly notes', async () => {
+    const wrapper = mount(AdminWeeklyPicksPage);
+    await flushPromises();
+
+    expect(api.getEditorialPreferences).toHaveBeenCalled();
+    await wrapper
+      .get('#prefPriorityArtists')
+      .setValue('Dr. Bacon, Toubab Krewe');
+    await wrapper
+      .get('#prefWeeklyRecap')
+      .setValue('Packed room at Pour House Saturday.');
+    await wrapper
+      .get('[data-testid="save-editorial-preferences-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(api.updateEditorialPreferences).toHaveBeenCalledWith(
+      'firebase-token',
+      expect.objectContaining({
+        priorityArtists: ['Dr. Bacon', 'Toubab Krewe'],
+        weeklyNotes: expect.objectContaining({
+          weekendRecap: 'Packed room at Pour House Saturday.',
+        }),
+      }),
+    );
+    expect(
+      wrapper.get('[data-testid="editorial-preferences-saved"]').text(),
+    ).toContain('Saved Firenze editorial preferences');
+  });
+
+  it('triggers Monday Delta Refresh and surfaces external edit overwrite confirmation when conflicted', async () => {
+    api.triggerEditionDeltaRefresh
+      .mockResolvedValueOnce({
+        windowKey: '2026-09-01',
+        dateRangeLabel: 'Tuesday, Sep 1, 2026 - Tuesday, Sep 8, 2026',
+        runId: 'run-1',
+        approvalRequestId: 'app-1',
+        starterDraftStatus: 'external_edit_conflict',
+        conflict: true,
+        refusedConfirmed: false,
+        canForceOverwrite: true,
+        message: 'Beehiiv draft was edited externally.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-09-01',
+          status: 'draft',
+          beehiivPostId: 'post_1',
+          draftStagedAt: '2026-09-01T12:00:00.000Z',
+          featuredConcertIds: ['concert-1'],
+        },
+        editorialPackSummary: {
+          totalCandidates: 1,
+          horizonCandidates: 0,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        windowKey: '2026-09-01',
+        dateRangeLabel: 'Tuesday, Sep 1, 2026 - Tuesday, Sep 8, 2026',
+        runId: 'run-2',
+        approvalRequestId: 'app-1',
+        starterDraftStatus: 'staged',
+        conflict: false,
+        refusedConfirmed: false,
+        canForceOverwrite: false,
+        message: 'Updated Beehiiv [SUNDAY DRAFT] post_1.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-09-01',
+          status: 'draft',
+          beehiivPostId: 'post_1',
+          draftStagedAt: '2026-09-01T12:05:00.000Z',
+          featuredConcertIds: ['concert-1'],
+        },
+        editorialPackSummary: {
+          totalCandidates: 1,
+          horizonCandidates: 0,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+      });
+
+    const wrapper = mount(AdminWeeklyPicksPage);
+    await flushPromises();
+
+    await wrapper.get('#startDate').setValue('2026-09-01');
+    await wrapper
+      .get('[data-testid="weekly-picks-delta-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(api.triggerEditionDeltaRefresh).toHaveBeenCalledWith(
+      'firebase-token',
+      '2026-09-01',
+      { forceOverwrite: false, skipSourceSync: true },
+    );
+    expect(
+      wrapper.find('[data-testid="weekly-picks-force-overwrite-btn"]').exists(),
+    ).toBe(true);
+
+    await wrapper
+      .get('[data-testid="weekly-picks-force-overwrite-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(api.triggerEditionDeltaRefresh).toHaveBeenLastCalledWith(
+      'firebase-token',
+      '2026-09-01',
+      { forceOverwrite: true, skipSourceSync: true },
     );
   });
 });

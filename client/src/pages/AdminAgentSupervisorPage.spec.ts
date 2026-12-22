@@ -14,6 +14,7 @@ const mockSteerAgent = vi.fn();
 const mockFetchOpsRuns = vi.fn().mockResolvedValue([]);
 const mockFetchOpsApprovals = vi.fn().mockResolvedValue([]);
 const mockResolveOpsApproval = vi.fn();
+const mockTriggerDeltaRefresh = vi.fn();
 
 vi.mock('../composables/useAuth', () => ({
   useAuth: () => ({
@@ -33,6 +34,8 @@ vi.mock('../composables/useApi', () => ({
   fetchAgentOpsRuns: (...args: any[]) => mockFetchOpsRuns(...args),
   fetchAgentOpsApprovals: (...args: any[]) => mockFetchOpsApprovals(...args),
   resolveAgentOpsApproval: (...args: any[]) => mockResolveOpsApproval(...args),
+  triggerEditionDeltaRefresh: (...args: any[]) =>
+    mockTriggerDeltaRefresh(...args),
 }));
 
 const sampleSnapshot = {
@@ -786,5 +789,90 @@ describe('AdminAgentSupervisorPage.vue', () => {
     expect(
       wrapper.find('[data-testid="ops-load-more-approvals"]').exists(),
     ).toBe(false);
+  });
+
+  it('triggers Monday Delta Refresh from /admin/agents and supports forceOverwrite confirmation on external edit conflict', async () => {
+    mockTriggerDeltaRefresh
+      .mockResolvedValueOnce({
+        windowKey: '2026-11-03',
+        dateRangeLabel: 'Tuesday, Nov 3, 2026 - Tuesday, Nov 10, 2026',
+        runId: 'run-delta-1',
+        approvalRequestId: 'app-delta-1',
+        starterDraftStatus: 'external_edit_conflict',
+        conflict: true,
+        refusedConfirmed: false,
+        canForceOverwrite: true,
+        message: 'Draft was edited externally in Beehiiv.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-11-03',
+          status: 'draft',
+          beehiivPostId: 'post_1',
+          draftStagedAt: null,
+          featuredConcertIds: [],
+        },
+        editorialPackSummary: {
+          totalCandidates: 2,
+          horizonCandidates: 1,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        windowKey: '2026-11-03',
+        dateRangeLabel: 'Tuesday, Nov 3, 2026 - Tuesday, Nov 10, 2026',
+        runId: 'run-delta-2',
+        approvalRequestId: 'app-delta-1',
+        starterDraftStatus: 'staged',
+        conflict: false,
+        refusedConfirmed: false,
+        canForceOverwrite: false,
+        message: 'Updated Beehiiv [SUNDAY DRAFT] post_1.',
+        edition: {
+          id: 'ed-1',
+          windowKey: '2026-11-03',
+          status: 'draft',
+          beehiivPostId: 'post_1',
+          draftStagedAt: '2026-11-02T12:00:00.000Z',
+          featuredConcertIds: [],
+        },
+        editorialPackSummary: {
+          totalCandidates: 2,
+          horizonCandidates: 1,
+          coBillNotesCount: 0,
+          socialConceptsCount: 0,
+        },
+      });
+
+    const wrapper = mount(AdminAgentSupervisorPage);
+    await flushPromises();
+
+    await wrapper
+      .get('[data-testid="supervisor-delta-refresh-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockTriggerDeltaRefresh).toHaveBeenCalledWith(
+      'mock-firebase-token',
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      { forceOverwrite: false, skipSourceSync: true },
+    );
+    expect(
+      wrapper.get('[data-testid="supervisor-delta-conflict-banner"]').text(),
+    ).toContain('external_edit_conflict');
+
+    await wrapper
+      .get('[data-testid="supervisor-force-overwrite-btn"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(mockTriggerDeltaRefresh).toHaveBeenLastCalledWith(
+      'mock-firebase-token',
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      { forceOverwrite: true, skipSourceSync: true },
+    );
+    expect(
+      wrapper.get('[data-testid="action-feedback-banner"]').text(),
+    ).toContain('Updated Beehiiv [SUNDAY DRAFT] post_1.');
   });
 });

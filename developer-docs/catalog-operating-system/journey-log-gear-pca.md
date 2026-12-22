@@ -45,16 +45,16 @@ flowchart LR
     W4 --> W5["Wk 8: Capstone & Certs\nPCA Exam & Production Launch"]
 ```
 
-| Week       | Focus Area                            | Certification / Theory Milestone                                          | Hands-On Production Milestone (`nido-api`)                                                         |
-| :--------- | :------------------------------------ | :------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------- |
-| **Week 1** | **Agent Identity & Core Runtime**     | GEAR 2: Course 1 & 2 (ADK Environment, Core 4 Parameters, `root_agent`)   | ADK local web sandbox; Venue Scout spike ([PR #108](https://github.com/ezvibes/nido-api/pull/108)) |
-| **Week 2** | **Tooling & Data Contracts**          | ADK FunctionTools, Zod schemas, Type safety in LLM function calling       | Newsletter Agent Slice 1 (Issue #102: 4 Core ADK Tools)                                            |
-| **Week 3** | **Multimodal Ingestion & Vision**     | Multimodal Gemini inference, structured schema extraction, GCP Storage    | Flyer Ingestion v2: metadata hints, OCR parsing, candidate staging                                 |
-| **Week 4** | **Cloud Architecture, Security & Multimodal Ingestion**     | PCA: Cloud Run v2, Direct VPC Egress, Cloud SQL Private IP, Workload Identity  | PR #145: Zero public DB IP; NIDO-001: End-to-end poster ingestion pipeline                                    |
-| **Week 5** | **Session State & Persistent Memory** | ADK Session Services (Memory $\rightarrow$ Cloud SQL / Redis state store) | Multi-turn conversational venue discovery & curation session memory                                |
-| **Week 6** | **Graph Workflows & Quality Gates**   | Directed Acyclic Graphs (DAGs), deterministic gates + LLM-as-a-judge      | Agent Development Testing Harness & Brand Voice Benchmark (Issue #106)                             |
-| **Week 7** | **Model Context Protocol (MCP)**      | MCP Server setup, tool sharing across agents and IDEs                     | Exposing Nido Catalog as an internal MCP server for Jules & Claude                                 |
-| **Week 8** | **Certification Sprint & Capstone**   | Google Cloud PCA Exam + GEAR Level 2 Skill Badge completion               | End-to-end Autonomous Newsletter Curation v2 live in production                                    |
+| Week       | Focus Area                                              | Certification / Theory Milestone                                              | Hands-On Production Milestone (`nido-api`)                                                         |
+| :--------- | :------------------------------------------------------ | :---------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
+| **Week 1** | **Agent Identity & Core Runtime**                       | GEAR 2: Course 1 & 2 (ADK Environment, Core 4 Parameters, `root_agent`)       | ADK local web sandbox; Venue Scout spike ([PR #108](https://github.com/ezvibes/nido-api/pull/108)) |
+| **Week 2** | **Tooling & Data Contracts**                            | ADK FunctionTools, Zod schemas, Type safety in LLM function calling           | Newsletter Agent Slice 1 (Issue #102: 4 Core ADK Tools)                                            |
+| **Week 3** | **Multimodal Ingestion & Vision**                       | Multimodal Gemini inference, structured schema extraction, GCP Storage        | Flyer Ingestion v2: metadata hints, OCR parsing, candidate staging                                 |
+| **Week 4** | **Cloud Architecture, Security & Multimodal Ingestion** | PCA: Cloud Run v2, Direct VPC Egress, Cloud SQL Private IP, Workload Identity | PR #145: Zero public DB IP; NIDO-001: End-to-end poster ingestion pipeline                         |
+| **Week 5** | **Session State & Persistent Memory**                   | ADK Session Services (Memory $\rightarrow$ Cloud SQL / Redis state store)     | Multi-turn conversational venue discovery & curation session memory                                |
+| **Week 6** | **Graph Workflows & Quality Gates**                     | Directed Acyclic Graphs (DAGs), deterministic gates + LLM-as-a-judge          | Agent Development Testing Harness & Brand Voice Benchmark (Issue #106)                             |
+| **Week 7** | **Model Context Protocol (MCP)**                        | MCP Server setup, tool sharing across agents and IDEs                         | Exposing Nido Catalog as an internal MCP server for Jules & Claude                                 |
+| **Week 8** | **Certification Sprint & Capstone**                     | Google Cloud PCA Exam + GEAR Level 2 Skill Badge completion                   | End-to-end Autonomous Newsletter Curation v2 live in production                                    |
 
 ---
 
@@ -369,3 +369,20 @@ Copy this template for every training session:
   > "Kicking off my 8-week journey to the Google Cloud Professional Cloud Architect cert and the GEAR 2 AI Agent skill badge!
   >
   > Day 1 takeaway: in Google's Agent Development Kit (ADK), `description` is written for OTHER agents to decide task routing, while `instruction` is written for the agent itself to enforce boundaries. Translating course lessons into production code for @EZVibes music catalog with async coding agents! 🚀 #GoogleCloud #AIagents #BuildInPublic #GEAR"
+
+---
+
+### 🗓️ OPS-5 (#244): Sunday Editorial Pack, Fault-Isolated `[SUNDAY DRAFT]` Beehiiv Upsert & Monday Delta Refresh
+
+- **1. Breakthrough (The Concept):**
+  - Decoupling deterministic catalog intelligence (`Step 7a`) from LLM prose & external draft staging (`Step 7b`) guarantees that Sunday morning editorial packs, SHA-256 artifacts, and human approval queues commit cleanly even if Gemini or Beehiiv experiences a transient outage.
+  - Anchoring edition windows on DST-safe `America/New_York` `Tue T 00:00 ET .. Tue T+7d 23:59 ET` keys plus `T+8d..21d` horizon buckets eliminates timezone drift across spring-forward and fall-back transitions.
+- **2. Build (The Code):**
+  - Added DST-safe canonical window resolution (`src/newsletter/newsletter-window.util.ts`) and upgraded `WeeklyContentBriefService` with `windowKey`, `limit=30`, `T+8d..21d` horizon candidates, distribution audits, co-bill notes, and deterministic social concepts.
+  - Added persistent `firenze.editorial_preferences` in `agent_memories` (`EditorialPreferencesService` + `GET`/`PUT /newsletter/editorial-preferences` + `/admin/weekly-picks` editor controls) and deterministic Prior-Week Context injection into `NewsletterService.buildPrompt()`.
+  - Built `OpsArtifactStore` (GCS SHA-256 persistence when `OPS_ARTIFACTS_BUCKET` is set, structured DB fallback in dev/local), `BeehiivService.upsertSundayDraft` (`POST` once, `PATCH` thereafter, refuse `confirmed` posts, external edit guard with `forceOverwrite`), and registered `ops.sunday-catalog-intelligence@v1` with Monday Delta Refresh controls in `/admin/weekly-picks` and `/admin/agents`.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Preserving backwards compatibility on `WeeklyContentBriefService` legacy `limit` clamping (`1..10` when `windowKey` is omitted vs `1..30` for canonical windows) and `BeehiivService.createDraftFromHtml` payload shape kept all existing unit tests and the offline newsletter harness green without silent regressions.
+  - External edit detection (`updated_at` vs `draft_staged_at` + content hash comparison) prevents Monday Delta Refresh from silently clobbering manual edits Camille or Evan already made in Beehiiv.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Reliable AI workflows treat LLM prose as a fault-isolated leaf step, not the foundation. Nido's Sunday Editorial Pack now commits deterministic concert shortlists, SHA-256 artifacts, and approval items first—then upserts a single `[SUNDAY DRAFT]` in Beehiiv with an external-edit guard so human edits are never overwritten."
