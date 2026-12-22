@@ -15,12 +15,18 @@ import { map } from 'rxjs/operators';
 import { randomUUID } from 'crypto';
 import { AgentSession } from './entities/agent-session.entity';
 import { AgentMemory } from './entities/agent-memory.entity';
+import { AgentRun } from './entities/agent-run.entity';
 import { IngestionJob } from '../../ingestion/entities/ingestion-job.entity';
 import { IngestionCandidate } from '../../ingestion/entities/ingestion-candidate.entity';
 import { IngestionStage } from '../../ingestion/interfaces/ingestion-enums';
 import { IngestionPublicationService } from '../../ingestion/services/ingestion-publication.service';
 import { BeehiivService } from '../../newsletter/beehiiv.service';
-import { computeCacheHitPercent } from '../../common/ai/gemini-usage.util';
+import {
+  computeCacheHitPercent,
+  extractGeminiUsageTotals,
+  mergeAgentUsageTotals,
+  type GeminiUsageMetadataLike,
+} from '../../common/ai/gemini-usage.util';
 import type { AgentUsageTotals } from '../../contracts';
 import {
   AgentActionItem,
@@ -381,6 +387,9 @@ export class AgentSupervisorService implements OnModuleInit {
     private readonly ingestionPublicationService?: IngestionPublicationService,
     @Optional()
     private readonly beehiivService?: BeehiivService,
+    @Optional()
+    @InjectRepository(AgentRun)
+    private readonly agentRunRepo?: Repository<AgentRun>,
   ) {}
 
   onModuleInit(): void {
@@ -939,34 +948,92 @@ export class AgentSupervisorService implements OnModuleInit {
       memoryStore: 'ok',
     };
 
-    const [sessionRuns, ingestionRuns, actionItems] = await Promise.all([
-      this.loadPersistedAdkSessionRuns().catch((err) => {
-        this.logger.warn(`Failed to query agent_sessions: ${String(err)}`);
-        sources.agentSessions = 'unavailable';
-        warnings.push('ADK session table temporarily unavailable.');
-        return [] as AgentRunRecord[];
-      }),
-      this.loadPersistedIngestionRuns().catch((err) => {
-        this.logger.warn(`Failed to query ingestion_jobs: ${String(err)}`);
-        sources.ingestionPipeline = 'unavailable';
-        warnings.push('Ingestion job telemetry temporarily unavailable.');
-        return [] as AgentRunRecord[];
-      }),
-      this.getActionItems({ fixture: 'false' }).catch((err) => {
-        this.logger.warn(`Failed to query action items: ${String(err)}`);
-        sources.ingestionPipeline = 'unavailable';
-        warnings.push('Action item queue partially unavailable.');
-        return [] as AgentActionItem[];
-      }),
-    ]);
+    const [durableAgentRuns, rawSessions, ingestionRuns, actionItems] =
+      await Promise.all([
+        this.loadRecentDurableAgentRuns().catch((err) => {
+          this.logger.warn(`Failed to query agent_runs: ${String(err)}`);
+          warnings.push(
+            'Durable agent_runs telemetry temporarily unavailable.',
+          );
+          return [] as AgentRun[];
+        }),
+        this.loadRecentAdkSessions().catch((err) => {
+          this.logger.warn(`Failed to query agent_sessions: ${String(err)}`);
+          sources.agentSessions = 'unavailable';
+          warnings.push('ADK session table temporarily unavailable.');
+          return [] as AgentSession[];
+        }),
+        this.loadPersistedIngestionRuns().catch((err) => {
+          this.logger.warn(`Failed to query ingestion_jobs: ${String(err)}`);
+          sources.ingestionPipeline = 'unavailable';
+          warnings.push('Ingestion job telemetry temporarily unavailable.');
+          return [] as AgentRunRecord[];
+        }),
+        this.getActionItems({ fixture: 'false' }).catch((err) => {
+          this.logger.warn(`Failed to query action items: ${String(err)}`);
+          sources.ingestionPipeline = 'unavailable';
+          warnings.push('Action item queue partially unavailable.');
+          return [] as AgentActionItem[];
+        }),
+      ]);
 
-    // Merge in-memory live runs with persisted runs (deduplicating by id)
+    const durableRunsBySessionId = new Map<string, AgentRun>();
+    for (const durableRun of durableAgentRuns) {
+      const linkedSessionId = this.extractSessionIdFromDurableRun(durableRun);
+      if (linkedSessionId && !durableRunsBySessionId.has(linkedSessionId)) {
+        durableRunsBySessionId.set(linkedSessionId, durableRun);
+      }
+    }
+
+    const linkedDurableRunIds = new Set<string>();
+    const sessionRuns = this.mapPersistedAdkSessionRuns(
+      rawSessions,
+      durableRunsBySessionId,
+      linkedDurableRunIds,
+    );
+    const standaloneDurableRuns = this.mapStandaloneDurableAgentRuns(
+      durableAgentRuns,
+      linkedDurableRunIds,
+    );
+
+    // Merge persisted durable runs, ADK sessions, and ingestion jobs, then overlay live in-memory runs
+    // without clobbering measured durable telemetry if a live record has not yet captured usage.
     const runMap = new Map<string, AgentRunRecord>();
-    for (const run of [...sessionRuns, ...ingestionRuns]) {
+    for (const run of [
+      ...standaloneDurableRuns,
+      ...sessionRuns,
+      ...ingestionRuns,
+    ]) {
       runMap.set(run.id, run);
     }
     for (const [id, liveRun] of this.liveRuns.entries()) {
-      runMap.set(id, liveRun);
+      const persisted = runMap.get(id);
+      if (persisted) {
+        const mergedRun: AgentRunRecord = {
+          ...liveRun,
+          inputTokens: liveRun.inputTokens ?? persisted.inputTokens,
+          cachedInputTokens:
+            liveRun.cachedInputTokens ?? persisted.cachedInputTokens ?? null,
+          cacheHitPercent:
+            liveRun.cacheHitPercent ?? persisted.cacheHitPercent ?? null,
+          outputTokens: liveRun.outputTokens ?? persisted.outputTokens,
+          estimatedCostUsd:
+            liveRun.estimatedCostUsd ?? persisted.estimatedCostUsd,
+        };
+        if (
+          mergedRun.cacheHitPercent === null &&
+          typeof mergedRun.inputTokens === 'number' &&
+          typeof mergedRun.cachedInputTokens === 'number'
+        ) {
+          mergedRun.cacheHitPercent = computeCacheHitPercent({
+            inputTokens: mergedRun.inputTokens,
+            cachedInputTokens: mergedRun.cachedInputTokens,
+          });
+        }
+        runMap.set(id, mergedRun);
+      } else {
+        runMap.set(id, liveRun);
+      }
     }
 
     const allRuns = Array.from(runMap.values()).sort(
@@ -1943,16 +2010,67 @@ export class AgentSupervisorService implements OnModuleInit {
     return { received: true, state: dto.state, runId: dto.runId };
   }
 
-  private async loadPersistedAdkSessionRuns(): Promise<AgentRunRecord[]> {
+  private async loadRecentDurableAgentRuns(): Promise<AgentRun[]> {
+    if (!this.agentRunRepo) {
+      return [];
+    }
+    return this.agentRunRepo.find({
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
+  }
+
+  private async loadRecentAdkSessions(): Promise<AgentSession[]> {
     if (!this.sessionRepo) {
       return [];
     }
-
-    const sessions = await this.sessionRepo.find({
+    return this.sessionRepo.find({
       order: { updatedAt: 'DESC' },
       take: 20,
     });
+  }
 
+  private extractSessionIdFromDurableRun(run: AgentRun): string | null {
+    if (
+      typeof run.externalEvidenceRef === 'string' &&
+      run.externalEvidenceRef.startsWith('session:')
+    ) {
+      const extracted = run.externalEvidenceRef.slice('session:'.length).trim();
+      if (extracted) {
+        return extracted;
+      }
+    }
+    const summarySessionId = run.inputSummary?.sessionId;
+    if (typeof summarySessionId === 'string' && summarySessionId.trim()) {
+      return summarySessionId.trim();
+    }
+    return null;
+  }
+
+  private extractUsageTotalsFromAdkEvents(
+    rawEvents: unknown[],
+    modelName: string,
+  ): AgentUsageTotals | null {
+    let accumulated: AgentUsageTotals | null = null;
+    for (const rawEvt of rawEvents) {
+      const eventUsage = (
+        rawEvt as { usageMetadata?: GeminiUsageMetadataLike } | undefined
+      )?.usageMetadata;
+      if (eventUsage && typeof eventUsage === 'object') {
+        const parsed = extractGeminiUsageTotals(eventUsage, modelName);
+        accumulated = accumulated
+          ? mergeAgentUsageTotals(accumulated, parsed)
+          : parsed;
+      }
+    }
+    return accumulated;
+  }
+
+  private mapPersistedAdkSessionRuns(
+    sessions: AgentSession[],
+    durableRunsBySessionId: Map<string, AgentRun>,
+    linkedDurableRunIds: Set<string>,
+  ): AgentRunRecord[] {
     const configuredModel =
       this.configService.get<string>('GEMINI_MODEL') || 'gemini-3.6-flash';
 
@@ -1962,6 +2080,10 @@ export class AgentSupervisorService implements OnModuleInit {
         CANONICAL_AGENT_REGISTRY.find((a) => a.key === agentKey) ||
         CANONICAL_AGENT_REGISTRY[3];
       const rawEvents = Array.isArray(session.events) ? session.events : [];
+      const linkedRun = durableRunsBySessionId.get(session.id);
+      if (linkedRun) {
+        linkedDurableRunIds.add(linkedRun.id);
+      }
 
       const traceEvents: AgentTraceEvent[] = [];
       let seq = 1;
@@ -2046,20 +2168,26 @@ export class AgentSupervisorService implements OnModuleInit {
         new Date(updatedAt).getTime() - new Date(startedAt).getTime(),
       );
 
-      return {
+      const resolvedModel =
+        linkedRun?.usageTotals?.modelName || configuredModel;
+      const record: AgentRunRecord = {
         id: session.id,
         agentKey: spec.key,
         agentName: spec.name,
-        workflow: 'Weekly Top Picks Curation (@google/adk)',
-        missionKey: 'NIDO-001',
+        workflow:
+          linkedRun?.workflowId || 'Weekly Top Picks Curation (@google/adk)',
+        missionKey: linkedRun?.missionKey || 'NIDO-001',
         title: `Firenze Newsletter Curation (${session.appName})`,
-        status: 'succeeded',
+        status: linkedRun?.status || 'succeeded',
         isStale: false,
         initiator: String(this.sanitizeMetadata(session.userId) || 'admin'),
-        model: configuredModel,
+        model: resolvedModel,
         startedAt,
         updatedAt,
-        completedAt: updatedAt,
+        completedAt:
+          linkedRun?.completedAt instanceof Date
+            ? linkedRun.completedAt.toISOString()
+            : updatedAt,
         durationMs,
         modelCalls: Math.max(1, modelCalls),
         toolCalls,
@@ -2070,13 +2198,109 @@ export class AgentSupervisorService implements OnModuleInit {
         estimatedCostUsd: null,
         inputSummary: `Session ${session.id.slice(0, 8)} initialized for ${session.appName}`,
         outputSummary: lastTextSummary,
-        errorCategory: null,
+        errorCategory: linkedRun?.terminalErrorCategory ?? null,
         evidenceLinks: [
           { label: 'Weekly Top Picks Studio', url: '/admin/weekly-picks' },
         ],
         events: traceEvents,
       };
+
+      if (linkedRun?.usageTotals) {
+        this.applyUsageTotalsToRun(record, linkedRun.usageTotals);
+      } else {
+        const eventUsage = this.extractUsageTotalsFromAdkEvents(
+          rawEvents,
+          resolvedModel,
+        );
+        if (eventUsage) {
+          this.applyUsageTotalsToRun(record, eventUsage);
+        }
+      }
+
+      return record;
     });
+  }
+
+  private mapStandaloneDurableAgentRuns(
+    durableRuns: AgentRun[],
+    linkedDurableRunIds: Set<string>,
+  ): AgentRunRecord[] {
+    const configuredModel =
+      this.configService.get<string>('GEMINI_MODEL') || 'gemini-3.6-flash';
+
+    return durableRuns
+      .filter((run) => !linkedDurableRunIds.has(run.id))
+      .map((run) => {
+        const spec =
+          CANONICAL_AGENT_REGISTRY.find((a) => a.key === run.agentKey) ||
+          CANONICAL_AGENT_REGISTRY[0];
+        const startedDate =
+          run.startedAt instanceof Date
+            ? run.startedAt
+            : run.createdAt instanceof Date
+              ? run.createdAt
+              : new Date();
+        const updatedDate =
+          run.updatedAt instanceof Date ? run.updatedAt : startedDate;
+        const completedDate =
+          run.completedAt instanceof Date ? run.completedAt : null;
+        const durationMs = Math.max(
+          0,
+          (completedDate ?? updatedDate).getTime() - startedDate.getTime(),
+        );
+        const checkpointCount =
+          run.stepCheckpoints && typeof run.stepCheckpoints === 'object'
+            ? Object.keys(run.stepCheckpoints).length
+            : 0;
+
+        const record: AgentRunRecord = {
+          id: run.id,
+          agentKey: spec.key,
+          agentName: spec.name,
+          workflow: run.workflowId || spec.supportedWorkflows[0] || spec.role,
+          missionKey: run.missionKey ?? null,
+          title: run.workflowId
+            ? `${spec.name}: ${run.workflowId}`
+            : `${spec.name} Durable Run`,
+          status: run.status,
+          isStale: false,
+          initiator: String(
+            this.sanitizeMetadata(
+              run.initiatedByPrincipal || run.triggerType || 'system',
+            ) || 'system',
+          ),
+          model: run.usageTotals?.modelName || configuredModel,
+          startedAt: startedDate.toISOString(),
+          updatedAt: updatedDate.toISOString(),
+          completedAt: completedDate ? completedDate.toISOString() : null,
+          durationMs,
+          modelCalls: run.aiInvoked ? 1 : 0,
+          toolCalls: checkpointCount,
+          inputTokens: null,
+          cachedInputTokens: null,
+          cacheHitPercent: null,
+          outputTokens: null,
+          estimatedCostUsd: null,
+          inputSummary: String(
+            this.sanitizeMetadata(JSON.stringify(run.inputSummary ?? {})) ||
+              '{}',
+          ),
+          outputSummary: run.outputSummary
+            ? String(
+                this.sanitizeMetadata(JSON.stringify(run.outputSummary)) || '',
+              )
+            : `Status: ${run.status}`,
+          errorCategory: run.terminalErrorCategory ?? null,
+          evidenceLinks: [],
+          events: [],
+        };
+
+        if (run.usageTotals) {
+          this.applyUsageTotalsToRun(record, run.usageTotals);
+        }
+
+        return record;
+      });
   }
 
   private async loadPersistedIngestionRuns(): Promise<AgentRunRecord[]> {

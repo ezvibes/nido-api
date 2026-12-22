@@ -6,6 +6,9 @@ import {
   mergeAgentUsageTotals,
 } from './gemini-usage.util';
 
+const INTRO_2026_DATE = new Date('2026-12-22T00:00:00.000Z');
+const STANDARD_2027_DATE = new Date('2027-01-01T00:00:00.000Z');
+
 describe('gemini-usage.util', () => {
   describe('createZeroAgentUsageTotals', () => {
     it('returns explicit zero totals for deterministic runs', () => {
@@ -46,95 +49,92 @@ describe('gemini-usage.util', () => {
       });
     });
 
-    it('extracts token counts and computes USD cost for Gemini Flash models', () => {
-      const totals = extractGeminiUsageTotals(
+    it('computes published 2026 standard rates for gemini-3.6-flash and gemini-3.8-flash with 90% cache discount', () => {
+      const cached50Pct = extractGeminiUsageTotals(
         {
-          promptTokenCount: 1000,
-          candidatesTokenCount: 400,
-          thoughtsTokenCount: 100,
-          totalTokenCount: 1500,
+          promptTokenCount: 1_000_000,
+          cachedContentTokenCount: 500_000,
+          candidatesTokenCount: 0,
+          totalTokenCount: 1_000_000,
         },
-        'models/gemini-3.8-flash',
+        'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
 
-      expect(totals).toEqual({
-        inputTokens: 1000,
+      // Uncached: 500k * $0.75/1M = $0.375
+      // Cached:   500k * $0.075/1M = $0.0375
+      // Total = $0.4125
+      expect(cached50Pct).toEqual({
+        inputTokens: 1_000_000,
+        cachedInputTokens: 500_000,
+        outputTokens: 0,
+        totalTokens: 1_000_000,
+        estimatedCostUsd: 0.4125,
+        modelName: 'gemini-3.6-flash',
+        provider: GOOGLE_GEMINI_PROVIDER,
+      });
+
+      const flash38 = extractGeminiUsageTotals(
+        {
+          promptTokenCount: 1_000,
+          candidatesTokenCount: 400,
+          thoughtsTokenCount: 100,
+          totalTokenCount: 1_500,
+        },
+        'models/gemini-3.8-flash',
+        { asOf: INTRO_2026_DATE },
+      );
+
+      // (1000/1e6)*0.75 + (500/1e6)*3.75 = 0.00075 + 0.001875 = 0.002625
+      expect(flash38).toEqual({
+        inputTokens: 1_000,
         outputTokens: 500,
-        totalTokens: 1500,
-        // (1000/1e6)*0.3 + (500/1e6)*2.5 = 0.0003 + 0.00125 = 0.00155
-        estimatedCostUsd: 0.00155,
+        totalTokens: 1_500,
+        estimatedCostUsd: 0.002625,
         modelName: 'gemini-3.8-flash',
         provider: GOOGLE_GEMINI_PROVIDER,
       });
     });
 
-    it('supports snake_case metadata fields and computes pro pricing', () => {
-      const totals = extractGeminiUsageTotals(
+    it('switches gemini-3.6-flash and gemini-3.8-flash to published 2027 standard rates starting 2027-01-01', () => {
+      const flash36 = extractGeminiUsageTotals(
         {
-          prompt_token_count: 2000,
-          candidates_token_count: 1000,
+          promptTokenCount: 1_000_000,
+          cachedContentTokenCount: 500_000,
+          candidatesTokenCount: 0,
+          totalTokenCount: 1_000_000,
         },
-        'gemini-2.5-pro',
+        'gemini-3.6-flash',
+        { asOf: STANDARD_2027_DATE },
       );
+      // Uncached: 500k * $1.50/1M = $0.75; Cached: 500k * $0.15/1M = $0.075 => $0.825
+      expect(flash36.estimatedCostUsd).toBe(0.825);
 
-      expect(totals).toEqual({
-        inputTokens: 2000,
-        outputTokens: 1000,
-        totalTokens: 3000,
-        // (2000/1e6)*1.25 + (1000/1e6)*10.0 = 0.0025 + 0.01 = 0.0125
-        estimatedCostUsd: 0.0125,
-        modelName: 'gemini-2.5-pro',
-        provider: GOOGLE_GEMINI_PROVIDER,
-      });
-    });
-
-    it('marks estimatedCostUsd unavailable for unrecognized model names', () => {
-      const totals = extractGeminiUsageTotals(
-        {
-          promptTokenCount: 500,
-          candidatesTokenCount: 250,
-          totalTokenCount: 750,
-        },
-        'custom-experimental-model',
-      );
-
-      expect(totals).toEqual({
-        inputTokens: 500,
-        outputTokens: 250,
-        totalTokens: 750,
-        estimatedCostUsd: 'unavailable',
-        modelName: 'custom-experimental-model',
-        provider: GOOGLE_GEMINI_PROVIDER,
-      });
-    });
-
-    it('extracts camelCase cachedContentTokenCount and applies 75% input cache discount for Flash', () => {
-      const totals = extractGeminiUsageTotals(
+      const flash38 = extractGeminiUsageTotals(
         {
           promptTokenCount: 10_000,
           cachedContentTokenCount: 8_000,
           candidatesTokenCount: 1_000,
-          totalTokenCount: 11_000,
         },
-        'gemini-3.6-flash',
+        'gemini-3.8-flash',
+        { asOf: STANDARD_2027_DATE },
       );
-
-      // Uncached input: 2,000 * 0.30 / 1e6 = 0.0006
-      // Cached input:   8,000 * 0.075 / 1e6 = 0.0006
-      // Output:         1,000 * 2.50 / 1e6 = 0.0025
-      // Total = 0.0037
-      expect(totals).toEqual({
-        inputTokens: 10_000,
-        cachedInputTokens: 8_000,
-        outputTokens: 1_000,
-        totalTokens: 11_000,
-        estimatedCostUsd: 0.0037,
-        modelName: 'gemini-3.6-flash',
-        provider: GOOGLE_GEMINI_PROVIDER,
-      });
+      // Uncached: 2k * 1.5/1e6 = 0.003; Cached: 8k * 0.15/1e6 = 0.0012; Output: 1k * 7.5/1e6 = 0.0075 => 0.0117
+      expect(flash38.estimatedCostUsd).toBe(0.0117);
     });
 
-    it('supports snake_case cached_content_token_count across flash-lite and pro tiers', () => {
+    it('computes explicit rates for gemini-2.5-flash, gemini-2.5-flash-lite, and tiered gemini-2.5-pro', () => {
+      const flash25 = extractGeminiUsageTotals(
+        {
+          promptTokenCount: 10_000,
+          cachedContentTokenCount: 8_000,
+          candidatesTokenCount: 1_000,
+        },
+        'gemini-2.5-flash',
+      );
+      // Uncached: 2k * 0.30/1e6 = 0.0006; Cached: 8k * 0.03/1e6 = 0.00024; Output: 1k * 2.5/1e6 = 0.0025 => 0.00334
+      expect(flash25.estimatedCostUsd).toBe(0.00334);
+
       const flashLite = extractGeminiUsageTotals(
         {
           prompt_token_count: 10_000,
@@ -143,13 +143,11 @@ describe('gemini-usage.util', () => {
         },
         'gemini-2.5-flash-lite',
       );
-      // Cached input: 10,000 * 0.025 / 1e6 = 0.00025
-      // Output:        1,000 * 0.40  / 1e6 = 0.0004
-      // Total = 0.00065
+      // Cached: 10k * 0.01/1e6 = 0.0001; Output: 1k * 0.40/1e6 = 0.0004 => 0.0005
       expect(flashLite.cachedInputTokens).toBe(10_000);
-      expect(flashLite.estimatedCostUsd).toBe(0.00065);
+      expect(flashLite.estimatedCostUsd).toBe(0.0005);
 
-      const pro = extractGeminiUsageTotals(
+      const proShort = extractGeminiUsageTotals(
         {
           prompt_token_count: 4_000,
           cached_content_token_count: 2_000,
@@ -157,12 +155,65 @@ describe('gemini-usage.util', () => {
         },
         'gemini-2.5-pro',
       );
-      // Uncached: 2,000 * 1.25 / 1e6 = 0.0025
-      // Cached:   2,000 * 0.3125 / 1e6 = 0.000625
-      // Output:     500 * 10.0 / 1e6 = 0.005
-      // Total = 0.008125
-      expect(pro.cachedInputTokens).toBe(2_000);
-      expect(pro.estimatedCostUsd).toBe(0.008125);
+      // <= 200k tier: Uncached 2k * 1.25/1e6 (0.0025) + Cached 2k * 0.125/1e6 (0.00025) + Output 500 * 10/1e6 (0.005) = 0.00775
+      expect(proShort.cachedInputTokens).toBe(2_000);
+      expect(proShort.estimatedCostUsd).toBe(0.00775);
+
+      const proLong = extractGeminiUsageTotals(
+        {
+          promptTokenCount: 250_000,
+          cachedContentTokenCount: 100_000,
+          candidatesTokenCount: 1_000,
+        },
+        'gemini-2.5-pro',
+      );
+      // > 200k tier: Uncached 150k * 2.5/1e6 (0.375) + Cached 100k * 0.25/1e6 (0.025) + Output 1k * 15/1e6 (0.015) = 0.415
+      expect(proLong.estimatedCostUsd).toBe(0.415);
+    });
+
+    it('returns estimatedCostUsd unavailable for unlisted models (no fuzzy substring guessing) and non-Gemini providers', () => {
+      for (const unmappedModel of [
+        'gemini-flash-latest',
+        'gemini-3.9-flash',
+        'gemini-4-neon',
+        'custom-pro-model',
+        'gpt-5',
+      ]) {
+        const totals = extractGeminiUsageTotals(
+          {
+            promptTokenCount: 1_000,
+            cachedContentTokenCount: 500,
+            candidatesTokenCount: 250,
+            totalTokenCount: 1_250,
+          },
+          unmappedModel,
+          { asOf: INTRO_2026_DATE },
+        );
+
+        expect(totals).toEqual({
+          inputTokens: 1_000,
+          cachedInputTokens: 500,
+          outputTokens: 250,
+          totalTokens: 1_250,
+          estimatedCostUsd: 'unavailable',
+          modelName: unmappedModel,
+          provider: GOOGLE_GEMINI_PROVIDER,
+        });
+      }
+
+      const customProvider = extractGeminiUsageTotals(
+        {
+          promptTokenCount: 1_000,
+          cachedContentTokenCount: 500,
+          candidatesTokenCount: 250,
+        },
+        'gemini-3.6-flash',
+        { provider: 'vertex-custom', asOf: INTRO_2026_DATE },
+      );
+      expect(customProvider.estimatedCostUsd).toBe('unavailable');
+      expect(customProvider.provider).toBe('vertex-custom');
+      expect(customProvider.inputTokens).toBe(1_000);
+      expect(customProvider.cachedInputTokens).toBe(500);
     });
 
     it('clamps cachedContentTokenCount when it exceeds promptTokenCount', () => {
@@ -173,11 +224,12 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
 
-      // Clamped to 1,000 cached + 0 uncached: 1,000*0.075/1e6 + 200*2.5/1e6 = 0.000075 + 0.0005 = 0.000575
+      // Clamped to 1,000 cached + 0 uncached: 1,000*0.075/1e6 (0.000075) + 200*3.75/1e6 (0.00075) = 0.000825
       expect(totals.cachedInputTokens).toBe(1_000);
-      expect(totals.estimatedCostUsd).toBe(0.000575);
+      expect(totals.estimatedCostUsd).toBe(0.000825);
     });
 
     it('omits cachedInputTokens when not present in usageMetadata', () => {
@@ -187,6 +239,7 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
       expect('cachedInputTokens' in totals).toBe(false);
     });
@@ -196,11 +249,12 @@ describe('gemini-usage.util', () => {
     it('sums numeric totals accurately across steps', () => {
       const a = extractGeminiUsageTotals(
         {
-          promptTokenCount: 1000,
+          promptTokenCount: 1_000,
           candidatesTokenCount: 200,
-          totalTokenCount: 1200,
+          totalTokenCount: 1_200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
       const b = extractGeminiUsageTotals(
         {
@@ -209,14 +263,16 @@ describe('gemini-usage.util', () => {
           totalTokenCount: 800,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
 
       const merged = mergeAgentUsageTotals(a, b);
+      // 1500*0.75/1e6 (0.001125) + 500*3.75/1e6 (0.001875) = 0.003
       expect(merged).toEqual({
-        inputTokens: 1500,
+        inputTokens: 1_500,
         outputTokens: 500,
-        totalTokens: 2000,
-        estimatedCostUsd: 0.0017,
+        totalTokens: 2_000,
+        estimatedCostUsd: 0.003,
         modelName: 'gemini-3.6-flash',
         provider: GOOGLE_GEMINI_PROVIDER,
       });
@@ -230,6 +286,7 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
       const turn2Cached = extractGeminiUsageTotals(
         {
@@ -238,6 +295,7 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 300,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
       const turn3Cached = extractGeminiUsageTotals(
         {
@@ -246,6 +304,7 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 400,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
 
       const afterTurn2 = mergeAgentUsageTotals(turn1Uncached, turn2Cached);
@@ -265,6 +324,7 @@ describe('gemini-usage.util', () => {
           candidatesTokenCount: 200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
 
       const merged = mergeAgentUsageTotals(cached, {
@@ -289,11 +349,12 @@ describe('gemini-usage.util', () => {
     it('preserves unavailable without coercing unknown telemetry to 0', () => {
       const measured = extractGeminiUsageTotals(
         {
-          promptTokenCount: 1000,
+          promptTokenCount: 1_000,
           candidatesTokenCount: 200,
-          totalTokenCount: 1200,
+          totalTokenCount: 1_200,
         },
         'gemini-3.6-flash',
+        { asOf: INTRO_2026_DATE },
       );
       const unavailable = extractGeminiUsageTotals(null, 'gemini-3.6-flash');
 

@@ -654,7 +654,7 @@ describe('WorkflowRunnerService', () => {
                       candidatesTokenCount: 500,
                       totalTokenCount: 1500,
                     },
-                    'gemini-3.6-flash',
+                    'gemini-2.5-flash',
                   ),
                 );
                 return Promise.resolve({ ok: true });
@@ -676,7 +676,7 @@ describe('WorkflowRunnerService', () => {
         outputTokens: 500,
         totalTokens: 1500,
         estimatedCostUsd: 0.00155,
-        modelName: 'gemini-3.6-flash',
+        modelName: 'gemini-2.5-flash',
         provider: 'google-gemini',
       });
     });

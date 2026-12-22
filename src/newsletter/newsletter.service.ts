@@ -197,10 +197,12 @@ export class NewsletterService {
           const opsRun = await this.agentOpsPersistence.createRun({
             agentKey: 'firenze',
             workflowId: 'firenze.newsletter.generate',
+            externalEvidenceRef: `session:${session.id}`,
             triggerType: 'manual',
             executorType: 'agent',
             aiInvoked: true,
             inputSummary: {
+              sessionId: session.id,
               editionType: params.editionType || 'weekly',
               dateRangeLabel: preview.dateRangeLabel,
               concertsCount: preview.totalCount,

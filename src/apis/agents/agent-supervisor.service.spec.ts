@@ -196,6 +196,144 @@ describe('AgentSupervisorService', () => {
       // Only the paired run (5,000 / 10,000 = 50%) contributes to cacheHitPercent
       expect(snapshot.summary.usage24h.cacheHitPercent).toBe(50);
     });
+
+    it('rehydrates cached token and cost telemetry from durable agent_runs across restarts and second instances', async () => {
+      const now = new Date();
+      const fiveMinsAgo = new Date(now.getTime() - 5 * 60 * 1000);
+      const tenMinsAgo = new Date(now.getTime() - 10 * 60 * 1000);
+
+      const coldStartSessionRepo = {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'adk-session-rehydrated-1',
+            appName: 'nido-newsletter-agent',
+            userId: 'admin',
+            events: [
+              {
+                timestamp: fiveMinsAgo.getTime(),
+                content: {
+                  parts: [{ text: 'Staged weekly newsletter draft.' }],
+                },
+              },
+            ],
+            createdAt: fiveMinsAgo,
+            updatedAt: now,
+          },
+        ]),
+      };
+
+      const coldStartAgentRunRepo = {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: 'durable-run-linked-1',
+            agentKey: 'firenze',
+            workflowId: 'firenze.newsletter.generate',
+            missionKey: 'NIDO-003',
+            externalEvidenceRef: 'session:adk-session-rehydrated-1',
+            status: 'waiting_for_approval',
+            triggerType: 'manual',
+            aiInvoked: true,
+            inputSummary: { sessionId: 'adk-session-rehydrated-1' },
+            outputSummary: { title: 'Weekly Top Picks' },
+            terminalErrorCategory: null,
+            stepCheckpoints: {},
+            usageTotals: {
+              inputTokens: 10_000,
+              cachedInputTokens: 8_000,
+              outputTokens: 1_000,
+              totalTokens: 11_000,
+              estimatedCostUsd: 0.00585,
+              modelName: 'gemini-3.6-flash',
+              provider: 'google-gemini',
+            },
+            startedAt: fiveMinsAgo,
+            completedAt: null,
+            createdAt: fiveMinsAgo,
+            updatedAt: now,
+          },
+          {
+            id: 'durable-run-standalone-2',
+            agentKey: 'munchen',
+            workflowId: 'munchen.venue-scout',
+            missionKey: 'NIDO-004',
+            externalEvidenceRef: null,
+            status: 'succeeded',
+            triggerType: 'cron',
+            aiInvoked: true,
+            inputSummary: { venueSlug: 'lincoln-theatre' },
+            outputSummary: { showsFound: 4 },
+            terminalErrorCategory: null,
+            stepCheckpoints: { fetch_calendar: { status: 'succeeded' } },
+            usageTotals: {
+              inputTokens: 5_000,
+              cachedInputTokens: 2_500,
+              outputTokens: 500,
+              totalTokens: 5_500,
+              estimatedCostUsd: 0.003938,
+              modelName: 'gemini-3.6-flash',
+              provider: 'google-gemini',
+            },
+            startedAt: tenMinsAgo,
+            completedAt: fiveMinsAgo,
+            createdAt: tenMinsAgo,
+            updatedAt: fiveMinsAgo,
+          },
+        ]),
+      };
+
+      const configService = {
+        get: jest.fn((key: string) => mockConfigValues[key]),
+      } as unknown as ConfigService;
+
+      // Brand-new instance with empty in-memory liveRuns (simulating Cloud Run restart / second replica)
+      const secondInstance = new AgentSupervisorService(
+        configService,
+        coldStartSessionRepo as any,
+        mockMemoryRepo as any,
+        mockIngestionJobRepo as any,
+        mockIngestionCandidateRepo as any,
+        mockPublicationService as any,
+        mockBeehiivService as any,
+        coldStartAgentRunRepo as any,
+      );
+
+      const snapshot = await secondInstance.getSupervisorStatus({
+        fixture: 'false',
+      });
+
+      const rehydratedSessionRun = snapshot.recentRuns.find(
+        (r) => r.id === 'adk-session-rehydrated-1',
+      );
+      expect(rehydratedSessionRun).toBeDefined();
+      expect(rehydratedSessionRun?.inputTokens).toBe(10_000);
+      expect(rehydratedSessionRun?.cachedInputTokens).toBe(8_000);
+      expect(rehydratedSessionRun?.cacheHitPercent).toBe(80);
+      expect(rehydratedSessionRun?.outputTokens).toBe(1_000);
+      expect(rehydratedSessionRun?.estimatedCostUsd).toBe(0.00585);
+      expect(rehydratedSessionRun?.status).toBe('waiting_for_approval');
+
+      // Linked durable run is merged onto the session record (not duplicated as a separate row)
+      expect(
+        snapshot.recentRuns.find((r) => r.id === 'durable-run-linked-1'),
+      ).toBeUndefined();
+
+      const standaloneRun = snapshot.recentRuns.find(
+        (r) => r.id === 'durable-run-standalone-2',
+      );
+      expect(standaloneRun).toBeDefined();
+      expect(standaloneRun?.inputTokens).toBe(5_000);
+      expect(standaloneRun?.cachedInputTokens).toBe(2_500);
+      expect(standaloneRun?.cacheHitPercent).toBe(50);
+      expect(standaloneRun?.outputTokens).toBe(500);
+      expect(standaloneRun?.estimatedCostUsd).toBe(0.003938);
+
+      // 24h summary aggregates both rehydrated durable runs accurately
+      expect(snapshot.summary.usage24h.measuredTokens).toBe(16_500);
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(10_500);
+      // 10,500 / 15,000 = 70.0%
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(70);
+      expect(snapshot.summary.usage24h.measuredCostUsd).toBe(0.0098);
+    });
   });
 
   describe('sensitive metadata and chain-of-thought redaction (#153, #155)', () => {
