@@ -272,6 +272,18 @@ describe('gemini-usage.util', () => {
         cachedInputTokens: 'unavailable',
       });
       expect(merged.cachedInputTokens).toBe('unavailable');
+
+      // Merging a cached turn with an unavailable turn (omitted cachedInputTokens + inputTokens: 'unavailable')
+      const unavailableTurn = extractGeminiUsageTotals(
+        null,
+        'gemini-3.6-flash',
+      );
+      const mergedWithUnavailable = mergeAgentUsageTotals(
+        cached,
+        unavailableTurn,
+      );
+      expect(mergedWithUnavailable.cachedInputTokens).toBe('unavailable');
+      expect(mergedWithUnavailable.inputTokens).toBe('unavailable');
     });
 
     it('preserves unavailable without coercing unknown telemetry to 0', () => {

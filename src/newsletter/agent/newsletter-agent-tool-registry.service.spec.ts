@@ -179,6 +179,31 @@ describe('NewsletterAgentToolRegistry', () => {
     expect('description' in second).toBe(false);
     expect('rawText' in second).toBe(false);
   });
+
+  it('prefers etix.com ticket URLs over social links and strips trailing prose punctuation', async () => {
+    const etixUrl = 'https://www.etix.com/ticket/p/98765432/dr-bacon-raleigh';
+    const bloatedWithSocialAndEtix = `Follow us at https://instagram.com/ezvibesinc and https://x.com/ezvibes before the show! ${'Heavy Appalachian funk and brass section live in Raleigh. '.repeat(8)}Grab tickets now at ${etixUrl}.`;
+    findApprovedConcerts.mockResolvedValue([
+      {
+        ...approvedConcert,
+        description: bloatedWithSocialAndEtix,
+      },
+    ]);
+
+    const [tool] = createRegistry().getTools();
+    const result = (await tool.runAsync({
+      args: {
+        startDate: '2026-10-09T00:00:00.000Z',
+        endDate: '2026-10-11T23:59:59.999Z',
+      },
+      toolContext: {} as Context,
+    })) as { concerts: Array<{ description?: string }>; count: number };
+
+    const desc = result.concerts[0].description ?? '';
+    expect(desc.length).toBeLessThanOrEqual(MAX_TOOL_CONCERT_DESCRIPTION_CHARS);
+    expect(desc).toContain(etixUrl);
+    expect(desc).not.toContain(`${etixUrl}.`);
+  });
 });
 
 describe('fetchApprovedConcerts schemas', () => {

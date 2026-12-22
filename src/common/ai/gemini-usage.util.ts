@@ -254,14 +254,19 @@ export function mergeAgentUsageTotals(
 
   let cachedInputTokens: AgentMeasuredNumberOrUnavailable | undefined;
   if (a.cachedInputTokens !== undefined || b.cachedInputTokens !== undefined) {
-    if (
+    const aUnavailable =
       a.cachedInputTokens === 'unavailable' ||
-      b.cachedInputTokens === 'unavailable'
-    ) {
+      (a.cachedInputTokens === undefined && a.inputTokens === 'unavailable');
+    const bUnavailable =
+      b.cachedInputTokens === 'unavailable' ||
+      (b.cachedInputTokens === undefined && b.inputTokens === 'unavailable');
+
+    if (aUnavailable || bUnavailable) {
       cachedInputTokens = 'unavailable';
     } else {
       cachedInputTokens =
-        (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0);
+        (typeof a.cachedInputTokens === 'number' ? a.cachedInputTokens : 0) +
+        (typeof b.cachedInputTokens === 'number' ? b.cachedInputTokens : 0);
     }
   }
 

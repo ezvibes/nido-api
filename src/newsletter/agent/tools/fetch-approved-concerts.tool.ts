@@ -14,6 +14,7 @@ export const MAX_TOOL_CONCERT_DESCRIPTION_CHARS = 280;
 
 const logger = new Logger('FetchApprovedConcertsTool');
 const URL_REGEX = /https?:\/\/[^\s<>)"']+/gi;
+const TRAILING_URL_PUNCTUATION_REGEX = /[.,;!?)\]]+$/;
 const SOCIAL_DOMAINS = [
   'instagram.com',
   'facebook.com',
@@ -22,21 +23,32 @@ const SOCIAL_DOMAINS = [
   'youtube.com',
   'spotify.com',
   'discord.gg',
-];
+] as const;
 
 function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function isSocialDomainUrl(candidate: string): boolean {
+  try {
+    const hostname = new URL(candidate).hostname.toLowerCase();
+    return SOCIAL_DOMAINS.some(
+      (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function selectPreservedUrl(text: string): string | undefined {
-  const matches: string[] = text.match(URL_REGEX) ?? [];
+  const rawMatches: string[] = text.match(URL_REGEX) ?? [];
+  const matches = rawMatches
+    .map((url) => url.replace(TRAILING_URL_PUNCTUATION_REGEX, ''))
+    .filter(Boolean);
   if (matches.length === 0) {
     return undefined;
   }
-  const preferred = matches.find((url: string) => {
-    const lower = url.toLowerCase();
-    return !SOCIAL_DOMAINS.some((domain) => lower.includes(domain));
-  });
+  const preferred = matches.find((url: string) => !isSocialDomainUrl(url));
   return preferred ?? matches[0];
 }
 

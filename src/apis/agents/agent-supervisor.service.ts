@@ -2351,15 +2351,22 @@ export class AgentSupervisorService implements OnModuleInit {
 
     let hasMeasuredCached = false;
     let measuredCachedInputTokens = 0;
+    let cacheEligibleCachedInputTokens = 0;
     let cacheEligibleInputTokens = 0;
     for (const r of runs24h) {
       if (
         typeof r.cachedInputTokens === 'number' &&
-        Number.isFinite(r.cachedInputTokens)
+        Number.isFinite(r.cachedInputTokens) &&
+        r.cachedInputTokens >= 0
       ) {
         hasMeasuredCached = true;
         measuredCachedInputTokens += r.cachedInputTokens;
-        if (typeof r.inputTokens === 'number' && r.inputTokens > 0) {
+        if (
+          typeof r.inputTokens === 'number' &&
+          Number.isFinite(r.inputTokens) &&
+          r.inputTokens > 0
+        ) {
+          cacheEligibleCachedInputTokens += r.cachedInputTokens;
           cacheEligibleInputTokens += r.inputTokens;
         }
       }
@@ -2368,7 +2375,7 @@ export class AgentSupervisorService implements OnModuleInit {
       hasMeasuredCached && cacheEligibleInputTokens > 0
         ? computeCacheHitPercent({
             inputTokens: cacheEligibleInputTokens,
-            cachedInputTokens: measuredCachedInputTokens,
+            cachedInputTokens: cacheEligibleCachedInputTokens,
           })
         : null;
 

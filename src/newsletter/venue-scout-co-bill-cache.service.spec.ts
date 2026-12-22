@@ -194,4 +194,165 @@ describe('VenueScoutCoBillCacheService', () => {
       MEMORY_HYDRATION_BUDGET.maxTotalChars,
     );
   });
+
+  it('prefers etix.com over social links and strips trailing prose punctuation from extracted URLs', () => {
+    const etixUrl = 'https://www.etix.com/ticket/p/123456/yarn-raleigh';
+    const concert: NewsletterSourceConcert = {
+      title: 'Yarn',
+      date: 'Friday, Dec 4, 2026',
+      venue: 'Lincoln Theatre (Raleigh, NC)',
+      description: `Follow https://instagram.com/ezvibesinc and https://x.com/ezvibes for set times. Tickets at ${etixUrl}.`,
+      isTopPick: true,
+      topPickScore: 90,
+      isHighlightArtist: false,
+      isPartnerArtist: false,
+      source: 'Nido Concert Database',
+    };
+
+    expect(service.extractPrimaryTicketUrl(concert)).toBe(etixUrl);
+  });
+
+  it('handles America/New_York EST and UTC midnight window boundaries accurately', () => {
+    const estBoundaryConcerts: NewsletterSourceConcert[] = [
+      {
+        title: 'Sunday Night Show',
+        date: 'Sunday, Nov 15, 2026',
+        venue: 'Lincoln Theatre (Raleigh, NC)',
+        isTopPick: false,
+        topPickScore: 70,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+      {
+        title: 'Monday Next Week Show',
+        date: 'Monday, Nov 16, 2026',
+        venue: 'The Pour House (Raleigh, NC)',
+        isTopPick: false,
+        topPickScore: 70,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+    ];
+
+    // 2026-11-13 00:00 EST -> 2026-11-15 23:59:59 EST
+    const estContext = service.formatPromptHydrationContext(
+      estBoundaryConcerts,
+      {
+        windowStart: '2026-11-13T05:00:00.000Z',
+        windowEnd: '2026-11-16T04:59:59.999Z',
+      },
+    );
+    expect(estContext).toContain('Sunday Night Show');
+    expect(estContext).not.toContain('Monday Next Week Show');
+
+    const utcMidnightConcerts: NewsletterSourceConcert[] = [
+      {
+        title: 'Monday Nov 30 Show',
+        date: 'Monday, Nov 30, 2026',
+        venue: "Cat's Cradle (Carrboro, NC)",
+        isTopPick: false,
+        topPickScore: 75,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+      {
+        title: 'Tuesday Dec 1 Show',
+        date: 'Tuesday, Dec 1, 2026',
+        venue: 'Motorco Music Hall (Durham, NC)',
+        isTopPick: false,
+        topPickScore: 75,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+    ];
+
+    // 2026-12-01T00:00:00.000Z is 2026-11-30 19:00 EST
+    const utcContext = service.formatPromptHydrationContext(
+      utcMidnightConcerts,
+      {
+        windowStart: '2026-11-24T05:00:00.000Z',
+        windowEnd: '2026-12-01T00:00:00.000Z',
+      },
+    );
+    expect(utcContext).toContain('Monday Nov 30 Show');
+    expect(utcContext).not.toContain('Tuesday Dec 1 Show');
+  });
+
+  it('deduplicates identical concerts, sorts chronologically by date, and avoids dangling headers on truncation', () => {
+    const concerts: NewsletterSourceConcert[] = [
+      {
+        title: 'Yarn w/ Dune Dogs',
+        date: 'Saturday, Dec 5, 2026',
+        venue: 'Lincoln Theatre (Raleigh, NC)',
+        description: 'Doors 7:00 PM / Show 8:00 PM',
+        isTopPick: true,
+        topPickScore: 95,
+        isHighlightArtist: true,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+      // Duplicate co-bill entry
+      {
+        title: 'Yarn w/ Dune Dogs',
+        date: 'Saturday, Dec 5, 2026',
+        venue: 'Lincoln Theatre (Raleigh, NC)',
+        description: 'Doors 7:00 PM / Show 8:00 PM',
+        isTopPick: true,
+        topPickScore: 95,
+        isHighlightArtist: true,
+        isPartnerArtist: false,
+        source: 'Google Calendar',
+      },
+      {
+        title: 'Friday Show',
+        date: 'Friday, Dec 4, 2026',
+        venue: 'The Pour House (Raleigh, NC)',
+        isTopPick: false,
+        topPickScore: 60,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+      {
+        title: 'Tuesday Earlier Show',
+        date: 'Tuesday, Dec 1, 2026',
+        venue: "Cat's Cradle (Carrboro, NC)",
+        isTopPick: false,
+        topPickScore: 60,
+        isHighlightArtist: false,
+        isPartnerArtist: false,
+        source: 'Nido Concert Database',
+      },
+    ];
+
+    const full = service.formatPromptHydrationContext(concerts);
+    // Duplicate co-bill only occupies one spotlight slot
+    expect(full.match(/^- \*\*Yarn, Dune Dogs\*\*/gm)).toHaveLength(1);
+    // Chronological order: Tuesday Dec 1 appears BEFORE Friday Dec 4 (not alphabetical by weekday)
+    expect(full.indexOf('Tuesday Earlier Show')).toBeLessThan(
+      full.indexOf('Friday Show'),
+    );
+
+    // Choose a budget that fits the spotlight section + secondary header, but NOT the first secondary entry
+    const spotlightOnly = full.split(
+      '\n\n**Cached Venue Scout Showtimes & Clean Lineups:**',
+    )[0];
+    const tightBudget =
+      spotlightOnly.length +
+      '\n\n**Cached Venue Scout Showtimes & Clean Lineups:**'.length +
+      '\n... (truncated to memory hydration budget)'.length +
+      10;
+    const truncated = service.formatPromptHydrationContext(concerts, {
+      maxTotalChars: tightBudget,
+    });
+    expect(truncated.length).toBeLessThanOrEqual(tightBudget);
+    expect(truncated).toContain('... (truncated to memory hydration budget)');
+    expect(truncated).not.toContain(
+      '**Cached Venue Scout Showtimes & Clean Lineups:**',
+    );
+  });
 });

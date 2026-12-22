@@ -145,6 +145,57 @@ describe('AgentSupervisorService', () => {
       expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(8_000);
       expect(snapshot.summary.usage24h.cacheHitPercent).toBe(80);
     });
+
+    it('pairs numerator and denominator in 24h cacheHitPercent so runs with null inputTokens do not skew the ratio', async () => {
+      const completeRunId = service.recordAgentRunStart({
+        runId: 'firenze-paired-ratio',
+        agentKey: 'firenze',
+        workflow: 'Weekly Top Picks',
+        missionSummary: 'Paired ratio run',
+      });
+      service.recordAgentRunComplete({
+        runId: completeRunId,
+        agentKey: 'firenze',
+        status: 'succeeded',
+        outputSummary: 'Done',
+        usageTotals: {
+          inputTokens: 10_000,
+          cachedInputTokens: 5_000,
+          outputTokens: 500,
+          totalTokens: 10_500,
+          estimatedCostUsd: 0.0031,
+          modelName: 'gemini-3.6-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const orphanCachedRunId = service.recordAgentRunStart({
+        runId: 'venezia-orphan-cached',
+        agentKey: 'venezia',
+        workflow: 'Poster Extraction',
+        missionSummary: 'Cached count without inputTokens',
+      });
+      service.recordAgentRunComplete({
+        runId: orphanCachedRunId,
+        agentKey: 'venezia',
+        status: 'succeeded',
+        outputSummary: 'Done',
+        usageTotals: {
+          inputTokens: 'unavailable',
+          cachedInputTokens: 4_000,
+          outputTokens: 'unavailable',
+          totalTokens: 'unavailable',
+          estimatedCostUsd: 'unavailable',
+          modelName: 'gemini-3.8-flash',
+          provider: 'google-gemini',
+        },
+      });
+
+      const snapshot = await service.getSupervisorStatus({ fixture: 'false' });
+      expect(snapshot.summary.usage24h.measuredCachedInputTokens).toBe(9_000);
+      // Only the paired run (5,000 / 10,000 = 50%) contributes to cacheHitPercent
+      expect(snapshot.summary.usage24h.cacheHitPercent).toBe(50);
+    });
   });
 
   describe('sensitive metadata and chain-of-thought redaction (#153, #155)', () => {

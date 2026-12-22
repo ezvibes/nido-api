@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { formatEasternDateTime } from '../common/concert-time';
 import {
   EZ_VIBES_CORE_ARTISTS,
   EZ_VIBES_CORE_VENUES,
@@ -20,6 +21,25 @@ export interface PromptHydrationOptions {
 const TRUNCATION_NOTICE = '... (truncated to memory hydration budget)';
 const HAS_TIME_COMPONENT_REGEX = /\d{1,2}:\d{2}/;
 const ISO_DATE_ONLY_REGEX = /^(\d{4}-\d{2}-\d{2})$/;
+const US_NUMERIC_DATE_REGEX = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+const DISPLAY_MONTH_DATE_REGEX =
+  /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i;
+const MONTH_NAME_TO_NUMBER: Record<string, string> = {
+  jan: '01',
+  feb: '02',
+  mar: '03',
+  apr: '04',
+  may: '05',
+  jun: '06',
+  jul: '07',
+  aug: '08',
+  sep: '09',
+  oct: '10',
+  nov: '11',
+  dec: '12',
+};
+const TRAILING_URL_PUNCTUATION_REGEX = /[.,;!?)\]]+$/;
+const SECTION_HEADER_REGEX = /^\*\*.*:\*\*$/;
 
 export interface CachedVenueScoutEntry {
   key: string;
@@ -144,13 +164,26 @@ export class VenueScoutCoBillCacheService {
       .join(' ');
     if (!text) return undefined;
 
-    const urls: string[] = text.match(URL_REGEX) ?? [];
-    const ticketCandidate = urls.find((url: string) => {
-      const lower = url.toLowerCase();
-      return !NON_TICKET_DOMAINS.some((domain) => lower.includes(domain));
-    });
+    const rawUrls: string[] = text.match(URL_REGEX) ?? [];
+    const urls = rawUrls
+      .map((url) => url.replace(TRAILING_URL_PUNCTUATION_REGEX, ''))
+      .filter(Boolean);
+    const ticketCandidate = urls.find(
+      (url: string) => !this.isNonTicketUrl(url),
+    );
 
     return ticketCandidate || urls[0];
+  }
+
+  private isNonTicketUrl(candidate: string): boolean {
+    try {
+      const hostname = new URL(candidate).hostname.toLowerCase();
+      return NON_TICKET_DOMAINS.some(
+        (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+      );
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -236,12 +269,12 @@ export class VenueScoutCoBillCacheService {
       return 'No cached venue scout or co-bill metadata available for this date range.';
     }
 
-    const windowStart = this.toValidDate(options?.windowStart);
-    const windowEnd = this.toValidDate(options?.windowEnd);
+    const startDay = this.extractWindowEasternDay(options?.windowStart);
+    const endDay = this.extractWindowEasternDay(options?.windowEnd);
     const scopedConcerts =
-      windowStart || windowEnd
+      startDay || endDay
         ? concerts.filter((concert) =>
-            this.isConcertWithinWindow(concert.date, windowStart, windowEnd),
+            this.isConcertWithinWindow(concert.date, startDay, endDay),
           )
         : concerts;
 
@@ -249,14 +282,20 @@ export class VenueScoutCoBillCacheService {
       return 'No cached venue scout or co-bill metadata available for this date range.';
     }
 
-    const entries = this.hydrateAndCache(scopedConcerts);
+    const dedupedByKey = new Map<string, CachedVenueScoutEntry>();
+    for (const entry of this.hydrateAndCache(scopedConcerts)) {
+      if (!dedupedByKey.has(entry.key)) {
+        dedupedByKey.set(entry.key, entry);
+      }
+    }
+    const entries = Array.from(dedupedByKey.values());
+
     const coBills = entries
       .filter((e) => e.isCoBill)
       .sort(
         (a, b) =>
           b.coBillAffinityScore - a.coBillAffinityScore ||
-          a.date.localeCompare(b.date) ||
-          a.cleanLineup.localeCompare(b.cleanLineup),
+          this.compareEntriesChronologically(a, b),
       )
       .slice(0, MEMORY_HYDRATION_BUDGET.maxCoBillSpotlights);
 
@@ -284,11 +323,7 @@ export class VenueScoutCoBillCacheService {
 
     const remainingEntries = entries
       .filter((entry) => !spotlightKeys.has(entry.key))
-      .sort(
-        (a, b) =>
-          a.date.localeCompare(b.date) ||
-          a.cleanLineup.localeCompare(b.cleanLineup),
-      )
+      .sort((a, b) => this.compareEntriesChronologically(a, b))
       .slice(0, MEMORY_HYDRATION_BUDGET.maxEnrichedEntries);
 
     const enrichedLines = remainingEntries.map((entry) => {
@@ -339,6 +374,15 @@ export class VenueScoutCoBillCacheService {
       currentLength += addition;
     }
 
+    // Never emit an empty dangling section header or trailing blank line right before truncation
+    while (
+      kept.length > 0 &&
+      (kept[kept.length - 1].trim() === '' ||
+        SECTION_HEADER_REGEX.test(kept[kept.length - 1].trim()))
+    ) {
+      kept.pop();
+    }
+
     if (kept.length === 0) {
       const clipped = full.slice(0, maxBodyChars).trimEnd();
       return clipped ? `${clipped}${noticeSuffix}` : TRUNCATION_NOTICE;
@@ -347,66 +391,91 @@ export class VenueScoutCoBillCacheService {
     return `${kept.join('\n')}${noticeSuffix}`;
   }
 
-  private toValidDate(value?: Date | string): Date | undefined {
+  private compareEntriesChronologically(
+    a: CachedVenueScoutEntry,
+    b: CachedVenueScoutEntry,
+  ): number {
+    const dayA = this.extractEasternDay(a.date);
+    const dayB = this.extractEasternDay(b.date);
+    if (dayA && dayB && dayA !== dayB) {
+      return dayA.localeCompare(dayB);
+    }
+    if (dayA && !dayB) return -1;
+    if (!dayA && dayB) return 1;
+    return (
+      a.date.localeCompare(b.date) || a.cleanLineup.localeCompare(b.cleanLineup)
+    );
+  }
+
+  private extractWindowEasternDay(value?: Date | string): string | undefined {
     if (!value) {
       return undefined;
     }
+    if (typeof value === 'string') {
+      const isoOnly = value.trim().match(ISO_DATE_ONLY_REGEX);
+      if (isoOnly) {
+        return isoOnly[1];
+      }
+    }
     const parsed = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    if (Number.isNaN(parsed.getTime())) {
+      return undefined;
+    }
+    const eastern = formatEasternDateTime(parsed);
+    return eastern ? eastern.slice(0, 10) : undefined;
   }
 
-  private toLocalDayString(date: Date): string {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  private isConcertWithinWindow(
-    rawDate: string | undefined,
-    windowStart?: Date,
-    windowEnd?: Date,
-  ): boolean {
+  private extractEasternDay(rawDate: string | undefined): string | null {
     const trimmed = rawDate?.trim();
     if (!trimmed) {
-      return false;
+      return null;
     }
 
     const isoOnlyMatch = trimmed.match(ISO_DATE_ONLY_REGEX);
     if (isoOnlyMatch) {
-      const day = isoOnlyMatch[1];
-      const startDay = windowStart
-        ? windowStart.toISOString().slice(0, 10)
-        : undefined;
-      const endDay = windowEnd
-        ? windowEnd.toISOString().slice(0, 10)
-        : undefined;
-      if (startDay && day < startDay) return false;
-      if (endDay && day > endDay) return false;
-      return true;
+      return isoOnlyMatch[1];
+    }
+
+    if (!HAS_TIME_COMPONENT_REGEX.test(trimmed)) {
+      const displayMatch = trimmed.match(DISPLAY_MONTH_DATE_REGEX);
+      if (displayMatch) {
+        const monthKey = displayMatch[1].slice(0, 3).toLowerCase();
+        const month = MONTH_NAME_TO_NUMBER[monthKey];
+        const day = displayMatch[2].padStart(2, '0');
+        const year = displayMatch[3];
+        if (month) {
+          return `${year}-${month}-${day}`;
+        }
+      }
+
+      const numericMatch = trimmed.match(US_NUMERIC_DATE_REGEX);
+      if (numericMatch) {
+        const month = numericMatch[1].padStart(2, '0');
+        const day = numericMatch[2].padStart(2, '0');
+        const year = numericMatch[3];
+        return `${year}-${month}-${day}`;
+      }
     }
 
     const parsed = new Date(trimmed);
     if (Number.isNaN(parsed.getTime())) {
+      return null;
+    }
+    const eastern = formatEasternDateTime(parsed);
+    return eastern ? eastern.slice(0, 10) : null;
+  }
+
+  private isConcertWithinWindow(
+    rawDate: string | undefined,
+    startDay?: string,
+    endDay?: string,
+  ): boolean {
+    const concertDay = this.extractEasternDay(rawDate);
+    if (!concertDay) {
       return false;
     }
-
-    if (!HAS_TIME_COMPONENT_REGEX.test(trimmed)) {
-      const day = this.toLocalDayString(parsed);
-      const startDay = windowStart
-        ? windowStart.toISOString().slice(0, 10)
-        : undefined;
-      const endDay = windowEnd
-        ? windowEnd.toISOString().slice(0, 10)
-        : undefined;
-      if (startDay && day < startDay) return false;
-      if (endDay && day > endDay) return false;
-      return true;
-    }
-
-    const ts = parsed.getTime();
-    if (windowStart && ts < windowStart.getTime()) return false;
-    if (windowEnd && ts > windowEnd.getTime()) return false;
+    if (startDay && concertDay < startDay) return false;
+    if (endDay && concertDay > endDay) return false;
     return true;
   }
 

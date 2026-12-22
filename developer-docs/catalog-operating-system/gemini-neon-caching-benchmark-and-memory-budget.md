@@ -74,20 +74,10 @@ $$\text{estimatedCostUsd} = \frac{(\text{inputTokens} - \text{cachedInputTokens}
 
 ### 2.3 Required Live-API Verification Before Promoting Cloud Run Env Vars
 
-Offline harness results and deterministic pricing math **do not** replace live Gemini API validation. Before promoting `GEMINI_MODEL` or `GEMINI_EXTRACTION_MODEL` in dev or production Cloud Run services, a maintainer must run live verification against a non-production key and inspect `usageTotals.cachedInputTokens` and `cacheHitPercent` in `/admin/agents`:
+Offline harness results and deterministic pricing math **do not** replace live Gemini API validation. Note that `src/scripts/benchmark-ocr-providers.ts` is currently **offline-only** (its `--online` code path is an unimplemented stub). Before promoting `GEMINI_MODEL` or `GEMINI_EXTRACTION_MODEL` in dev or production Cloud Run services, a maintainer must run live verification against the dev API and inspect persisted `agent_runs.usage_totals` via `GET /api/agents/ops/runs` and the Admin Agent Control Center (`/admin/agents`):
 
-```bash
-# 1. Verify live OCR benchmark with real API key (non-production only)
-GEMINI_API_KEY="<dev-key>" GEMINI_EXTRACTION_MODEL="<candidate-model>" \
-  npx ts-node src/scripts/benchmark-ocr-providers.ts --online
-
-# 2. Trigger two consecutive dev Firenze newsletter previews/drafts (with autoPushToBeehiiv=false)
-#    and verify GET /api/agents/ops/runs reports non-zero usageTotals.cachedInputTokens on turn 2+
-#    and AdminAgentSupervisorPage renders cache hit % without regressions.
-
-# 3. Verify poster ingestion on dev with two consecutive flyer uploads and confirm
-#    GeminiExtractionAdapter.getLastUsageTotals().cachedInputTokens is recorded cleanly.
-```
+1. **Venezia poster ingestion (dev):** Upload two consecutive test posters via dev `POST /api/ingestion/uploads` (and queue extraction via `POST /api/ingestion/jobs`) with `GEMINI_EXTRACTION_MODEL` configured. Confirm extraction quality on the review queue and verify `agent_runs.usage_totals.cachedInputTokens` via `GET /api/agents/ops/runs` and `/admin/agents`.
+2. **Firenze newsletter curation (dev):** Trigger two consecutive dev Firenze newsletter draft generations (`autoPushToBeehiiv: false`) with `GEMINI_MODEL` configured. Verify `GET /api/agents/ops/runs` records non-zero `usageTotals.cachedInputTokens` across turns and that `AdminAgentSupervisorPage` renders cache hit % accurately without regressions.
 
 ---
 
