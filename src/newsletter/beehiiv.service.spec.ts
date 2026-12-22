@@ -540,6 +540,87 @@ describe('BeehiivService', () => {
   });
 
   describe('upsertSundayDraft & updateDraft (OPS-5 safe upsert + edit guard)', () => {
+    it.each([null, 'post_existing'])(
+      'checks claim ownership immediately before writing (%s)',
+      async (existingPostId) => {
+        jest.spyOn(service, 'listPosts').mockResolvedValue([]);
+        jest.spyOn(service, 'getPost').mockResolvedValue({
+          id: 'post_existing',
+          title: 'draft',
+          status: 'draft',
+          updated_at: '2026-04-19T12:00:00.000Z',
+        });
+        const beforeWrite = jest.fn(async () => {
+          throw new Error('Draft staging claim expired or was replaced.');
+        });
+        await expect(
+          service.upsertSundayDraft({
+            windowKey: '2026-04-21',
+            title: '[SUNDAY DRAFT] Apr 21',
+            htmlContent: 'draft',
+            existingPostId,
+            draftStagedAt: '2026-04-19T12:00:00.000Z',
+            beforeWrite,
+          }),
+        ).rejects.toThrow('claim expired');
+        expect(beforeWrite).toHaveBeenCalledTimes(1);
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('fails closed when duplicate recovery is unavailable', async () => {
+      mockFetch.mockRejectedValueOnce(new Error('Network unavailable'));
+      await expect(
+        service.upsertSundayDraft({
+          windowKey: '2026-04-21',
+          title: '[SUNDAY DRAFT] Apr 21',
+          htmlContent: 'draft',
+        }),
+      ).rejects.toThrow('Cannot safely recover');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][1].method).toBe('GET');
+    });
+
+    it('never repeats POST after a previous create request has an unknown outcome, even with forceOverwrite', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: [] }),
+      });
+      await expect(
+        service.upsertSundayDraft({
+          windowKey: '2026-04-21',
+          title: '[SUNDAY DRAFT] Apr 21',
+          htmlContent: 'draft',
+          createAttemptedAt: new Date(),
+          forceOverwrite: true,
+        }),
+      ).rejects.toThrow('unknown outcome');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('records create intent before POST and passes cancellation to the request', async () => {
+      const controller = new AbortController();
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: [] }),
+      });
+      const beforeCreate = jest.fn(async () => {
+        controller.abort(new Error('Timed out'));
+      });
+      await expect(
+        service.upsertSundayDraft({
+          windowKey: '2026-04-21',
+          title: '[SUNDAY DRAFT] Apr 21',
+          htmlContent: 'draft',
+          signal: controller.signal,
+          beforeCreate,
+        }),
+      ).rejects.toThrow('Timed out');
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][1].signal).toBe(controller.signal);
+    });
+
     it('POSTs once when existingPostId is absent, uses v2 email_settings keys, omits blocks, and captures remote baseline', async () => {
       const serverUpdatedAt = '2026-04-19T12:00:00.000Z';
       const templateWrappedHtml =

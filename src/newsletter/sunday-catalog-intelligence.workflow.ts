@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   type AgentUsageTotals,
@@ -550,7 +551,6 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           : {};
 
       const nextMeta: Record<string, unknown> = {
-        ...existingMeta,
         dateRangeLabel: canonical.dateRangeLabel,
         starterDraftStatus:
           (existingMeta.starterDraftStatus as string | undefined) ?? 'pending',
@@ -565,6 +565,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         lastPackCommittedAt: new Date().toISOString(),
       };
 
+      const isNewEdition = !edition;
       if (!edition) {
         edition = this.editionRepository.create({
           windowKey: canonical.windowKey,
@@ -574,11 +575,15 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         });
       } else {
         edition.featuredConcertIds = approvedConcertIds;
-        edition.spotlightMetadata = nextMeta;
+        edition.spotlightMetadata = { ...existingMeta, ...nextMeta };
       }
 
       try {
-        edition = await this.editionRepository.save(edition);
+        if (isNewEdition) {
+          edition = await this.editionRepository.save(edition);
+        } else {
+          await this.updateEditorialPack(edition, nextMeta);
+        }
       } catch (saveErr) {
         const pgErr = saveErr as { code?: string };
         if (pgErr?.code !== '23505') {
@@ -596,7 +601,8 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           ...(reloaded.spotlightMetadata ?? {}),
           ...nextMeta,
         };
-        edition = await this.editionRepository.save(reloaded);
+        await this.updateEditorialPack(reloaded, nextMeta);
+        edition = reloaded;
       }
       editionId = edition.id;
 
@@ -649,7 +655,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
     input: Step7aOutput,
     ctx: WorkflowStepContext,
   ): Promise<Step7bOutput> {
-    const edition = await this.editionRepository.findOne({
+    let edition = await this.editionRepository.findOne({
       where: { windowKey: input.windowKey },
     });
 
@@ -687,11 +693,21 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       });
     }
 
-    // Zero-concert guard: never push an empty draft to Beehiiv.
-    if (input.approvedCandidatesCount === 0) {
-      const errorMessage = `No active, admin-approved concerts found for window ${input.windowKey}; skipped Beehiiv starter draft staging.`;
-      ctx.markFallbackUsed();
-      return this.finalizeStep7bState(edition, input, {
+    const stagingOwner = randomUUID();
+    const claim = await this.editionRepository
+      .createQueryBuilder()
+      .update(NewsletterEdition)
+      .set({
+        draftStagingOwner: stagingOwner,
+        draftStagingExpiresAt: () => "CURRENT_TIMESTAMP + INTERVAL '4 minutes'",
+      })
+      .where('id = :id', { id: edition.id })
+      .andWhere(
+        '(draft_staging_owner IS NULL OR draft_staging_expires_at <= CURRENT_TIMESTAMP)',
+      )
+      .execute();
+    if (claim.affected !== 1) {
+      return this.buildStep7bOutput(input, {
         starterDraftStatus: 'fallback_pack_only',
         beehiivAction: 'skipped',
         conflict: false,
@@ -700,18 +716,47 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         beehiivPostId: edition.beehiivPostId ?? null,
         lintValid: null,
         lintWarningsCount: 0,
-        errorMessage,
-        message: `Step 7a Editorial Pack committed with 0 approved concerts. Skipped Beehiiv starter draft until shows are approved.`,
+        errorMessage: null,
+        message:
+          'Another run is staging this edition. Wait for it to finish before retrying.',
       });
     }
 
     try {
+      // Reload after acquiring the shared claim: another instance may have staged a post.
+      edition = await this.editionRepository.findOneOrFail({
+        where: { id: edition.id },
+      });
+      edition.draftStagingOwner = stagingOwner;
+      const claimedEdition = edition;
+      if (input.approvedCandidatesCount === 0) {
+        ctx.markFallbackUsed();
+        return await this.finalizeStep7bState(edition, input, {
+          starterDraftStatus: 'fallback_pack_only',
+          beehiivAction: 'skipped',
+          conflict: false,
+          refusedConfirmed: false,
+          canForceOverwrite: false,
+          beehiivPostId: edition.beehiivPostId ?? null,
+          lintValid: null,
+          lintWarningsCount: 0,
+          errorMessage: `No active, admin-approved concerts found for window ${input.windowKey}.`,
+          message:
+            'Editorial Pack committed with 0 approved concerts. Skipped Beehiiv staging until shows are approved.',
+        });
+      }
       const canonical = resolveCanonicalEditionWindow(input.windowKey);
 
       return await this.runWithInnerTimeout(
-        this.step7bInnerTimeoutMs,
+        Math.min(
+          this.step7bInnerTimeoutMs,
+          Math.max(0, edition.draftStagingExpiresAt!.getTime() - Date.now()),
+        ),
         ctx.signal,
-        async () => {
+        async (signal) => {
+          const edition = claimedEdition;
+          await this.assertStagingClaim(edition);
+          signal.throwIfAborted();
           ctx.markAiInvoked();
 
           // Strictly approved catalog concerts only (useDatabase: true, external raw feeds disabled,
@@ -728,6 +773,8 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
             autoPushToBeehiiv: false,
             suppressNestedRunPersistence: true,
           });
+
+          signal.throwIfAborted();
 
           if (generated.usageTotals) {
             ctx.recordUsage(generated.usageTotals);
@@ -748,18 +795,23 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
               lintErrors: compiled.lint.errors,
               lintWarnings: compiled.lint.warnings,
             };
-            return this.finalizeStep7bState(edition, input, {
-              starterDraftStatus: 'fallback_pack_only',
-              beehiivAction: 'failed',
-              conflict: false,
-              refusedConfirmed: false,
-              canForceOverwrite: false,
-              beehiivPostId: edition.beehiivPostId ?? null,
-              lintValid: false,
-              lintWarningsCount: compiled.lint.warnings.length,
-              errorMessage,
-              message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b blocked Beehiiv staging due to pre-flight lint errors (${compiled.lint.errors.join('; ')}).`,
-            });
+            return this.finalizeStep7bState(
+              edition,
+              input,
+              {
+                starterDraftStatus: 'fallback_pack_only',
+                beehiivAction: 'failed',
+                conflict: false,
+                refusedConfirmed: false,
+                canForceOverwrite: false,
+                beehiivPostId: edition.beehiivPostId ?? null,
+                lintValid: false,
+                lintWarningsCount: compiled.lint.warnings.length,
+                errorMessage,
+                message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b blocked Beehiiv staging due to pre-flight lint errors (${compiled.lint.errors.join('; ')}).`,
+              },
+              { signal },
+            );
           }
 
           const existingMeta =
@@ -773,6 +825,28 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
               : null;
 
           const upsertResult = await this.beehiivService.upsertSundayDraft({
+            signal,
+            beforeWrite: async () => {
+              signal.throwIfAborted();
+              await this.assertStagingClaim(edition);
+              signal.throwIfAborted();
+            },
+            createAttemptedAt: edition.beehiivCreateAttemptedAt,
+            beforeCreate: async () => {
+              signal.throwIfAborted();
+              const marked = await this.editionRepository
+                .createQueryBuilder()
+                .update(NewsletterEdition)
+                .set({ beehiivCreateAttemptedAt: new Date() })
+                .where('id = :id', { id: edition.id })
+                .andWhere('draft_staging_owner = :owner', {
+                  owner: stagingOwner,
+                })
+                .andWhere('draft_staging_expires_at > CURRENT_TIMESTAMP')
+                .execute();
+              if (marked.affected !== 1)
+                throw new Error('Draft staging claim was lost.');
+            },
             windowKey: input.windowKey,
             existingPostId: edition.beehiivPostId ?? null,
             draftStagedAt: edition.draftStagedAt ?? null,
@@ -785,19 +859,26 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
             htmlContent: compiled.htmlContent,
           });
 
+          signal.throwIfAborted();
+
           if (upsertResult.action === 'refused_confirmed') {
-            return this.finalizeStep7bState(edition, input, {
-              starterDraftStatus: 'refused_confirmed',
-              beehiivAction: 'refused_confirmed',
-              conflict: true,
-              refusedConfirmed: true,
-              canForceOverwrite: false,
-              beehiivPostId: upsertResult.postId,
-              lintValid: compiled.lint.valid,
-              lintWarningsCount: compiled.lint.warnings.length,
-              errorMessage: upsertResult.message,
-              message: upsertResult.message,
-            });
+            return this.finalizeStep7bState(
+              edition,
+              input,
+              {
+                starterDraftStatus: 'refused_confirmed',
+                beehiivAction: 'refused_confirmed',
+                conflict: true,
+                refusedConfirmed: true,
+                canForceOverwrite: false,
+                beehiivPostId: upsertResult.postId,
+                lintValid: compiled.lint.valid,
+                lintWarningsCount: compiled.lint.warnings.length,
+                errorMessage: upsertResult.message,
+                message: upsertResult.message,
+              },
+              { signal },
+            );
           }
 
           if (upsertResult.action === 'conflict_external_edit') {
@@ -806,19 +887,24 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
             if (!edition.beehiivPostId && upsertResult.postId) {
               edition.beehiivPostId = upsertResult.postId;
             }
-            return this.finalizeStep7bState(edition, input, {
-              starterDraftStatus: 'external_edit_conflict',
-              beehiivAction: 'conflict_external_edit',
-              conflict: true,
-              refusedConfirmed: false,
-              canForceOverwrite: true,
-              beehiivPostId: upsertResult.postId,
-              externalUpdatedAt: upsertResult.externalUpdatedAt ?? null,
-              lintValid: compiled.lint.valid,
-              lintWarningsCount: compiled.lint.warnings.length,
-              errorMessage: upsertResult.message,
-              message: upsertResult.message,
-            });
+            return this.finalizeStep7bState(
+              edition,
+              input,
+              {
+                starterDraftStatus: 'external_edit_conflict',
+                beehiivAction: 'conflict_external_edit',
+                conflict: true,
+                refusedConfirmed: false,
+                canForceOverwrite: true,
+                beehiivPostId: upsertResult.postId,
+                externalUpdatedAt: upsertResult.externalUpdatedAt ?? null,
+                lintValid: compiled.lint.valid,
+                lintWarningsCount: compiled.lint.warnings.length,
+                errorMessage: upsertResult.message,
+                message: upsertResult.message,
+              },
+              { signal },
+            );
           }
 
           // Persist beehiivPostId and server baseline IMMEDIATELY upon Beehiiv POST/PATCH returning
@@ -842,7 +928,8 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
             starterDraftUpdatedAt: new Date().toISOString(),
             retryable: false,
           };
-          await this.editionRepository.save(edition);
+          await this.saveClaimedEdition(edition);
+          signal.throwIfAborted();
 
           return this.finalizeStep7bState(
             edition,
@@ -860,7 +947,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
               errorMessage: null,
               message: upsertResult.message,
             },
-            { editionAlreadySaved: true },
+            { editionAlreadySaved: true, signal },
           );
         },
       );
@@ -871,7 +958,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       );
       ctx.markFallbackUsed();
 
-      return this.finalizeStep7bState(edition, input, {
+      return await this.finalizeStep7bState(edition, input, {
         starterDraftStatus: 'fallback_pack_only',
         beehiivAction: 'failed',
         conflict: false,
@@ -881,38 +968,112 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         lintValid: null,
         lintWarningsCount: 0,
         errorMessage,
-        message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b starter draft fell back to pack-only mode (${errorMessage}); retryable with 1 click.`,
+        message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b starter draft fell back to pack-only mode (${errorMessage}).`,
       });
+    } finally {
+      await this.editionRepository.update(
+        { windowKey: input.windowKey, draftStagingOwner: stagingOwner },
+        { draftStagingOwner: null, draftStagingExpiresAt: null },
+      );
     }
+  }
+
+  private async updateEditorialPack(
+    edition: NewsletterEdition,
+    metadata: Record<string, unknown>,
+  ): Promise<void> {
+    const { starterDraftStatus: _status, ...packMetadata } = metadata;
+    await this.editionRepository
+      .createQueryBuilder()
+      .update(NewsletterEdition)
+      .set({
+        featuredConcertIds: edition.featuredConcertIds,
+        spotlightMetadata: () =>
+          "COALESCE(spotlight_metadata, '{}'::jsonb) || CAST(:packMetadata AS jsonb)",
+      })
+      .setParameter('packMetadata', JSON.stringify(packMetadata))
+      .where('id = :id', { id: edition.id })
+      .execute();
+  }
+
+  private async saveClaimedEdition(edition: NewsletterEdition): Promise<void> {
+    // Only staging-owned metadata is patched; concurrent pack refreshes keep their artifacts.
+    const stagingMetadata = Object.fromEntries(
+      Object.entries(edition.spotlightMetadata ?? {}).filter(
+        ([key]) =>
+          /^(starterDraft|staged|lint)/.test(key) ||
+          ['retryable', 'title', 'subjectLine', 'beehiivEditUrl'].includes(key),
+      ),
+    );
+    const saved = await this.editionRepository
+      .createQueryBuilder()
+      .update(NewsletterEdition)
+      .set({
+        beehiivPostId: edition.beehiivPostId,
+        draftStagedAt: edition.draftStagedAt,
+        spotlightMetadata: () =>
+          "COALESCE(spotlight_metadata, '{}'::jsonb) || CAST(:stagingMetadata AS jsonb)",
+      })
+      .setParameter('stagingMetadata', JSON.stringify(stagingMetadata))
+      .where('id = :id', { id: edition.id })
+      .andWhere('draft_staging_owner = :owner', {
+        owner: edition.draftStagingOwner,
+      })
+      .andWhere('draft_staging_expires_at > CURRENT_TIMESTAMP')
+      .execute();
+    if (saved.affected !== 1)
+      throw new Error('Draft staging claim expired or was replaced.');
+  }
+
+  private async assertStagingClaim(edition: NewsletterEdition): Promise<void> {
+    const result = await this.editionRepository
+      .createQueryBuilder()
+      .update(NewsletterEdition)
+      .set({ draftStagingOwner: edition.draftStagingOwner })
+      .where('id = :id', { id: edition.id })
+      .andWhere('draft_staging_owner = :owner', {
+        owner: edition.draftStagingOwner,
+      })
+      .andWhere('draft_staging_expires_at > CURRENT_TIMESTAMP')
+      .execute();
+    if (result.affected !== 1)
+      throw new Error('Draft staging claim expired or was replaced.');
   }
 
   private async runWithInnerTimeout<T>(
     timeoutMs: number,
     signal: AbortSignal | undefined,
-    task: () => Promise<T>,
+    task: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     if (signal?.aborted) {
       throw new Error('Step 7b aborted by parent workflow signal.');
     }
 
+    const controller = new AbortController();
     let timeoutHandle: NodeJS.Timeout | null = null;
     let onAbort: (() => void) | null = null;
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => {
-        reject(new Error(`Step 7b inner timeout exceeded (${timeoutMs}ms).`));
+        const error = new Error(
+          `Step 7b inner timeout exceeded (${timeoutMs}ms).`,
+        );
+        controller.abort(error);
+        reject(error);
       }, timeoutMs);
 
       if (signal) {
         onAbort = () => {
-          reject(new Error('Step 7b aborted by parent workflow signal.'));
+          const error = new Error('Step 7b aborted by parent workflow signal.');
+          controller.abort(error);
+          reject(error);
         };
         signal.addEventListener('abort', onAbort, { once: true });
       }
     });
 
     try {
-      return await Promise.race([task(), timeoutPromise]);
+      return await Promise.race([task(controller.signal), timeoutPromise]);
     } finally {
       if (timeoutHandle) {
         clearTimeout(timeoutHandle);
@@ -983,8 +1144,9 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       errorMessage: string | null;
       message: string;
     },
-    options?: { editionAlreadySaved?: boolean },
+    options?: { editionAlreadySaved?: boolean; signal?: AbortSignal },
   ): Promise<Step7bOutput> {
+    options?.signal?.throwIfAborted();
     if (edition && !options?.editionAlreadySaved) {
       edition.spotlightMetadata = {
         ...(edition.spotlightMetadata ?? {}),
@@ -993,13 +1155,19 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         starterDraftUpdatedAt: new Date().toISOString(),
         retryable: outcome.starterDraftStatus === 'fallback_pack_only',
       };
-      await this.editionRepository.save(edition);
+      if (edition.draftStagingOwner) {
+        await this.saveClaimedEdition(edition);
+      } else {
+        await this.editionRepository.save(edition);
+      }
     }
 
+    options?.signal?.throwIfAborted();
     if (input.approvalRequestId && this.approvalRepository) {
       const approval = await this.approvalRepository.findOne({
         where: { id: input.approvalRequestId },
       });
+      options?.signal?.throwIfAborted();
       if (approval) {
         approval.summary = outcome.message;
         approval.payload = {
@@ -1015,7 +1183,25 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           retryable: outcome.starterDraftStatus === 'fallback_pack_only',
           errorMessage: outcome.errorMessage,
         };
-        await this.approvalRepository.save(approval);
+        if (edition?.draftStagingOwner) {
+          await this.approvalRepository
+            .createQueryBuilder()
+            .update(AgentApprovalRequest)
+            .set({
+              summary: approval.summary,
+              payload: () => 'CAST(:approvalPayload AS jsonb)',
+            })
+            .setParameter('approvalPayload', JSON.stringify(approval.payload))
+            .where('id = :approvalId', { approvalId: approval.id })
+            .andWhere(
+              `EXISTS (SELECT 1 FROM newsletter_editions e WHERE e.id = :editionId
+              AND e.draft_staging_owner = :owner AND e.draft_staging_expires_at > CURRENT_TIMESTAMP)`,
+              { editionId: edition.id, owner: edition.draftStagingOwner },
+            )
+            .execute();
+        } else {
+          await this.approvalRepository.save(approval);
+        }
       }
     }
 

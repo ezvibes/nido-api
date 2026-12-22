@@ -34,8 +34,11 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
   let transitionRunStatus: jest.Mock;
   let mockEditionRepo: {
     findOne: jest.Mock;
+    findOneOrFail: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
+    update: jest.Mock;
+    createQueryBuilder: jest.Mock;
   };
   let service: SundayCatalogIntelligenceWorkflowService;
 
@@ -218,6 +221,88 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
         editionsByWindow.set(ed.windowKey, ed);
         return Promise.resolve(ed);
       }),
+      findOneOrFail: jest.fn(async ({ where }) => {
+        const edition = Array.from(editionsByWindow.values()).find(
+          (ed) => ed.id === where.id,
+        );
+        if (!edition) throw new Error('Edition not found');
+        return {
+          ...edition,
+          spotlightMetadata: { ...edition.spotlightMetadata },
+        };
+      }),
+      update: jest.fn(async (criteria, values) => {
+        const edition = Array.from(editionsByWindow.values()).find((ed) =>
+          Object.entries(criteria).every(([key, value]) => ed[key] === value),
+        );
+        if (!edition) return { affected: 0 };
+        Object.assign(edition, values);
+        return { affected: 1 };
+      }),
+      createQueryBuilder: jest.fn(() => {
+        let values: Record<string, any> = {};
+        const parameters: Record<string, any> = {};
+        const conditions: string[] = [];
+        const builder = {
+          update: jest.fn().mockReturnThis(),
+          set: jest.fn((value) => {
+            values = value;
+            return builder;
+          }),
+          setParameter: jest.fn((key, value) => {
+            parameters[key] = value;
+            return builder;
+          }),
+          where: jest.fn((sql, params) => {
+            conditions.push(sql);
+            Object.assign(parameters, params);
+            return builder;
+          }),
+          andWhere: jest.fn((sql, params) => {
+            conditions.push(sql);
+            Object.assign(parameters, params);
+            return builder;
+          }),
+          execute: jest.fn(async () => {
+            const edition = Array.from(editionsByWindow.values()).find(
+              (ed) => ed.id === parameters.id,
+            );
+            if (!edition) return { affected: 0 };
+            if (
+              !parameters.owner &&
+              values.draftStagingOwner &&
+              edition.draftStagingOwner &&
+              edition.draftStagingExpiresAt &&
+              edition.draftStagingExpiresAt > new Date()
+            )
+              return { affected: 0 };
+            if (
+              parameters.owner &&
+              (edition.draftStagingOwner !== parameters.owner ||
+                !edition.draftStagingExpiresAt ||
+                edition.draftStagingExpiresAt <= new Date())
+            )
+              return { affected: 0 };
+            for (const [key, value] of Object.entries(values)) {
+              if (key === 'spotlightMetadata') {
+                edition.spotlightMetadata = {
+                  ...edition.spotlightMetadata,
+                  ...JSON.parse(
+                    parameters.packMetadata ?? parameters.stagingMetadata,
+                  ),
+                };
+              } else if (
+                key === 'draftStagingExpiresAt' &&
+                typeof value === 'function'
+              ) {
+                edition.draftStagingExpiresAt = new Date(Date.now() + 240_000);
+              } else if (value !== undefined) edition[key] = value;
+            }
+            return { affected: 1 };
+          }),
+        };
+        return builder;
+      }),
     };
 
     const mockProposalRepo = {
@@ -226,12 +311,54 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
 
     const mockApprovalRepo = {
       find: jest.fn(() => Promise.resolve(Array.from(approvalsStore.values()))),
-      findOne: jest.fn(({ where }: { where: { id: string } }) =>
-        Promise.resolve(approvalsStore.get(where.id) ?? null),
-      ),
+      findOne: jest.fn(async ({ where }: { where: { id: string } }) => {
+        const row = approvalsStore.get(where.id);
+        return row ? { ...row, payload: { ...row.payload } } : null;
+      }),
       save: jest.fn((req: AgentApprovalRequest) => {
         approvalsStore.set(req.id, req);
         return Promise.resolve(req);
+      }),
+      createQueryBuilder: jest.fn(() => {
+        let values: any;
+        const params: any = {};
+        const builder = {
+          update: jest.fn().mockReturnThis(),
+          setParameter: jest.fn((key, value) => {
+            params[key] = value;
+            return builder;
+          }),
+          set: jest.fn((value) => {
+            values = value;
+            return builder;
+          }),
+          where: jest.fn((_sql, bindings) => {
+            Object.assign(params, bindings);
+            return builder;
+          }),
+          andWhere: jest.fn((_sql, bindings) => {
+            Object.assign(params, bindings);
+            return builder;
+          }),
+          execute: jest.fn(async () => {
+            const edition = Array.from(editionsByWindow.values()).find(
+              (ed) => ed.id === params.editionId,
+            );
+            if (
+              edition?.draftStagingOwner !== params.owner ||
+              !edition?.draftStagingExpiresAt ||
+              edition.draftStagingExpiresAt <= new Date()
+            )
+              return { affected: 0 };
+            const row = approvalsStore.get(params.approvalId);
+            if (!row) return { affected: 0 };
+            Object.assign(row, values, {
+              payload: JSON.parse(params.approvalPayload),
+            });
+            return { affected: 1 };
+          }),
+        };
+        return builder;
       }),
     };
 
@@ -557,6 +684,117 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
         terminalErrorCategory: 'DELTA_REFRESH_ERROR',
       }),
     );
+  });
+
+  it('never stages or changes the edition when generation resolves after timeout', async () => {
+    const generated = await generateNewsletter();
+    let finish!: (value: typeof generated) => void;
+    generateNewsletter.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    service.setStep7bInnerTimeoutMsForTesting(10);
+
+    const result = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(result.starterDraftStatus).toBe('fallback_pack_only');
+    finish(generated);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(upsertSundayDraft).not.toHaveBeenCalled();
+    expect(
+      editionsByWindow.get(windowKey)?.spotlightMetadata?.starterDraftStatus,
+    ).toBe('fallback_pack_only');
+    expect(editionsByWindow.get(windowKey)?.draftStagingOwner).toBeNull();
+  });
+
+  it('aborts the Beehiiv request and fences late results after timeout', async () => {
+    const staged = await upsertSundayDraft();
+    upsertSundayDraft.mockClear();
+    let finish!: (value: typeof staged) => void;
+    let requestSignal!: AbortSignal;
+    upsertSundayDraft.mockImplementationOnce(({ signal }) => {
+      requestSignal = signal;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    service.setStep7bInnerTimeoutMsForTesting(10);
+    const result = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(result.starterDraftStatus).toBe('fallback_pack_only');
+    expect(requestSignal.aborted).toBe(true);
+    finish(staged);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(editionsByWindow.get(windowKey)?.beehiivPostId).toBeUndefined();
+    expect(
+      editionsByWindow.get(windowKey)?.spotlightMetadata?.starterDraftStatus,
+    ).toBe('fallback_pack_only');
+  });
+
+  it('shares a per-edition claim across instances and reloads the saved post on retry', async () => {
+    const generated = await generateNewsletter();
+    generateNewsletter.mockClear();
+    let finish!: (value: typeof generated) => void;
+    generateNewsletter.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const first = service.runDeltaRefresh(windowKey, { skipSourceSync: true });
+    while (!finish) await new Promise((resolve) => setTimeout(resolve, 1));
+    const second = new SundayCatalogIntelligenceWorkflowService(
+      (service as any).weeklyContentBriefService,
+      (service as any).priorWeekRundownService,
+      (service as any).newsletterService,
+      (service as any).beehiivService,
+      mockEditionRepo as any,
+      (service as any).proposalRepository,
+      undefined,
+      (service as any).approvalRepository,
+      undefined,
+      (service as any).agentOpsPersistence,
+      (service as any).artifactStore,
+    );
+    const overlapping = await second.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(overlapping.beehiiv?.action).toBe('skipped');
+    expect(generateNewsletter).toHaveBeenCalledTimes(1);
+    finish(generated);
+    await first;
+    expect(upsertSundayDraft).toHaveBeenCalledTimes(1);
+    await second.runDeltaRefresh(windowKey, { skipSourceSync: true });
+    expect(upsertSundayDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ existingPostId: 'post_sunday_1' }),
+    );
+  });
+
+  it('does not overwrite fallback approval state when an approval read completes after timeout', async () => {
+    const repo = (service as any).approvalRepository;
+    let resume!: () => void;
+    repo.findOne.mockImplementationOnce(
+      ({ where }) =>
+        new Promise((resolve) => {
+          resume = () =>
+            resolve({ ...approvalsStore.get(where.id), payload: {} });
+        }),
+    );
+    service.setStep7bInnerTimeoutMsForTesting(10);
+    const result = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+    expect(result.starterDraftStatus).toBe('fallback_pack_only');
+    resume();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      Array.from(approvalsStore.values())[0].payload.starterDraftStatus,
+    ).toBe('fallback_pack_only');
   });
 
   it('recovers cleanly from Postgres 23505 unique race on newsletter_editions and runs Step 7a source sync deterministically', async () => {

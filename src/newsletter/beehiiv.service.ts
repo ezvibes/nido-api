@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 export interface BeehiivDraftParams {
+  signal?: AbortSignal;
   title: string;
   htmlContent: string;
   blocks?: Array<Record<string, any>>;
@@ -38,6 +39,9 @@ export interface BeehiivDraftResponse {
 }
 
 export interface UpsertSundayDraftParams extends BeehiivDraftParams {
+  createAttemptedAt?: Date | null;
+  beforeCreate?: () => Promise<void>;
+  beforeWrite?: () => Promise<void>;
   windowKey: string;
   existingPostId?: string | null;
   draftStagedAt?: Date | string | null;
@@ -86,6 +90,7 @@ export interface BeehiivPostStats {
 }
 
 export interface BeehiivListPostsParams {
+  signal?: AbortSignal;
   status?: 'draft' | 'confirmed' | 'archived' | 'all';
   limit?: number;
   orderBy?: 'created' | 'publish_date' | 'displayed_date';
@@ -194,6 +199,7 @@ export class BeehiivService {
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
+        signal: params.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -298,6 +304,7 @@ export class BeehiivService {
     try {
       const response = await fetch(endpoint, {
         method: 'PATCH',
+        signal: params.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -360,6 +367,7 @@ export class BeehiivService {
   async upsertSundayDraft(
     params: UpsertSundayDraftParams,
   ): Promise<UpsertSundayDraftResult> {
+    params.signal?.throwIfAborted();
     const contentHash = this.computeContentHash(params.htmlContent);
     let existingPostId = params.existingPostId?.trim() || null;
 
@@ -371,6 +379,7 @@ export class BeehiivService {
           status: 'draft',
           limit: 25,
           publicationId: params.publicationId,
+          signal: params.signal,
         });
         const matched = drafts.find(
           (post) => post.status === 'draft' && post.title === params.title,
@@ -382,17 +391,28 @@ export class BeehiivService {
           existingPostId = matched.id;
         }
       } catch (err) {
-        this.logger.debug(
-          `Skipped Beehiiv draft recovery check for window ${params.windowKey}: ${err instanceof Error ? err.message : String(err)}`,
+        // An unavailable recovery read is not evidence that no remote draft exists.
+        throw new ServiceUnavailableException(
+          `Cannot safely recover Beehiiv draft for ${params.windowKey}; retry after the recovery lookup succeeds.`,
         );
       }
     }
 
+    params.signal?.throwIfAborted();
     if (!existingPostId) {
+      if (params.createAttemptedAt) {
+        throw new ServiceUnavailableException(
+          `A previous Beehiiv creation attempt for ${params.windowKey} has an unknown outcome. Recover/link the existing post before retrying; no second POST was sent.`,
+        );
+      }
+      await params.beforeCreate?.();
+      await params.beforeWrite?.();
+      params.signal?.throwIfAborted();
       const created = await this.createDraftFromHtml(params);
       const baseline = await this.captureRemoteBaseline(
         created,
         params.publicationId,
+        params.signal,
       );
       return {
         action: 'created',
@@ -407,7 +427,12 @@ export class BeehiivService {
       };
     }
 
-    const existing = await this.getPost(existingPostId, params.publicationId);
+    const existing = await this.getPost(
+      existingPostId,
+      params.publicationId,
+      params.signal,
+    );
+    params.signal?.throwIfAborted();
     if (existing.status !== 'draft') {
       return {
         action: 'refused_confirmed',
@@ -437,10 +462,14 @@ export class BeehiivService {
       };
     }
 
+    params.signal?.throwIfAborted();
+    await params.beforeWrite?.();
+    params.signal?.throwIfAborted();
     const updated = await this.updateDraft(existingPostId, params);
     const baseline = await this.captureRemoteBaseline(
       updated,
       params.publicationId,
+      params.signal,
     );
     return {
       action: 'updated',
@@ -483,6 +512,7 @@ export class BeehiivService {
   private async captureRemoteBaseline(
     post: BeehiivDraftResponse,
     publicationId?: string,
+    signal?: AbortSignal,
   ): Promise<{
     remoteContentHash: string | null;
     stagedAt: string | null;
@@ -494,7 +524,7 @@ export class BeehiivService {
 
     if (post.id && (updatedMs === null || !remoteWebHtml)) {
       try {
-        const readback = await this.getPost(post.id, publicationId);
+        const readback = await this.getPost(post.id, publicationId, signal);
         if (updatedMs === null) {
           updatedMs = this.parseBeehiivTimestampMs(readback.updated_at);
         }
@@ -586,6 +616,7 @@ export class BeehiivService {
   async getPost(
     postId: string,
     publicationId?: string,
+    signal?: AbortSignal,
   ): Promise<BeehiivPostDetails> {
     const apiKey = this.configService.get<string>('BEEHIIV_API_KEY')?.trim();
     if (!apiKey) {
@@ -608,6 +639,7 @@ export class BeehiivService {
     try {
       const response = await fetch(endpoint, {
         method: 'GET',
+        signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -683,6 +715,7 @@ export class BeehiivService {
     try {
       const response = await fetch(endpoint, {
         method: 'GET',
+        signal: params.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
