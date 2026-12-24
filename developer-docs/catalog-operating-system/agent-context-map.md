@@ -24,6 +24,10 @@ the behavior is working in the current environment.
 
 ## Task Routing
 
+For user-facing UI, visual design, newsletters, or creative content, also read
+the [EZ Vibes Brand Kit](../brand/brand-kit.md). It is the shared design
+reference, not evidence of deployed behavior.
+
 | Task                                               | Read first                                                                                 | Supporting context                                                                                                 |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | API, Vue, schema, or catalog behavior              | [Feature flywheel](../../.agents/skills/nido-feature-flywheel/SKILL.md)                    | [Admin catalog contract](admin-concert-catalog.md), [test/deploy guide](admin-concert-testing-deployment-guide.md) |
