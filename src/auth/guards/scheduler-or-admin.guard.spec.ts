@@ -103,6 +103,46 @@ describe('SchedulerOrAdminGuard', () => {
     });
   });
 
+  it('rejects a missing Authorization header or missing Bearer token with 401 Unauthorized', async () => {
+    const missingHeader = makeContext({});
+    await expect(guard.canActivate(missingHeader.context)).rejects.toThrow(
+      new UnauthorizedException(
+        'Authorization header or configured scheduler credentials are required.',
+      ),
+    );
+
+    const malformedBearer = makeContext({
+      authorization: 'Bearer   ',
+    });
+    await expect(guard.canActivate(malformedBearer.context)).rejects.toThrow(
+      new UnauthorizedException('Bearer token is missing.'),
+    );
+
+    const nonBearerScheme = makeContext({
+      authorization: 'Basic dXNlcjpwYXNz',
+    });
+    await expect(guard.canActivate(nonBearerScheme.context)).rejects.toThrow(
+      new UnauthorizedException('Bearer token is missing.'),
+    );
+  });
+
+  it('rejects an expired OIDC token with 401 Unauthorized without leaking internal error details', async () => {
+    mockOidcVerifyIdToken.mockRejectedValueOnce(
+      new Error('Token used too late, 1700000000 > 1699999000'),
+    );
+    mockFirebaseVerifyIdToken.mockRejectedValueOnce(
+      new Error('Firebase ID token has expired'),
+    );
+
+    const { context } = makeContext({
+      authorization: 'Bearer expired-oidc-token',
+    });
+
+    await expect(guard.canActivate(context)).rejects.toThrow(
+      new UnauthorizedException('Invalid or expired authentication token.'),
+    );
+  });
+
   it('rejects a wrong-audience OIDC token with 401 without leaking internal error details', async () => {
     mockOidcVerifyIdToken.mockRejectedValueOnce(
       new Error('Wrong recipient, payload audience != requiredAudience'),

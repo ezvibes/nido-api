@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  HttpStatus,
   Optional,
   Param,
   Post,
@@ -11,6 +12,7 @@ import {
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -35,8 +37,18 @@ import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
 import { PriorWeekRundownService } from './prior-week-rundown.service';
 import { EditorialPreferencesService } from './editorial-preferences.service';
-import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
-import { EDITION_WINDOW_KEY_REGEX } from './newsletter-window.util';
+import {
+  SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+  SundayCatalogIntelligenceWorkflowService,
+} from './sunday-catalog-intelligence.workflow';
+import {
+  EDITION_WINDOW_KEY_REGEX,
+  getUpcomingTuesdayWindowKey,
+  resolveCanonicalEditionWindow,
+} from './newsletter-window.util';
+import { WorkflowRunnerService } from '../apis/agents/workflow-runner.service';
+import { WorkflowTasksDispatcherService } from '../apis/agents/workflow-tasks-dispatcher.service';
+import type { AuthenticatedRequest } from '../auth/interfaces/caller-principal.interface';
 import { UpdateFirenzeEditorialPreferencesSchema } from '../contracts/editorial-preferences.contract';
 import { GenerateNewsletterDto } from './dto/generate-newsletter.dto';
 import { GenerateNewsletterResponseDto } from './dto/generate-newsletter-response.dto';
@@ -88,6 +100,13 @@ const DeltaRefreshRequestSchema = z
   })
   .strict();
 
+const SundayPackTriggerRequestSchema = z
+  .object({
+    dryRun: z.boolean().optional(),
+    windowKey: z.string().regex(EDITION_WINDOW_KEY_REGEX).optional(),
+  })
+  .strict();
+
 const StageSocialConceptsRequestSchema = z
   .object({
     daysAhead: z.number().int().optional(),
@@ -127,6 +146,10 @@ export class NewsletterController {
     private readonly editorialPreferencesService?: EditorialPreferencesService,
     @Optional()
     private readonly sundayWorkflowService?: SundayCatalogIntelligenceWorkflowService,
+    @Optional()
+    private readonly workflowRunner?: WorkflowRunnerService,
+    @Optional()
+    private readonly workflowTasksDispatcher?: WorkflowTasksDispatcherService,
   ) {}
 
   @Get('weekly-brief')
@@ -797,6 +820,90 @@ export class NewsletterController {
       dryRun: parsedBody.dryRun,
       initiatedByPrincipal: req?.user?.email || req?.user?.uid || 'admin',
     });
+  }
+
+  @Post('editions/sunday-pack/trigger')
+  @UseGuards(SchedulerOrAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary:
+      'Trigger durable Sunday Catalog Intelligence & Editorial Pack workflow (Google OIDC Scheduler & Admin)',
+  })
+  async triggerSundayPack(
+    @Body() body?: unknown,
+    @Req() req?: AuthenticatedRequest,
+  ) {
+    const parsedBody = this.parseOptionalObjectBody(
+      body,
+      SundayPackTriggerRequestSchema,
+      'sunday-pack/trigger',
+    );
+    const windowKey = parsedBody.windowKey
+      ? resolveCanonicalEditionWindow(parsedBody.windowKey).windowKey
+      : getUpcomingTuesdayWindowKey();
+    const initiatedByPrincipal = req?.callerPrincipal?.identifier ?? null;
+
+    if (parsedBody.dryRun === true) {
+      if (!this.sundayWorkflowService) {
+        throw new ServiceUnavailableException(
+          'SundayCatalogIntelligenceWorkflowService is not configured.',
+        );
+      }
+      const result = await this.sundayWorkflowService.runDeltaRefresh(
+        windowKey,
+        {
+          dryRun: true,
+          skipSourceSync: true,
+          initiatedByPrincipal,
+        },
+      );
+      return {
+        accepted: true,
+        dryRun: true,
+        deduplicated: false,
+        windowKey,
+        workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+        dispatched: false,
+        result,
+      };
+    }
+
+    if (!this.workflowRunner || !this.workflowTasksDispatcher) {
+      throw new ServiceUnavailableException(
+        'Workflow durable dispatch is not configured.',
+      );
+    }
+
+    this.workflowTasksDispatcher.assertConfigured();
+
+    const { deduplicated, run } =
+      await this.workflowRunner.startOrDeduplicateRun({
+        workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+        windowKey,
+        triggerType: 'cron',
+        missionKey: 'NIDO-OPS-001',
+        initiatedByPrincipal,
+        inputSummary: {
+          windowKey,
+          dryRun: false,
+          skipSourceSync: false,
+          forceOverwrite: false,
+        },
+      });
+
+    await this.workflowTasksDispatcher.dispatchRun(run.id);
+
+    return {
+      accepted: true,
+      dryRun: false,
+      deduplicated,
+      runId: run.id,
+      workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+      windowKey,
+      status: run.status,
+      dispatched: true,
+    };
   }
 
   @Post('subscribe')
