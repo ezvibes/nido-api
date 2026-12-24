@@ -16,6 +16,7 @@ import { randomUUID } from 'crypto';
 import { AgentSession } from './entities/agent-session.entity';
 import { AgentMemory } from './entities/agent-memory.entity';
 import { AgentRun } from './entities/agent-run.entity';
+import { AgentApprovalRequest } from './entities/agent-approval-request.entity';
 import { IngestionJob } from '../../ingestion/entities/ingestion-job.entity';
 import { IngestionCandidate } from '../../ingestion/entities/ingestion-candidate.entity';
 import { IngestionStage } from '../../ingestion/interfaces/ingestion-enums';
@@ -390,6 +391,9 @@ export class AgentSupervisorService implements OnModuleInit {
     @Optional()
     @InjectRepository(AgentRun)
     private readonly agentRunRepo?: Repository<AgentRun>,
+    @Optional()
+    @InjectRepository(AgentApprovalRequest)
+    private readonly approvalRepo?: Repository<AgentApprovalRequest>,
   ) {}
 
   onModuleInit(): void {
@@ -753,6 +757,25 @@ export class AgentSupervisorService implements OnModuleInit {
   }
 
   /**
+   * Clears transient in-memory supervisor state for a nested ADK session whose lifecycle
+   * is owned by a parent durable workflow run (suppressNestedRunPersistence: true).
+   */
+  clearNestedLiveSession(sessionId: string, agentKey: string): void {
+    if (!sessionId) {
+      return;
+    }
+    this.liveRuns.delete(sessionId);
+    const liveState = this.liveAgentStates.get(agentKey);
+    if (liveState?.activeTask?.runId === sessionId) {
+      this.liveAgentStates.set(agentKey, {
+        status: 'IDLE',
+        activeTask: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  /**
    * Lifecycle hook when an agent run finishes cleanly or fails.
    */
   recordAgentRunComplete(params: {
@@ -948,40 +971,54 @@ export class AgentSupervisorService implements OnModuleInit {
       memoryStore: 'ok',
     };
 
-    const [durableAgentRuns, rawSessions, ingestionRuns, actionItems] =
-      await Promise.all([
-        this.loadRecentDurableAgentRuns().catch((err) => {
-          this.logger.warn(`Failed to query agent_runs: ${String(err)}`);
-          warnings.push(
-            'Durable agent_runs telemetry temporarily unavailable.',
-          );
-          return [] as AgentRun[];
-        }),
-        this.loadRecentAdkSessions().catch((err) => {
-          this.logger.warn(`Failed to query agent_sessions: ${String(err)}`);
-          sources.agentSessions = 'unavailable';
-          warnings.push('ADK session table temporarily unavailable.');
-          return [] as AgentSession[];
-        }),
-        this.loadPersistedIngestionRuns().catch((err) => {
-          this.logger.warn(`Failed to query ingestion_jobs: ${String(err)}`);
-          sources.ingestionPipeline = 'unavailable';
-          warnings.push('Ingestion job telemetry temporarily unavailable.');
-          return [] as AgentRunRecord[];
-        }),
-        this.getActionItems({ fixture: 'false' }).catch((err) => {
-          this.logger.warn(`Failed to query action items: ${String(err)}`);
-          sources.ingestionPipeline = 'unavailable';
-          warnings.push('Action item queue partially unavailable.');
-          return [] as AgentActionItem[];
-        }),
-      ]);
+    const [
+      durableAgentRuns,
+      rawSessions,
+      ingestionRuns,
+      actionItems,
+      pendingApprovalRequests,
+    ] = await Promise.all([
+      this.loadRecentDurableAgentRuns().catch((err) => {
+        this.logger.warn(`Failed to query agent_runs: ${String(err)}`);
+        warnings.push('Durable agent_runs telemetry temporarily unavailable.');
+        return [] as AgentRun[];
+      }),
+      this.loadRecentAdkSessions().catch((err) => {
+        this.logger.warn(`Failed to query agent_sessions: ${String(err)}`);
+        sources.agentSessions = 'unavailable';
+        warnings.push('ADK session table temporarily unavailable.');
+        return [] as AgentSession[];
+      }),
+      this.loadPersistedIngestionRuns().catch((err) => {
+        this.logger.warn(`Failed to query ingestion_jobs: ${String(err)}`);
+        sources.ingestionPipeline = 'unavailable';
+        warnings.push('Ingestion job telemetry temporarily unavailable.');
+        return [] as AgentRunRecord[];
+      }),
+      this.getActionItems({ fixture: 'false' }).catch((err) => {
+        this.logger.warn(`Failed to query action items: ${String(err)}`);
+        sources.ingestionPipeline = 'unavailable';
+        warnings.push('Action item queue partially unavailable.');
+        return [] as AgentActionItem[];
+      }),
+      this.loadPendingApprovalRequests().catch((err) => {
+        this.logger.warn(
+          `Failed to query agent_approval_requests: ${String(err)}`,
+        );
+        warnings.push(
+          'Persisted agent_approval_requests queue temporarily unavailable.',
+        );
+        return [] as AgentApprovalRequest[];
+      }),
+    ]);
 
     const durableRunsBySessionId = new Map<string, AgentRun>();
+    const linkedSessionToDurableRunId = new Map<string, string>();
     for (const durableRun of durableAgentRuns) {
       const linkedSessionId = this.extractSessionIdFromDurableRun(durableRun);
       if (linkedSessionId && !durableRunsBySessionId.has(linkedSessionId)) {
         durableRunsBySessionId.set(linkedSessionId, durableRun);
+        linkedSessionToDurableRunId.set(linkedSessionId, durableRun.id);
       }
     }
 
@@ -997,7 +1034,7 @@ export class AgentSupervisorService implements OnModuleInit {
     );
 
     // Merge persisted durable runs, ADK sessions, and ingestion jobs, then overlay live in-memory runs
-    // without clobbering measured durable telemetry if a live record has not yet captured usage.
+    // without clobbering measured durable telemetry or resurrecting completed durable runs as 'running'.
     const runMap = new Map<string, AgentRunRecord>();
     for (const run of [
       ...standaloneDurableRuns,
@@ -1006,20 +1043,57 @@ export class AgentSupervisorService implements OnModuleInit {
     ]) {
       runMap.set(run.id, run);
     }
+    const isTerminalOrWaiting = (status: AgentRunStatus): boolean =>
+      status === 'succeeded' ||
+      status === 'waiting_for_approval' ||
+      status === 'failed' ||
+      status === 'cancelled';
+
+    const staleLiveRunsToPrune: Array<{ id: string; agentKey: string }> = [];
     for (const [id, liveRun] of this.liveRuns.entries()) {
-      const persisted = runMap.get(id);
+      const targetId = linkedSessionToDurableRunId.get(id) ?? id;
+      const persisted = runMap.get(targetId);
       if (persisted) {
-        const mergedRun: AgentRunRecord = {
-          ...liveRun,
-          inputTokens: liveRun.inputTokens ?? persisted.inputTokens,
-          cachedInputTokens:
-            liveRun.cachedInputTokens ?? persisted.cachedInputTokens ?? null,
-          cacheHitPercent:
-            liveRun.cacheHitPercent ?? persisted.cacheHitPercent ?? null,
-          outputTokens: liveRun.outputTokens ?? persisted.outputTokens,
-          estimatedCostUsd:
-            liveRun.estimatedCostUsd ?? persisted.estimatedCostUsd,
-        };
+        const keepPersistedLifecycle =
+          isTerminalOrWaiting(persisted.status) && liveRun.status === 'running';
+        if (
+          linkedSessionToDurableRunId.has(id) &&
+          isTerminalOrWaiting(persisted.status)
+        ) {
+          staleLiveRunsToPrune.push({ id, agentKey: liveRun.agentKey });
+        }
+        const mergedRun: AgentRunRecord = keepPersistedLifecycle
+          ? {
+              ...persisted,
+              inputTokens: persisted.inputTokens ?? liveRun.inputTokens,
+              cachedInputTokens:
+                persisted.cachedInputTokens ??
+                liveRun.cachedInputTokens ??
+                null,
+              cacheHitPercent:
+                persisted.cacheHitPercent ?? liveRun.cacheHitPercent ?? null,
+              outputTokens: persisted.outputTokens ?? liveRun.outputTokens,
+              estimatedCostUsd:
+                persisted.estimatedCostUsd ?? liveRun.estimatedCostUsd,
+              events:
+                persisted.events.length > 0 ? persisted.events : liveRun.events,
+            }
+          : {
+              ...liveRun,
+              id: targetId,
+              workflow: persisted.workflow || liveRun.workflow,
+              missionKey: persisted.missionKey ?? liveRun.missionKey,
+              inputTokens: liveRun.inputTokens ?? persisted.inputTokens,
+              cachedInputTokens:
+                liveRun.cachedInputTokens ??
+                persisted.cachedInputTokens ??
+                null,
+              cacheHitPercent:
+                liveRun.cacheHitPercent ?? persisted.cacheHitPercent ?? null,
+              outputTokens: liveRun.outputTokens ?? persisted.outputTokens,
+              estimatedCostUsd:
+                liveRun.estimatedCostUsd ?? persisted.estimatedCostUsd,
+            };
         if (
           mergedRun.cacheHitPercent === null &&
           typeof mergedRun.inputTokens === 'number' &&
@@ -1030,10 +1104,13 @@ export class AgentSupervisorService implements OnModuleInit {
             cachedInputTokens: mergedRun.cachedInputTokens,
           });
         }
-        runMap.set(id, mergedRun);
+        runMap.set(targetId, mergedRun);
       } else {
         runMap.set(id, liveRun);
       }
+    }
+    for (const stale of staleLiveRunsToPrune) {
+      this.clearNestedLiveSession(stale.id, stale.agentKey);
     }
 
     const allRuns = Array.from(runMap.values()).sort(
@@ -1071,7 +1148,18 @@ export class AgentSupervisorService implements OnModuleInit {
           const recentFailedRun =
             agentRuns[0]?.status === 'failed' ? agentRuns[0] : undefined;
 
-          if (liveState?.status === 'RUNNING' && liveState.activeTask) {
+          const liveTaskRunId = liveState?.activeTask?.runId;
+          const resolvedLiveRun = liveTaskRunId
+            ? runMap.get(
+                linkedSessionToDurableRunId.get(liveTaskRunId) ?? liveTaskRunId,
+              )
+            : undefined;
+          const liveStateIsActuallyRunning =
+            liveState?.status === 'RUNNING' &&
+            Boolean(liveState.activeTask) &&
+            (!resolvedLiveRun || resolvedLiveRun.status === 'running');
+
+          if (liveStateIsActuallyRunning && liveState?.activeTask) {
             status = 'RUNNING';
             currentTask = {
               ...liveState.activeTask,
@@ -1176,6 +1264,7 @@ export class AgentSupervisorService implements OnModuleInit {
     const summary = this.computeSummaryMetrics({
       runs: allRuns,
       actionItems,
+      pendingApprovalRequests,
       fixtureMode: false,
       sources,
       warnings,
@@ -2030,6 +2119,17 @@ export class AgentSupervisorService implements OnModuleInit {
     });
   }
 
+  private async loadPendingApprovalRequests(): Promise<AgentApprovalRequest[]> {
+    if (!this.approvalRepo) {
+      return [];
+    }
+    return this.approvalRepo.find({
+      where: { status: 'pending' },
+      order: { createdAt: 'ASC' },
+      take: 100,
+    });
+  }
+
   private extractSessionIdFromDurableRun(run: AgentRun): string | null {
     if (
       typeof run.externalEvidenceRef === 'string' &&
@@ -2043,6 +2143,24 @@ export class AgentSupervisorService implements OnModuleInit {
     const summarySessionId = run.inputSummary?.sessionId;
     if (typeof summarySessionId === 'string' && summarySessionId.trim()) {
       return summarySessionId.trim();
+    }
+    const outputAdkSessionId =
+      run.outputSummary?.adkSessionId ?? run.outputSummary?.sessionId;
+    if (typeof outputAdkSessionId === 'string' && outputAdkSessionId.trim()) {
+      return outputAdkSessionId.trim();
+    }
+    if (run.stepCheckpoints && typeof run.stepCheckpoints === 'object') {
+      for (const checkpoint of Object.values(run.stepCheckpoints)) {
+        const output = (checkpoint as { output?: Record<string, unknown> })
+          ?.output;
+        const checkpointSessionId = output?.adkSessionId ?? output?.sessionId;
+        if (
+          typeof checkpointSessionId === 'string' &&
+          checkpointSessionId.trim()
+        ) {
+          return checkpointSessionId.trim();
+        }
+      }
     }
     return null;
   }
@@ -2156,38 +2274,56 @@ export class AgentSupervisorService implements OnModuleInit {
       }
 
       const startedAt =
-        session.createdAt instanceof Date
-          ? session.createdAt.toISOString()
-          : new Date().toISOString();
+        linkedRun?.startedAt instanceof Date
+          ? linkedRun.startedAt.toISOString()
+          : linkedRun?.createdAt instanceof Date
+            ? linkedRun.createdAt.toISOString()
+            : session.createdAt instanceof Date
+              ? session.createdAt.toISOString()
+              : new Date().toISOString();
       const updatedAt =
-        session.updatedAt instanceof Date
-          ? session.updatedAt.toISOString()
-          : startedAt;
+        linkedRun?.updatedAt instanceof Date
+          ? linkedRun.updatedAt.toISOString()
+          : session.updatedAt instanceof Date
+            ? session.updatedAt.toISOString()
+            : startedAt;
+      const completedAt = linkedRun
+        ? linkedRun.completedAt instanceof Date
+          ? linkedRun.completedAt.toISOString()
+          : null
+        : updatedAt;
       const durationMs = Math.max(
         1200,
-        new Date(updatedAt).getTime() - new Date(startedAt).getTime(),
+        new Date(completedAt ?? updatedAt).getTime() -
+          new Date(startedAt).getTime(),
       );
 
       const resolvedModel =
         linkedRun?.usageTotals?.modelName || configuredModel;
+      const logicalRunId = linkedRun ? linkedRun.id : session.id;
       const record: AgentRunRecord = {
-        id: session.id,
-        agentKey: spec.key,
+        id: logicalRunId,
+        agentKey: linkedRun?.agentKey || spec.key,
         agentName: spec.name,
         workflow:
           linkedRun?.workflowId || 'Weekly Top Picks Curation (@google/adk)',
         missionKey: linkedRun?.missionKey || 'NIDO-001',
-        title: `Firenze Newsletter Curation (${session.appName})`,
+        title: linkedRun?.workflowId
+          ? `${spec.name}: ${linkedRun.workflowId}`
+          : `Firenze Newsletter Curation (${session.appName})`,
         status: linkedRun?.status || 'succeeded',
         isStale: false,
-        initiator: String(this.sanitizeMetadata(session.userId) || 'admin'),
+        initiator: String(
+          this.sanitizeMetadata(
+            linkedRun?.initiatedByPrincipal ||
+              linkedRun?.triggerType ||
+              session.userId,
+          ) || 'admin',
+        ),
         model: resolvedModel,
         startedAt,
         updatedAt,
-        completedAt:
-          linkedRun?.completedAt instanceof Date
-            ? linkedRun.completedAt.toISOString()
-            : updatedAt,
+        completedAt,
         durationMs,
         modelCalls: Math.max(1, modelCalls),
         toolCalls,
@@ -2196,8 +2332,18 @@ export class AgentSupervisorService implements OnModuleInit {
         cacheHitPercent: null,
         outputTokens: null,
         estimatedCostUsd: null,
-        inputSummary: `Session ${session.id.slice(0, 8)} initialized for ${session.appName}`,
-        outputSummary: lastTextSummary,
+        inputSummary: linkedRun?.inputSummary
+          ? String(
+              this.sanitizeMetadata(JSON.stringify(linkedRun.inputSummary)) ||
+                '{}',
+            )
+          : `Session ${session.id.slice(0, 8)} initialized for ${session.appName}`,
+        outputSummary: linkedRun?.outputSummary
+          ? String(
+              this.sanitizeMetadata(JSON.stringify(linkedRun.outputSummary)) ||
+                lastTextSummary,
+            )
+          : lastTextSummary,
         errorCategory: linkedRun?.terminalErrorCategory ?? null,
         evidenceLinks: [
           { label: 'Weekly Top Picks Studio', url: '/admin/weekly-picks' },
@@ -2495,9 +2641,39 @@ export class AgentSupervisorService implements OnModuleInit {
     });
   }
 
+  private resolveDeploymentEnvironment(): string {
+    const explicit =
+      this.configService.get<string>('DEPLOY_ENV')?.trim() ||
+      this.configService.get<string>('APP_ENV')?.trim() ||
+      this.configService.get<string>('NIDO_ENV')?.trim();
+    if (explicit) {
+      return explicit.toLowerCase();
+    }
+
+    const firebaseProjectId =
+      this.configService.get<string>('FIREBASE_PROJECT_ID')?.trim() ||
+      this.configService.get<string>('GCP_PROJECT_ID')?.trim() ||
+      '';
+    const publicWebOrigin =
+      this.configService.get<string>('PUBLIC_WEB_ORIGIN')?.trim() || '';
+
+    if (
+      firebaseProjectId === 'nido-api-9ed65' ||
+      publicWebOrigin.includes('nido-api-9ed65')
+    ) {
+      return 'dev';
+    }
+    if (publicWebOrigin.includes('nido.ezvibes.us')) {
+      return 'prod';
+    }
+
+    return this.configService.get<string>('NODE_ENV')?.trim() || 'development';
+  }
+
   private computeSummaryMetrics(params: {
     runs: AgentRunRecord[];
     actionItems: AgentActionItem[];
+    pendingApprovalRequests?: AgentApprovalRequest[];
     fixtureMode: boolean;
     sources: AgentSupervisorSummaryMetrics['freshness']['sources'];
     warnings: string[];
@@ -2556,11 +2732,31 @@ export class AgentSupervisorService implements OnModuleInit {
     const pendingActions = params.actionItems.filter(
       (a) => a.status === 'pending',
     );
+    const pendingActionRunIds = new Set(
+      pendingActions
+        .map((a) => a.runId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const additionalPersistedApprovals = (
+      params.pendingApprovalRequests ?? []
+    ).filter((req) => !req.runId || !pendingActionRunIds.has(req.runId));
+    const totalWaitingForApproval =
+      pendingActions.length + additionalPersistedApprovals.length;
 
+    const approvalAgesMinutes: number[] = [
+      ...pendingActions.map((a) => a.ageMinutes),
+      ...additionalPersistedApprovals.map((req) => {
+        const createdMs =
+          req.createdAt instanceof Date
+            ? req.createdAt.getTime()
+            : Date.parse(String(req.createdAt));
+        return Number.isFinite(createdMs)
+          ? Math.max(0, Math.round((now - createdMs) / 60_000))
+          : 0;
+      }),
+    ];
     const oldestApprovalAgeMinutes =
-      pendingActions.length > 0
-        ? Math.max(...pendingActions.map((a) => a.ageMinutes))
-        : null;
+      approvalAgesMinutes.length > 0 ? Math.max(...approvalAgesMinutes) : null;
 
     const modelCalls24h = runs24h.reduce((sum, r) => sum + r.modelCalls, 0);
     const toolCalls24h = runs24h.reduce((sum, r) => sum + r.toolCalls, 0);
@@ -2608,7 +2804,7 @@ export class AgentSupervisorService implements OnModuleInit {
     );
 
     return {
-      environment: this.configService.get<string>('NODE_ENV') || 'development',
+      environment: this.resolveDeploymentEnvironment(),
       generatedAt: new Date(now).toISOString(),
       fixtureMode: params.fixtureMode,
       freshness: {
@@ -2619,8 +2815,8 @@ export class AgentSupervisorService implements OnModuleInit {
       },
       kpis: {
         activeRuns,
-        waitingForApproval: pendingActions.length,
-        attentionCount: pendingActions.length + failedRuns7d + staleRuns,
+        waitingForApproval: totalWaitingForApproval,
+        attentionCount: totalWaitingForApproval + failedRuns7d + staleRuns,
         staleRuns,
         completionRate24h,
         completionRate7d,

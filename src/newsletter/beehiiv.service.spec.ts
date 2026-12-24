@@ -180,6 +180,37 @@ describe('BeehiivService', () => {
       expect(parsedBody.body_content).toBeUndefined();
     });
 
+    it('omits post_template_id by default when neither params.postTemplateId nor BEEHIIV_POST_TEMPLATE_ID is configured (#279)', async () => {
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'BEEHIIV_API_KEY') return 'test-beehiiv-key';
+        if (key === 'BEEHIIV_PUBLICATION_ID') return 'pub_12345';
+        return null;
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_no_template_1',
+            title: 'Clean Draft Without Template',
+            status: 'draft',
+            created: 1798459200,
+          },
+        }),
+      });
+
+      const result = await service.createDraftFromHtml({
+        title: 'Clean Draft Without Template',
+        htmlContent: '<h1>Clean Copy</h1><p>No April template bleed.</p>',
+      });
+
+      const parsedBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(parsedBody.post_template_id).toBeUndefined();
+      expect(parsedBody.body_content).toBe(
+        '<h1>Clean Copy</h1><p>No April template bleed.</p>',
+      );
+      expect(result.id).toBe('post_no_template_1');
+    });
+
     it('should handle Beehiiv API errors gracefully', async () => {
       mockFetch.mockResolvedValue({
         ok: false,
@@ -670,7 +701,10 @@ describe('BeehiivService', () => {
       expect(res.postId).toBe('post_sunday_1');
       expect(res.stagedAt).toBe(serverUpdatedAt);
       expect(res.remoteContentHash).toBe(
-        service.computeContentHash(templateWrappedHtml),
+        service.computeRemoteDraftSnapshotHash({
+          title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+          content: { free: { web: templateWrappedHtml } },
+        }),
       );
       expect(mockFetch).toHaveBeenCalledTimes(3);
       expect(mockFetch.mock.calls[1][1].method).toBe('POST');
@@ -757,7 +791,10 @@ describe('BeehiivService', () => {
       const stagedAt = '2026-04-19T12:00:00.000Z';
       const templateWrappedHtml =
         '<section class="beehiiv-wrapper"><h1>Draft</h1></section>';
-      const remoteHash = service.computeContentHash(templateWrappedHtml);
+      const remoteHash = service.computeRemoteDraftSnapshotHash({
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks',
+        content: { free: { web: templateWrappedHtml } },
+      });
       const updatedTemplateHtml =
         '<section class="beehiiv-wrapper"><h1>Refreshed</h1></section>';
 
@@ -801,7 +838,10 @@ describe('BeehiivService', () => {
       expect(res.action).toBe('updated');
       expect(res.conflict).toBe(false);
       expect(res.remoteContentHash).toBe(
-        service.computeContentHash(updatedTemplateHtml),
+        service.computeRemoteDraftSnapshotHash({
+          title: '[SUNDAY DRAFT] Monday Refresh',
+          content: { free: { web: updatedTemplateHtml } },
+        }),
       );
       expect(mockFetch.mock.calls[1][1].method).toBe('PATCH');
     });
@@ -977,6 +1017,266 @@ describe('BeehiivService', () => {
         email_subject_line: 'Updated Subject',
         email_preview_text: 'Updated Preview',
       });
+    });
+
+    it('captures remote snapshot hash via bounded readback when live Beehiiv omits updated_at, allows unedited repeat PATCH, and blocks body/metadata edits (#279)', async () => {
+      service.setReadbackRetryDelaysMsForTesting([0, 0]);
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'BEEHIIV_API_KEY') return 'test-beehiiv-key';
+        if (key === 'BEEHIIV_PUBLICATION_ID') return 'pub_12345';
+        // Explicitly unconfigured so no stale template is attached
+        return null;
+      });
+
+      // Representative redacted live Beehiiv POST /posts response (no updated_at, no content.free.web yet)
+      const livePostCreateFixture = {
+        id: 'post_live_279',
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Dec 29 – Jan 5',
+        subtitle: null,
+        subject_line: 'EZ Vibes Top Picks: Dec 29 – Jan 5',
+        preview_text: '6 approved NC shows for Dec 29 – Jan 5',
+        status: 'draft',
+        created: 1798459200,
+        web_url: 'https://ezvibes.beehiiv.com/p/sunday-draft-dec-29',
+      };
+
+      const renderedBodyHtml =
+        '<div id="content-blocks"><h1>EZ Vibes Top Picks</h1><p>Dr. Bacon at The Pour House</p></div>';
+
+      // Representative redacted live Beehiiv GET /posts/{id}?expand[]=free_web_content (NO updated_at)
+      const liveGetPostFixture = {
+        ...livePostCreateFixture,
+        content: {
+          free: {
+            web: renderedBodyHtml,
+          },
+        },
+      };
+
+      // 1) Initial create: listPosts -> POST -> getPost (initially empty web) -> retry getPost (populated web)
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: livePostCreateFixture }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: { ...livePostCreateFixture, content: { free: { web: '' } } },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: liveGetPostFixture }),
+        });
+
+      const created = await service.upsertSundayDraft({
+        windowKey: '2026-12-29',
+        title: livePostCreateFixture.title,
+        subjectLine: livePostCreateFixture.subject_line,
+        previewText: livePostCreateFixture.preview_text,
+        htmlContent:
+          '<h1>EZ Vibes Top Picks</h1><p>Dr. Bacon at The Pour House</p>',
+      });
+
+      expect(created.action).toBe('created');
+      expect(created.postId).toBe('post_live_279');
+      expect(created.remoteContentHash).toBe(
+        service.computeRemoteDraftSnapshotHash(liveGetPostFixture),
+      );
+      expect(created.stagedAt).toBe(new Date(1798459200 * 1000).toISOString());
+      // Verify POST omitted stale default template
+      const createPayload = JSON.parse(mockFetch.mock.calls[1][1].body);
+      expect(createPayload.post_template_id).toBeUndefined();
+
+      // 2) Unedited repeat upsertSundayDraft (forceOverwrite: false, NO updated_at) -> matches snapshot & PATCHes cleanly
+      const refreshedRenderedHtml =
+        '<div id="content-blocks"><h1>EZ Vibes Top Picks</h1><p>Dr. Bacon + Yarn</p></div>';
+      const livePatchFixture = {
+        ...livePostCreateFixture,
+        content: { free: { web: refreshedRenderedHtml } },
+      };
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: liveGetPostFixture }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: livePatchFixture }),
+        })
+        // Single readback check because PATCH response omitted updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: livePatchFixture }),
+        });
+
+      const updated = await service.upsertSundayDraft({
+        windowKey: '2026-12-29',
+        existingPostId: 'post_live_279',
+        draftStagedAt: created.stagedAt,
+        lastStagedRemoteContentHash: created.remoteContentHash,
+        forceOverwrite: false,
+        title: livePostCreateFixture.title,
+        subjectLine: livePostCreateFixture.subject_line,
+        previewText: livePostCreateFixture.preview_text,
+        htmlContent: '<h1>EZ Vibes Top Picks</h1><p>Dr. Bacon + Yarn</p>',
+      });
+
+      expect(updated.action).toBe('updated');
+      expect(updated.conflict).toBe(false);
+      expect(updated.postId).toBe('post_live_279');
+      expect(updated.remoteContentHash).toBe(
+        service.computeRemoteDraftSnapshotHash(livePatchFixture),
+      );
+      expect(mockFetch.mock.calls[5][1].method).toBe('PATCH');
+
+      // 3) Real manual body edit in Beehiiv (still NO updated_at) -> blocked
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            ...livePatchFixture,
+            content: {
+              free: {
+                web: '<div id="content-blocks"><h1>EZ Vibes Top Picks</h1><p>Camille custom intro</p></div>',
+              },
+            },
+          },
+        }),
+      });
+
+      const bodyConflict = await service.upsertSundayDraft({
+        windowKey: '2026-12-29',
+        existingPostId: 'post_live_279',
+        draftStagedAt: updated.stagedAt,
+        lastStagedRemoteContentHash: updated.remoteContentHash,
+        forceOverwrite: false,
+        title: livePostCreateFixture.title,
+        htmlContent: '<h1>Refreshed again</h1>',
+      });
+
+      expect(bodyConflict.action).toBe('conflict_external_edit');
+      expect(bodyConflict.conflict).toBe(true);
+
+      // 4) Real manual metadata edit (subject_line changed in Beehiiv, identical body HTML, NO updated_at) -> blocked
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            ...livePatchFixture,
+            subject_line: 'Evan Hand-Crafted Subject Line',
+          },
+        }),
+      });
+
+      const metadataConflict = await service.upsertSundayDraft({
+        windowKey: '2026-12-29',
+        existingPostId: 'post_live_279',
+        draftStagedAt: updated.stagedAt,
+        lastStagedRemoteContentHash: updated.remoteContentHash,
+        forceOverwrite: false,
+        title: livePostCreateFixture.title,
+        htmlContent: '<h1>Refreshed again</h1>',
+      });
+
+      expect(metadataConflict.action).toBe('conflict_external_edit');
+      expect(metadataConflict.conflict).toBe(true);
+
+      // 5) Missing baseline (empty content.free.web and NO updated_at) -> still fails closed
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            ...livePostCreateFixture,
+            content: { free: { web: '' } },
+          },
+        }),
+      });
+
+      const missingBaselineConflict = await service.upsertSundayDraft({
+        windowKey: '2026-12-29',
+        existingPostId: 'post_live_279',
+        draftStagedAt: updated.stagedAt,
+        lastStagedRemoteContentHash: updated.remoteContentHash,
+        forceOverwrite: false,
+        title: livePostCreateFixture.title,
+        htmlContent: '<h1>Refreshed again</h1>',
+      });
+
+      expect(missingBaselineConflict.action).toBe('conflict_external_edit');
+      expect(missingBaselineConflict.conflict).toBe(true);
+    });
+
+    it('prefers readback.updated_at over fallback post.created on PATCH when PATCH omits updated_at (#279)', async () => {
+      service.setReadbackRetryDelaysMsForTesting([0, 0]);
+      const sundayCreatedSec = Math.floor(
+        Date.parse('2026-04-19T12:00:00.000Z') / 1000,
+      );
+      const mondayUpdatedIso = '2026-04-20T14:30:00.000Z';
+      const initialBody = '<div><h1>Sunday Draft</h1></div>';
+      const refreshedBody = '<div><h1>Monday Refresh</h1></div>';
+      const initialHash = service.computeRemoteDraftSnapshotHash({
+        title: '[SUNDAY DRAFT] Apr 21',
+        content: { free: { web: initialBody } },
+      });
+
+      mockFetch
+        // 1. Pre-PATCH getPost inspection
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              content: { free: { web: initialBody } },
+            },
+          }),
+        })
+        // 2. PATCH returns created: Sunday and content.free.web, but omits updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              content: { free: { web: refreshedBody } },
+            },
+          }),
+        })
+        // 3. Readback getPost returns Monday updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              updated_at: mondayUpdatedIso,
+              content: { free: { web: refreshedBody } },
+            },
+          }),
+        });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_patch_ts_1',
+        draftStagedAt: '2026-04-19T12:00:00.000Z',
+        lastStagedRemoteContentHash: initialHash,
+        title: '[SUNDAY DRAFT] Apr 21',
+        htmlContent: '<h1>Monday Refresh</h1>',
+      });
+
+      expect(res.action).toBe('updated');
+      expect(res.stagedAt).toBe(mondayUpdatedIso);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
     });
   });
 

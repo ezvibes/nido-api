@@ -23,10 +23,13 @@ export interface BeehiivDraftParams {
 export interface BeehiivDraftResponse {
   id: string;
   title: string;
-  subtitle?: string;
+  subtitle?: string | null;
+  subject_line?: string | null;
+  preview_text?: string | null;
   status: string;
   web_url?: string;
   edit_url?: string;
+  created?: number | string;
   created_at?: number | string;
   updated_at?: number | string;
   content?: {
@@ -67,6 +70,13 @@ export interface UpsertSundayDraftResult {
   message: string;
 }
 
+/**
+ * @deprecated Retained only for historical reference (Issue #279).
+ * `Top Picks Master Template` contains stale April 2026 show blocks that Beehiiv prepends
+ * ahead of `body_content`. `createDraftFromHtml` no longer defaults to this template ID;
+ * pass `params.postTemplateId` or configure `BEEHIIV_POST_TEMPLATE_ID` explicitly when using
+ * a verified blank delivery shell.
+ */
 export const DEFAULT_BEEHIIV_POST_TEMPLATE_ID =
   'post_template_8ab6a846-90c0-4a8a-8445-713dc8174a18';
 
@@ -101,9 +111,12 @@ export interface BeehiivListPostsParams {
 export interface BeehiivPostDetails {
   id: string;
   title: string;
-  subtitle?: string;
+  subtitle?: string | null;
+  subject_line?: string | null;
+  preview_text?: string | null;
   status: string;
   web_url?: string;
+  created?: number | string;
   publish_date?: number;
   updated_at?: number | string;
   content?: {
@@ -125,11 +138,20 @@ export interface BeehiivSubscriptionResponse {
 @Injectable()
 export class BeehiivService {
   private readonly logger = new Logger(BeehiivService.name);
+  private readbackRetryDelaysMs: number[] = [250, 500];
 
   constructor(private readonly configService: ConfigService) {}
 
   /**
-   * Pushes generated HTML newsletter content to Beehiiv API v2 as a template-based draft.
+   * Test hook to override readback retry delays without wall-clock sleeps.
+   */
+  setReadbackRetryDelaysMsForTesting(delaysMs: number[]): void {
+    this.readbackRetryDelaysMs = delaysMs;
+  }
+
+  /**
+   * Pushes generated HTML newsletter content to Beehiiv API v2 as a draft.
+   * Only attaches `post_template_id` when explicitly passed or configured via `BEEHIIV_POST_TEMPLATE_ID`.
    */
   async createDraftFromHtml(
     params: BeehiivDraftParams,
@@ -151,9 +173,9 @@ export class BeehiivService {
     }
 
     const postTemplateId =
-      params.postTemplateId ||
+      params.postTemplateId?.trim() ||
       this.configService.get<string>('BEEHIIV_POST_TEMPLATE_ID')?.trim() ||
-      DEFAULT_BEEHIIV_POST_TEMPLATE_ID;
+      undefined;
 
     const endpoint = `https://api.beehiiv.com/v2/publications/${encodeURIComponent(publicationId)}/posts`;
 
@@ -230,10 +252,19 @@ export class BeehiivService {
         id: draftData.id,
         title: draftData.title,
         subtitle: draftData.subtitle,
+        ...(draftData.subject_line !== undefined
+          ? { subject_line: draftData.subject_line }
+          : {}),
+        ...(draftData.preview_text !== undefined
+          ? { preview_text: draftData.preview_text }
+          : {}),
         status: draftData.status,
         web_url: draftData.web_url,
         edit_url: `https://app.beehiiv.com/posts/${encodeURIComponent(rawPostUuid)}/edit`,
-        created_at: draftData.created_at,
+        ...(draftData.created !== undefined
+          ? { created: draftData.created }
+          : {}),
+        created_at: draftData.created_at ?? draftData.created,
         ...(draftData.updated_at !== undefined
           ? { updated_at: draftData.updated_at }
           : {}),
@@ -331,10 +362,19 @@ export class BeehiivService {
         id: resolvedId,
         title: draftData.title || params.title,
         subtitle: draftData.subtitle,
+        ...(draftData.subject_line !== undefined
+          ? { subject_line: draftData.subject_line }
+          : {}),
+        ...(draftData.preview_text !== undefined
+          ? { preview_text: draftData.preview_text }
+          : {}),
         status: draftData.status || 'draft',
         web_url: draftData.web_url,
         edit_url: `https://app.beehiiv.com/posts/${encodeURIComponent(rawPostUuid)}/edit`,
-        created_at: draftData.created_at,
+        ...(draftData.created !== undefined
+          ? { created: draftData.created }
+          : {}),
+        created_at: draftData.created_at ?? draftData.created,
         ...(draftData.updated_at !== undefined
           ? { updated_at: draftData.updated_at }
           : {}),
@@ -490,6 +530,58 @@ export class BeehiivService {
       .digest('hex');
   }
 
+  /**
+   * Computes a canonical SHA-256 snapshot hash over Beehiiv's rendered remote body HTML
+   * and editable metadata fields (`title`, `subtitle`, `subject_line`, `preview_text`).
+   * Returns `null` when rendered remote body HTML is absent (never substitutes local HTML).
+   */
+  computeRemoteDraftSnapshotHash(
+    post: Pick<
+      BeehiivPostDetails,
+      'title' | 'subtitle' | 'subject_line' | 'preview_text' | 'content'
+    >,
+  ): string | null {
+    const remoteBody =
+      post.content?.free?.web?.trim() ||
+      post.content?.free?.email?.trim() ||
+      '';
+    if (!remoteBody) {
+      return null;
+    }
+    const snapshot = {
+      bodySha256: this.computeContentHash(remoteBody),
+      title: (post.title || '').trim(),
+      subtitle: (post.subtitle || '').trim(),
+      subjectLine: (post.subject_line || '').trim(),
+      previewText: (post.preview_text || '').trim(),
+    };
+    return createHash('sha256')
+      .update(JSON.stringify(snapshot), 'utf8')
+      .digest('hex');
+  }
+
+  private delayWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) {
+      signal?.throwIfAborted();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('Aborted'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new Error('Aborted'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   private parseBeehiivTimestampMs(raw: unknown): number | null {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
       return raw > 1e12 ? raw : raw * 1000;
@@ -513,36 +605,67 @@ export class BeehiivService {
     post: BeehiivDraftResponse,
     publicationId?: string,
     signal?: AbortSignal,
+    options?: { retryDelaysMs?: number[] },
   ): Promise<{
     remoteContentHash: string | null;
     stagedAt: string | null;
   }> {
-    let updatedMs =
-      this.parseBeehiivTimestampMs(post.updated_at) ??
-      this.parseBeehiivTimestampMs(post.created_at);
-    let remoteWebHtml = post.content?.free?.web?.trim() || null;
+    let effectivePost: Pick<
+      BeehiivPostDetails,
+      'title' | 'subtitle' | 'subject_line' | 'preview_text' | 'content'
+    > = post;
+    let remoteContentHash = this.computeRemoteDraftSnapshotHash(effectivePost);
+    let explicitUpdatedMs = this.parseBeehiivTimestampMs(post.updated_at);
+    let fallbackCreatedMs =
+      this.parseBeehiivTimestampMs(post.created_at) ??
+      this.parseBeehiivTimestampMs(post.created);
 
-    if (post.id && (updatedMs === null || !remoteWebHtml)) {
-      try {
-        const readback = await this.getPost(post.id, publicationId, signal);
-        if (updatedMs === null) {
-          updatedMs = this.parseBeehiivTimestampMs(readback.updated_at);
+    if (post.id && (!remoteContentHash || explicitUpdatedMs === null)) {
+      const retryDelays = options?.retryDelaysMs ?? this.readbackRetryDelaysMs;
+      // Retry only while waiting for rendered remote body HTML; when body HTML is already present
+      // and we only lack explicit updated_at, perform a single readback check without retrying.
+      const maxAttempts = !remoteContentHash ? 1 + retryDelays.length : 1;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (attempt > 0) {
+          const delayMs = retryDelays[attempt - 1] ?? 0;
+          await this.delayWithAbort(delayMs, signal);
         }
-        if (!remoteWebHtml && readback.content?.free?.web?.trim()) {
-          remoteWebHtml = readback.content.free.web.trim();
+        signal?.throwIfAborted();
+
+        try {
+          const readback = await this.getPost(post.id, publicationId, signal);
+          effectivePost = readback;
+          const readbackUpdatedMs = this.parseBeehiivTimestampMs(
+            readback.updated_at,
+          );
+          if (readbackUpdatedMs !== null) {
+            explicitUpdatedMs = readbackUpdatedMs;
+          }
+          if (fallbackCreatedMs === null) {
+            fallbackCreatedMs = this.parseBeehiivTimestampMs(readback.created);
+          }
+          remoteContentHash =
+            this.computeRemoteDraftSnapshotHash(effectivePost);
+          if (remoteContentHash) {
+            break;
+          }
+        } catch (err) {
+          if (signal?.aborted) {
+            throw err;
+          }
+          this.logger.debug(
+            `Best-effort Beehiiv readback attempt ${attempt + 1} for ${post.id} skipped: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          break;
         }
-      } catch (err) {
-        this.logger.debug(
-          `Best-effort Beehiiv readback for ${post.id} skipped: ${err instanceof Error ? err.message : String(err)}`,
-        );
       }
     }
 
+    const stagedMs = explicitUpdatedMs ?? fallbackCreatedMs;
     return {
-      remoteContentHash: remoteWebHtml
-        ? this.computeContentHash(remoteWebHtml)
-        : null,
-      stagedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : null,
+      remoteContentHash,
+      stagedAt: stagedMs !== null ? new Date(stagedMs).toISOString() : null,
     };
   }
 
@@ -576,30 +699,31 @@ export class BeehiivService {
       };
     }
 
-    const remoteWebHtml = existing.content?.free?.web?.trim() || null;
+    const currentSnapshotHash = this.computeRemoteDraftSnapshotHash(existing);
     const baselineRemoteHash = lastStagedRemoteContentHash?.trim() || null;
-    const hasRemoteHashBaseline = Boolean(remoteWebHtml && baselineRemoteHash);
+    const hasRemoteHashBaseline = Boolean(
+      currentSnapshotHash && baselineRemoteHash,
+    );
 
-    if (hasRemoteHashBaseline && remoteWebHtml && baselineRemoteHash) {
-      const remoteHash = this.computeContentHash(remoteWebHtml);
-      if (remoteHash !== baselineRemoteHash) {
+    if (hasRemoteHashBaseline && currentSnapshotHash && baselineRemoteHash) {
+      if (currentSnapshotHash !== baselineRemoteHash) {
         return {
           editedExternally: true,
           externalUpdatedAt,
           reason:
-            'Beehiiv draft body content differs from last staged remote hash',
+            'Beehiiv draft snapshot (body HTML or metadata) differs from last staged remote baseline hash',
         };
       }
     }
 
-    // Fail closed when neither a valid server timestamp comparison nor a remote content hash
+    // Fail closed when neither a valid server timestamp comparison nor a remote snapshot hash
     // baseline is available, so human edits in Beehiiv are never silently clobbered.
     if (!hasTimestampBaseline && !hasRemoteHashBaseline) {
       return {
         editedExternally: true,
         externalUpdatedAt,
         reason:
-          'missing remote updated_at/draftStagedAt or stagedRemoteContentHash baseline — refusing silent overwrite without forceOverwrite',
+          'missing remote updated_at/draftStagedAt or stagedRemoteContentHash snapshot baseline — refusing silent overwrite without forceOverwrite',
       };
     }
 
@@ -663,8 +787,17 @@ export class BeehiivService {
         id: postData.id,
         title: postData.title,
         subtitle: postData.subtitle,
+        ...(postData.subject_line !== undefined
+          ? { subject_line: postData.subject_line }
+          : {}),
+        ...(postData.preview_text !== undefined
+          ? { preview_text: postData.preview_text }
+          : {}),
         status: postData.status,
         web_url: postData.web_url,
+        ...(postData.created !== undefined
+          ? { created: postData.created }
+          : {}),
         publish_date: postData.publish_date,
         ...(postData.updated_at !== undefined
           ? { updated_at: postData.updated_at }

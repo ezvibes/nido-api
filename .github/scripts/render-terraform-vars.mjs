@@ -188,6 +188,9 @@ export function renderTerraformVars(env) {
     scheduler_oidc_audience: schedulerOidcAudience,
     runtime_env: {
       NODE_ENV: 'production',
+      ...(env.DEPLOY_ENV?.trim()
+        ? { DEPLOY_ENV: env.DEPLOY_ENV.trim().toLowerCase() }
+        : {}),
       DB_HOST: `/cloudsql/${sqlConnection}`,
       DB_PORT: '5432',
       DB_USER: required(env, 'DB_USER'),
