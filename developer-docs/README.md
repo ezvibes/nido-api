@@ -51,6 +51,7 @@ If a doc helps operate a specific private environment, it belongs in `docs/`.
 
 ## Current Public Docs
 
+- [EZ Vibes Brand Kit](brand/brand-kit.md): shared visual identity, sans-serif typography, mobile-first UI standards, editorial voice, and agent design guidance.
 - `catalog-operating-system/agent-setup.md`: detailed overview of agent roles, repository skills, adapters, tools, and delivery boundaries.
 - `catalog-operating-system/agent-context-map.md`: task routing and implementation/evidence entry points, distinguishing current capabilities from proposals.
 - `catalog-operating-system/agent-learning-guide.md`: a lightweight process for turning observed findings into verified tests, runbooks, and instructions.
