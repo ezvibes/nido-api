@@ -914,4 +914,48 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
     expect(upsertSundayDraft).not.toHaveBeenCalled();
     expect(generateNewsletter).not.toHaveBeenCalled();
   });
+
+  it('propagates nested ADK sessionId to parent AgentRun and strips LLM preamble/HTML Snippet before staging (#279)', async () => {
+    const agentOpsPersistence = (service as any).agentOpsPersistence;
+    generateNewsletter.mockResolvedValueOnce({
+      newsletterDraft: [
+        'Here is the drafted weekly live music newsletter for April 21 – April 28, 2026.',
+        '',
+        'HTML Snippet',
+        '```markdown',
+        '# EZ Vibes Weekly Top Picks: Apr 21 – Apr 28',
+        '**Evan Bonertz & Camille Tate**',
+        '',
+        '## Top Picks Schedule',
+        '### Friday, April 24',
+        '[**Dr. Bacon**](https://tickets.example.com/dr-bacon)',
+        '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+        '**_The Vibe:_** _Brass-heavy Raleigh funk grooves all night._',
+        '```',
+      ].join('\n'),
+      concertsCount: 1,
+      sessionId: 'adk-session-ops5-279',
+    });
+
+    const result = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+
+    expect(result.starterDraftStatus).toBe('staged');
+    const stagedPayload = upsertSundayDraft.mock.calls[0][0];
+    expect(stagedPayload.htmlContent).not.toContain('Here is the drafted');
+    expect(stagedPayload.htmlContent).not.toContain('HTML Snippet');
+    expect(stagedPayload.htmlContent).toContain('Dr. Bacon');
+
+    expect(agentOpsPersistence.transitionRunStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      'waiting_for_approval',
+      expect.objectContaining({
+        externalEvidenceRef: 'session:adk-session-ops5-279',
+        outputSummary: expect.objectContaining({
+          adkSessionId: 'adk-session-ops5-279',
+        }),
+      }),
+    );
+  });
 });

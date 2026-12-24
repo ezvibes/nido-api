@@ -170,6 +170,7 @@ const Step7bOutputSchema = z.object({
   externalUpdatedAt: z.string().nullable().optional(),
   lintValid: z.boolean().nullable(),
   lintWarningsCount: z.number().int().nonnegative(),
+  adkSessionId: z.string().nullable().optional(),
   errorMessage: z.string().nullable(),
   message: z.string(),
   artifacts: z.array(ArtifactRefSchema),
@@ -353,6 +354,9 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           run.id,
           options.dryRun ? 'succeeded' : 'waiting_for_approval',
           {
+            ...(step7b.adkSessionId
+              ? { externalEvidenceRef: `session:${step7b.adkSessionId}` }
+              : {}),
             outputSummary: {
               windowKey: canonical.windowKey,
               starterDraftStatus: step7b.starterDraftStatus,
@@ -361,6 +365,9 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
               refusedConfirmed: step7b.refusedConfirmed,
               beehiivPostId: step7b.beehiivPostId,
               approvalRequestId: step7b.approvalRequestId,
+              ...(step7b.adkSessionId
+                ? { adkSessionId: step7b.adkSessionId }
+                : {}),
               artifacts: step7a.artifacts,
               ...(step7a.inlineArtifacts
                 ? { inlineArtifacts: step7a.inlineArtifacts }
@@ -723,6 +730,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       });
     }
 
+    let capturedAdkSessionId: string | null = null;
     try {
       // Reload after acquiring the shared claim: another instance may have staged a post.
       edition = await this.editionRepository.findOneOrFail({
@@ -741,6 +749,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           beehiivPostId: edition.beehiivPostId ?? null,
           lintValid: null,
           lintWarningsCount: 0,
+          adkSessionId: null,
           errorMessage: `No active, admin-approved concerts found for window ${input.windowKey}.`,
           message:
             'Editorial Pack committed with 0 approved concerts. Skipped Beehiiv staging until shows are approved.',
@@ -775,6 +784,25 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
             suppressNestedRunPersistence: true,
           });
 
+          capturedAdkSessionId = generated.sessionId?.trim() || null;
+          if (
+            capturedAdkSessionId &&
+            this.agentOpsPersistence &&
+            typeof this.agentOpsPersistence.updateRun === 'function' &&
+            ctx.runId &&
+            !ctx.runId.startsWith('delta-')
+          ) {
+            try {
+              await this.agentOpsPersistence.updateRun(ctx.runId, {
+                externalEvidenceRef: `session:${capturedAdkSessionId}`,
+              });
+            } catch (linkErr) {
+              this.logger.debug(
+                `Best-effort ADK session link on run ${ctx.runId} skipped: ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`,
+              );
+            }
+          }
+
           signal.throwIfAborted();
 
           if (generated.usageTotals) {
@@ -808,6 +836,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
                 beehiivPostId: edition.beehiivPostId ?? null,
                 lintValid: false,
                 lintWarningsCount: compiled.lint.warnings.length,
+                adkSessionId: capturedAdkSessionId,
                 errorMessage,
                 message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b blocked Beehiiv staging due to pre-flight lint errors (${compiled.lint.errors.join('; ')}).`,
               },
@@ -875,6 +904,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
                 beehiivPostId: upsertResult.postId,
                 lintValid: compiled.lint.valid,
                 lintWarningsCount: compiled.lint.warnings.length,
+                adkSessionId: capturedAdkSessionId,
                 errorMessage: upsertResult.message,
                 message: upsertResult.message,
               },
@@ -901,6 +931,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
                 externalUpdatedAt: upsertResult.externalUpdatedAt ?? null,
                 lintValid: compiled.lint.valid,
                 lintWarningsCount: compiled.lint.warnings.length,
+                adkSessionId: capturedAdkSessionId,
                 errorMessage: upsertResult.message,
                 message: upsertResult.message,
               },
@@ -945,6 +976,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
               beehiivEditUrl: upsertResult.post?.edit_url ?? null,
               lintValid: compiled.lint.valid,
               lintWarningsCount: compiled.lint.warnings.length,
+              adkSessionId: capturedAdkSessionId,
               errorMessage: null,
               message: upsertResult.message,
             },
@@ -968,6 +1000,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
         beehiivPostId: edition.beehiivPostId ?? null,
         lintValid: null,
         lintWarningsCount: 0,
+        adkSessionId: capturedAdkSessionId,
         errorMessage,
         message: `Step 7a Editorial Pack committed and waiting for approval. Step 7b starter draft fell back to pack-only mode (${errorMessage}).`,
       });
@@ -1098,6 +1131,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       externalUpdatedAt?: string | null;
       lintValid: boolean | null;
       lintWarningsCount: number;
+      adkSessionId?: string | null;
       errorMessage: string | null;
       message: string;
     },
@@ -1117,6 +1151,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       externalUpdatedAt: outcome.externalUpdatedAt ?? null,
       lintValid: outcome.lintValid,
       lintWarningsCount: outcome.lintWarningsCount,
+      adkSessionId: outcome.adkSessionId ?? null,
       errorMessage: outcome.errorMessage,
       message: outcome.message,
       artifacts: input.artifacts,
@@ -1142,6 +1177,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       externalUpdatedAt?: string | null;
       lintValid: boolean | null;
       lintWarningsCount: number;
+      adkSessionId?: string | null;
       errorMessage: string | null;
       message: string;
     },

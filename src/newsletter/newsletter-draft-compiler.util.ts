@@ -73,6 +73,72 @@ const TOP_PICKS_BILL_LINE_REGEX = /^[*_]*\[.+?\]\((?:https?:\/\/|#)[^)]*\)/;
 const LINEUP_WITH_SEPARATOR_REGEX = /(?:^|[\s,(])(?:w\/|with)(?=[\s.,)]|$)/i;
 const BOLD_ALL_CAPS_DATE_REGEX =
   /^[*_]{2}(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\b[^a-z]*[*_]{2}$/;
+const CODE_FENCE_LINE_REGEX = /^`{3,}\s*(?:markdown|md|html|text)?\s*$/i;
+const FORMAT_LABEL_LINE_REGEX =
+  /^(?:#{1,6}\s+)?[*_]*(?:html|markdown|newsletter)\s+(?:snippet|output|draft|version|markup):?[*_]*:?\s*$/i;
+const CONVERSATIONAL_PREAMBLE_REGEX =
+  /^(?:here(?:'s| is)\b|sure[,!.\s]|below is\b|certainly[,!.\s]|of course[,!.\s]|absolutely[,!.\s]|i(?:'ve| have)\s+(?:drafted|prepared|compiled|created|written|put together)\b|please find\b|drafted\s+(?:below|newsletter|weekly|monthly)\b)/i;
+
+/**
+ * Strips leading conversational LLM preamble lines, stray format labels (e.g. "HTML Snippet"),
+ * and fenced markdown/html code wrappers before markdown-to-HTML compilation.
+ * Preserves all canonical newsletter headings and sections intact.
+ */
+export function sanitizeNewsletterMarkdown(rawMarkdown: string): string {
+  const lines = rawMarkdown.replace(/\r\n/g, '\n').split('\n');
+
+  // Remove stray leading/trailing blank lines and outer code fence wrappers.
+  while (lines.length > 0 && lines[0].trim() === '') {
+    lines.shift();
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+    lines.pop();
+  }
+
+  // Strip standalone code fence lines and stray format-label lines (e.g. "HTML Snippet").
+  const cleanedLines = lines.filter((line) => {
+    const trimmed = line.trim();
+    if (CODE_FENCE_LINE_REGEX.test(trimmed)) {
+      return false;
+    }
+    if (FORMAT_LABEL_LINE_REGEX.test(trimmed)) {
+      return false;
+    }
+    return true;
+  });
+
+  // Find the first canonical newsletter heading (# ... or ## ...)
+  const firstHeadingIdx = cleanedLines.findIndex((line) =>
+    /^#{1,2}\s+\S/.test(line.trim()),
+  );
+
+  if (firstHeadingIdx > 0) {
+    const leadingSlice = cleanedLines.slice(0, firstHeadingIdx);
+    const allLeadingArePreamble = leadingSlice.every((line) => {
+      const trimmed = line.trim();
+      return (
+        trimmed === '' ||
+        trimmed === '---' ||
+        CONVERSATIONAL_PREAMBLE_REGEX.test(trimmed)
+      );
+    });
+    if (allLeadingArePreamble) {
+      cleanedLines.splice(0, firstHeadingIdx);
+    }
+  } else if (firstHeadingIdx === -1) {
+    // No top-level heading present: still strip explicit leading conversational preamble lines.
+    while (cleanedLines.length > 0) {
+      const trimmed = cleanedLines[0].trim();
+      if (trimmed === '' || CONVERSATIONAL_PREAMBLE_REGEX.test(trimmed)) {
+        cleanedLines.shift();
+      } else {
+        break;
+      }
+    }
+  }
+
+  return cleanedLines.join('\n').trim();
+}
 
 /**
  * Formats extracted door/show time text into canonical `Doors X:XX PM / Show X:XX PM` syntax.
@@ -636,7 +702,8 @@ export function compileNewsletterDraft(
   rawMarkdown: string,
   options?: { title?: string; authors?: string[] },
 ): CompiledNewsletterDraft {
-  const normalizedMarkdown = normalizeDraftShowtimes(rawMarkdown);
+  const sanitizedMarkdown = sanitizeNewsletterMarkdown(rawMarkdown);
+  const normalizedMarkdown = normalizeDraftShowtimes(sanitizedMarkdown);
   const title = options?.title?.trim() || extractDraftTitle(normalizedMarkdown);
   const authors = extractDraftAuthors(normalizedMarkdown, options?.authors);
   const sections = splitIntoSections(normalizedMarkdown);

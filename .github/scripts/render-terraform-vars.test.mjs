@@ -237,3 +237,18 @@ test('renders OPS-6 private artifact bucket and paused Sunday OIDC scheduler for
     /Missing or placeholder deployment value: OPS_ARTIFACTS_BUCKET/,
   );
 });
+
+test('passes explicit DEPLOY_ENV into runtime_env when configured (#279)', () => {
+  const devVars = renderTerraformVars({ ...deploymentEnv, DEPLOY_ENV: 'dev' });
+  assert.equal(devVars.runtime_env.DEPLOY_ENV, 'dev');
+  assert.equal(devVars.runtime_env.NODE_ENV, 'production');
+
+  const prodVars = renderTerraformVars({
+    ...deploymentEnv,
+    DEPLOY_ENV: 'PROD',
+  });
+  assert.equal(prodVars.runtime_env.DEPLOY_ENV, 'prod');
+
+  const unsetVars = renderTerraformVars(deploymentEnv);
+  assert.equal(unsetVars.runtime_env.DEPLOY_ENV, undefined);
+});

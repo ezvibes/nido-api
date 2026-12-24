@@ -31,6 +31,7 @@ const allowedInfrastructureAddresses = new Set([
 ]);
 
 const approvedWorkerEnvVars = new Set([
+  'DEPLOY_ENV',
   'INGESTION_ASYNC_DISPATCH_ENABLED',
   'CLOUD_TASKS_QUEUE_PATH',
   'INGESTION_WORKER_URL',

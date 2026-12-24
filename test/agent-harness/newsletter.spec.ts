@@ -278,9 +278,8 @@ describe('Offline newsletter fixture replay', () => {
             title: `EZ Vibes Top Picks: ${preview.dateRangeLabel}`,
             status: 'draft',
             body_content: expectedHtml,
-            post_template_id:
-              'post_template_8ab6a846-90c0-4a8a-8445-713dc8174a18',
           });
+          expect(transport.drafts[0].post_template_id).toBeUndefined();
           expect(transport.drafts[0].blocks).toBeUndefined();
           expect(transport.drafts[0].body_content).toMatch(/<h1[\s>]/);
         } else {

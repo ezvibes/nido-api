@@ -596,3 +596,17 @@ test('accepts valid OPS-6 private bucket, least-privilege IAM, paused Sunday OID
     /Plan changes API service Cloud Run settings besides the release image/,
   );
 });
+
+test('accepts DEPLOY_ENV addition on Cloud Run service alongside image update (#279)', () => {
+  assert.doesNotThrow(() =>
+    validateTerraformPlan(
+      plan(
+        service(oldImage),
+        service(newImage, 'INGRESS_TRAFFIC_ALL', [
+          { name: 'DEPLOY_ENV', value: 'dev' },
+        ]),
+      ),
+      newImage,
+    ),
+  );
+});

@@ -122,6 +122,7 @@ export class NewsletterService {
     concertsCount: number;
     beehiivDraft?: BeehiivDraftResponse;
     usageTotals?: AgentUsageTotals | null;
+    sessionId?: string;
   }> {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
     if (!apiKey) {
@@ -429,6 +430,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
         concertsCount: preview.totalCount,
         beehiivDraft,
         usageTotals: accumulatedUsage,
+        sessionId: activeSessionId,
       };
     } catch (err) {
       if (

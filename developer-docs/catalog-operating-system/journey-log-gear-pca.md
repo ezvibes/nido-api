@@ -424,3 +424,19 @@ Copy this template for every training session:
   - External edit detection (`updated_at` vs `draft_staged_at` + content hash comparison) prevents Monday Delta Refresh from silently clobbering manual edits Camille or Evan already made in Beehiiv.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Reliable AI workflows treat LLM prose as a fault-isolated leaf step, not the foundation. Nido's Sunday Editorial Pack now commits deterministic concert shortlists, SHA-256 artifacts, and approval items first—then upserts a single `[SUNDAY DRAFT]` in Beehiiv with an external-edit guard so human edits are never overwritten."
+
+---
+
+### 🔧 OPS-5 Live Hardening (#279): Clean Beehiiv Drafts, Snapshot-Hash Edit Baseline & Honest Agent Telemetry
+
+- **1. Breakthrough (The Concept):**
+  - External API contracts must be verified against live payloads, not assumed: Beehiiv's `GET /posts/{id}?expand[]=free_web_content` returns `created` and rendered `content.free.web` with **no `updated_at` field**, so safe idempotent updates require a canonical SHA-256 snapshot hash over rendered remote body HTML plus editable metadata (`title`, `subtitle`, `subject_line`, `preview_text`) captured via bounded readback.
+  - Parent durable workflow runs (`agent_runs`) and nested `@google/adk` sessions (`agent_sessions`) must correlate into a single logical run record so token/cost telemetry is never double-counted and completed parent runs never leave child sessions appearing stuck in `running`.
+- **2. Build (The Code):**
+  - Removed the stale `DEFAULT_BEEHIIV_POST_TEMPLATE_ID` fallback from `BeehiivService.createDraftFromHtml` so `post_template_id` is sent only when explicitly provided or configured via `BEEHIIV_POST_TEMPLATE_ID`, and added `sanitizeNewsletterMarkdown` in `src/newsletter/newsletter-draft-compiler.util.ts` to strip conversational LLM preambles, `"HTML Snippet"` labels, and fenced wrappers before HTML compilation.
+  - Added `BeehiivService.computeRemoteDraftSnapshotHash`, bounded `AbortSignal`-aware readback retries in `captureRemoteBaseline`, and snapshot-based `detectExternalBeehiivEdit` (retaining fail-closed semantics when rendered remote HTML is unavailable).
+  - Propagated `sessionId` from `NewsletterService.generateNewsletter` into `SundayCatalogIntelligenceWorkflowService` Step 7b / `AgentRun`, unified correlated parent/session rendering in `AgentSupervisorService`, reconciled persisted `agent_approval_requests` into summary KPIs (`waitingForApproval`, `attentionCount`, `oldestApprovalAgeMinutes`), and wired explicit `DEPLOY_ENV` across `.github/deploy/environments/*`, Terraform var rendering, and deploy workflows.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Live Beehiiv verification surfaced three subtle production defects invisible in idealized mocks: template content prepending stale April 2026 shows ahead of `body_content`, missing `updated_at` causing fail-closed false conflicts on unedited Monday refreshes, and `NODE_ENV=production` masking `dev` Cloud Run telemetry while parent+session pairs double-counted usage.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Live API verification beats assumptions every time: Beehiiv's draft API omits `updated_at` and prepends template blocks ahead of `body_content`. Switching Nido's edit guard to a canonical remote snapshot hash (rendered HTML + title/subject/preview) with bounded readback keeps human edits safe without false conflicts—and correlating parent workflow runs with nested ADK sessions keeps token/cost telemetry 100% honest."

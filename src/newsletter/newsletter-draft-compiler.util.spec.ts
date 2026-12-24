@@ -7,6 +7,7 @@ import {
   lintEditorialBenchmark,
   lintShowtimeSyntax,
   normalizeDraftShowtimes,
+  sanitizeNewsletterMarkdown,
 } from './newsletter-draft-compiler.util';
 import {
   CAMILLE_EMAIL,
@@ -273,5 +274,77 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
       question: 'Which NC show are you hitting this week?',
       options: ['Dr. Bacon at Pour House', 'Yarn at Lincoln Theatre'],
     });
+  });
+
+  it('strips leading conversational LLM preambles, HTML Snippet labels, and fenced wrappers while preserving canonical newsletter sections (#279)', () => {
+    const rawWithPreambleAndWrappers = [
+      'Here is the drafted weekly live music newsletter for December 29, 2026 – January 5, 2027.',
+      '',
+      'HTML Snippet',
+      '```markdown',
+      '# EZ Vibes Weekly Top Picks: Dec 29 – Jan 5',
+      '**Evan Bonertz & Camille Tate**',
+      '',
+      '## The EZ Vibes Update',
+      'Ring in the New Year across Raleigh, Durham, and Asheville with stacked local heaters.',
+      '',
+      '## Top Picks Schedule',
+      '### Tuesday, December 29',
+      '[**Dr. Bacon**](https://tickets.example.com/dr-bacon)',
+      '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Brass-heavy Raleigh funk to kick off New Year week._',
+      '```',
+    ].join('\n');
+
+    const sanitized = sanitizeNewsletterMarkdown(rawWithPreambleAndWrappers);
+    expect(sanitized.startsWith('# EZ Vibes Weekly Top Picks')).toBe(true);
+    expect(sanitized).not.toContain(
+      'Here is the drafted weekly live music newsletter',
+    );
+    expect(sanitized).not.toContain('HTML Snippet');
+    expect(sanitized).not.toContain('```');
+
+    const compiled = compileNewsletterDraft(rawWithPreambleAndWrappers);
+    expect(compiled.lint.valid).toBe(true);
+    expect(compiled.title).toBe('EZ Vibes Weekly Top Picks: Dec 29 – Jan 5');
+    expect(compiled.htmlContent).not.toContain('Here is the drafted');
+    expect(compiled.htmlContent).not.toContain('HTML Snippet');
+    expect(compiled.htmlContent).toContain('The EZ Vibes Update');
+    expect(compiled.htmlContent).toContain('Dr. Bacon');
+    expect(compiled.metadata.hasTopPicksBlock).toBe(true);
+  });
+
+  it('strips "Sure, here is..." and "Below is..." preambles before H2 headings without touching valid draft copy (#279)', () => {
+    const rawH2Draft = [
+      'Sure, here is your newsletter draft for this week:',
+      'Below is the clean markdown version.',
+      '**HTML Snippet:**',
+      '```html',
+      '## The EZ Vibes Update',
+      'Big week ahead across the Triangle.',
+      '',
+      '## Top Picks Schedule',
+      '### Friday, January 1',
+      '[**Yarn**](https://tickets.example.com/yarn)',
+      '**Lincoln Theatre** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Warm NC Americana to open the year._',
+      '```',
+      '',
+      'Find a show and bring a friend,',
+      'Evan Bonertz and Camille Tate from EZ Vibes',
+    ].join('\n');
+
+    const compiled = compileNewsletterDraft(rawH2Draft);
+    expect(
+      compiled.normalizedMarkdown.startsWith('## The EZ Vibes Update'),
+    ).toBe(true);
+    expect(compiled.htmlContent).not.toContain('Sure, here is');
+    expect(compiled.htmlContent).not.toContain('Below is the clean');
+    expect(compiled.htmlContent).not.toContain('HTML Snippet');
+    expect(compiled.htmlContent).toContain(
+      'Big week ahead across the Triangle.',
+    );
+    expect(compiled.htmlContent).toContain('Evan Bonertz and Camille Tate');
+    expect(compiled.lint.valid).toBe(true);
   });
 });
