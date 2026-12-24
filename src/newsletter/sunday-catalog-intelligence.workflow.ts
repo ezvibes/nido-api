@@ -276,26 +276,27 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
     options: DeltaRefreshOptions = {},
   ): Promise<DeltaRefreshResult> {
     const canonical = resolveCanonicalEditionWindow(rawWindowKey);
-    const run = this.agentOpsPersistence
-      ? await this.agentOpsPersistence.createRun({
-          agentKey: 'firenze',
-          workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
-          workflowVersion: 'v1',
-          windowKey: canonical.windowKey,
-          triggerType: 'manual',
-          executorType: 'hybrid',
-          initiatedByPrincipal: options.initiatedByPrincipal ?? null,
-          inputSummary: {
-            mode: 'delta_refresh',
+    const run =
+      !options.dryRun && this.agentOpsPersistence
+        ? await this.agentOpsPersistence.createRun({
+            agentKey: 'firenze',
+            workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+            workflowVersion: 'v1',
             windowKey: canonical.windowKey,
-            forceOverwrite: Boolean(options.forceOverwrite),
-            skipSourceSync: Boolean(options.skipSourceSync),
-            dryRun: Boolean(options.dryRun),
-          },
-        })
-      : null;
+            triggerType: 'manual',
+            executorType: 'hybrid',
+            initiatedByPrincipal: options.initiatedByPrincipal ?? null,
+            inputSummary: {
+              mode: 'delta_refresh',
+              windowKey: canonical.windowKey,
+              forceOverwrite: Boolean(options.forceOverwrite),
+              skipSourceSync: Boolean(options.skipSourceSync),
+              dryRun: Boolean(options.dryRun),
+            },
+          })
+        : null;
 
-    if (run && this.agentOpsPersistence) {
+    if (!options.dryRun && run && this.agentOpsPersistence) {
       await this.agentOpsPersistence.transitionRunStatus(run.id, 'running');
     }
 

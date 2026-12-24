@@ -190,7 +190,7 @@ test('rejects configuration drift, unexpected resources, and unauthorized env va
   });
   assert.throws(
     () => validateTerraformPlan({ resource_changes: [] }, newImage),
-    /Plan must contain between 1 and 10 allowed resources/,
+    /Plan must contain between 1 and 11 allowed resources/,
   );
   assert.throws(
     () =>
@@ -480,9 +480,28 @@ test('accepts valid OPS-6 private bucket, least-privilege IAM, paused Sunday OID
     );
   }
 
-  // Rejects scheduler with wrong schedule, missing OIDC, or static secret header
+  // Rejects scheduler with wrong schedule, bad target URI, paused=false on create, missing OIDC, or static secret header
   for (const badScheduler of [
     { ...validSchedulerAfter, schedule: '0 9 * * 2' },
+    { ...validSchedulerAfter, paused: false },
+    {
+      ...validSchedulerAfter,
+      http_target: [
+        {
+          ...validSchedulerAfter.http_target[0],
+          uri: 'https://attacker.example.com/steal-oidc',
+        },
+      ],
+    },
+    {
+      ...validSchedulerAfter,
+      http_target: [
+        {
+          ...validSchedulerAfter.http_target[0],
+          uri: 'http://nido-api-6aeoepqmkq-ue.a.run.app/api/newsletter/editions/sunday-pack/trigger',
+        },
+      ],
+    },
     {
       ...validSchedulerAfter,
       http_target: [
@@ -525,6 +544,27 @@ test('accepts valid OPS-6 private bucket, least-privilege IAM, paused Sunday OID
       ),
     );
   }
+
+  // Allows paused: false on ['update'] (Stage 3 cutover)
+  assert.doesNotThrow(() =>
+    validateTerraformPlan(
+      {
+        resource_changes: [
+          ...plan(service(oldImage), service(newImage)).resource_changes,
+          {
+            address:
+              'google_cloud_scheduler_job.sunday_catalog_intelligence[0]',
+            change: {
+              actions: ['update'],
+              before: validSchedulerAfter,
+              after: { ...validSchedulerAfter, paused: false },
+            },
+          },
+        ],
+      },
+      newImage,
+    ),
+  );
 
   // Rejects unrelated Cloud Run settings drift even alongside OPS-6 env vars
   assert.throws(

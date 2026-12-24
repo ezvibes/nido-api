@@ -324,3 +324,28 @@ test('prod.env and prod.env.example keep OPS-6 bucket and Sunday scheduler disab
     assert.equal(entries.SCHEDULER_OIDC_AUDIENCE, '');
   }
 });
+
+test('deploy-dev.yml and deploy-prod.yml export all 7 OPS-6 env vars into GITHUB_ENV', () => {
+  const ops6WorkflowKeys = [
+    'ENABLE_OPS_ARTIFACTS_BUCKET',
+    'OPS_ARTIFACTS_BUCKET',
+    'ENABLE_SUNDAY_SCHEDULER',
+    'SUNDAY_SCHEDULER_JOB_NAME',
+    'SUNDAY_SCHEDULER_PAUSED',
+    'SCHEDULER_INVOKER_SA',
+    'SCHEDULER_OIDC_AUDIENCE',
+  ];
+
+  for (const workflowRelPath of [
+    '.github/workflows/deploy-dev.yml',
+    '.github/workflows/deploy-prod.yml',
+  ]) {
+    const content = readFileSync(resolve(repoRoot, workflowRelPath), 'utf8');
+    for (const key of ops6WorkflowKeys) {
+      assert(
+        content.includes(`echo "${key}=`),
+        `${workflowRelPath} must export ${key} into GITHUB_ENV`,
+      );
+    }
+  }
+});

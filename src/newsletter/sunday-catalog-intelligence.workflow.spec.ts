@@ -891,4 +891,27 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
     const step7bOut = await deterministicService.executeStep7b(step7aOut, ctx);
     expect('inlineArtifacts' in step7bOut).toBe(false);
   });
+
+  it('performs strictly zero persistence mutations when runDeltaRefresh is called with dryRun: true', async () => {
+    const agentOpsPersistence = (service as any).agentOpsPersistence;
+    const approvalRepo = (service as any).approvalRepository;
+    const artifactStore = (service as any).artifactStore;
+    const persistArtifactSpy = jest.spyOn(artifactStore, 'persistArtifact');
+
+    const result = await service.runDeltaRefresh(windowKey, {
+      dryRun: true,
+      skipSourceSync: true,
+      initiatedByPrincipal: 'evan@ezvibes.us',
+    });
+
+    expect(result.runId).toBeNull();
+    expect(result.starterDraftStatus).toBe('dry_run_skipped');
+    expect(agentOpsPersistence.createRun).not.toHaveBeenCalled();
+    expect(agentOpsPersistence.transitionRunStatus).not.toHaveBeenCalled();
+    expect(mockEditionRepo.save).not.toHaveBeenCalled();
+    expect(approvalRepo.save).not.toHaveBeenCalled();
+    expect(persistArtifactSpy).not.toHaveBeenCalled();
+    expect(upsertSundayDraft).not.toHaveBeenCalled();
+    expect(generateNewsletter).not.toHaveBeenCalled();
+  });
 });

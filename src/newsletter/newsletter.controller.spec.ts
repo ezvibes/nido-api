@@ -551,7 +551,7 @@ describe('NewsletterController', () => {
       });
     });
 
-    it('deduplicates repeat scheduled deliveries for the same windowKey without creating a second run or side effects', async () => {
+    it('deduplicates repeat scheduled deliveries and skips re-dispatch when run is already running or succeeded', async () => {
       mockWorkflowRunner.startOrDeduplicateRun
         .mockResolvedValueOnce({
           deduplicated: false,
@@ -560,6 +560,10 @@ describe('NewsletterController', () => {
         .mockResolvedValueOnce({
           deduplicated: true,
           run: { id: 'run-sunday-2', status: 'running' },
+        })
+        .mockResolvedValueOnce({
+          deduplicated: true,
+          run: { id: 'run-sunday-2', status: 'succeeded' },
         });
       mockWorkflowTasksDispatcher.dispatchRun.mockResolvedValue(undefined);
 
@@ -579,6 +583,10 @@ describe('NewsletterController', () => {
         { windowKey: '2026-04-21', dryRun: false },
         req,
       );
+      const third = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        req,
+      );
 
       expect(first).toMatchObject({
         accepted: true,
@@ -593,9 +601,48 @@ describe('NewsletterController', () => {
         runId: 'run-sunday-2',
         windowKey: '2026-04-21',
         status: 'running',
+        dispatched: false,
+      });
+      expect(third).toMatchObject({
+        accepted: true,
+        deduplicated: true,
+        runId: 'run-sunday-2',
+        windowKey: '2026-04-21',
+        status: 'succeeded',
+        dispatched: false,
+      });
+      expect(mockWorkflowTasksDispatcher.dispatchRun).toHaveBeenCalledTimes(1);
+      expect(mockSundayWorkflowService.runDeltaRefresh).not.toHaveBeenCalled();
+    });
+
+    it('re-dispatches a deduplicated run still in queued status as a recovery path', async () => {
+      mockWorkflowRunner.startOrDeduplicateRun.mockResolvedValueOnce({
+        deduplicated: true,
+        run: { id: 'run-sunday-queued', status: 'queued' },
+      });
+      mockWorkflowTasksDispatcher.dispatchRun.mockResolvedValueOnce(undefined);
+
+      const response = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        {
+          callerPrincipal: {
+            type: 'oidc_sa',
+            identifier:
+              'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+          },
+        } as unknown as AuthenticatedRequest,
+      );
+
+      expect(mockWorkflowTasksDispatcher.dispatchRun).toHaveBeenCalledWith(
+        'run-sunday-queued',
+      );
+      expect(response).toMatchObject({
+        accepted: true,
+        deduplicated: true,
+        runId: 'run-sunday-queued',
+        status: 'queued',
         dispatched: true,
       });
-      expect(mockSundayWorkflowService.runDeltaRefresh).not.toHaveBeenCalled();
     });
 
     it('keeps intentional Monday POST /editions/:windowKey/delta-refresh distinct from scheduled Sunday trigger', async () => {

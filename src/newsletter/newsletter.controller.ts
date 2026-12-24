@@ -892,7 +892,10 @@ export class NewsletterController {
         },
       });
 
-    await this.workflowTasksDispatcher.dispatchRun(run.id);
+    const shouldDispatch = !deduplicated || run.status === 'queued';
+    if (shouldDispatch) {
+      await this.workflowTasksDispatcher.dispatchRun(run.id);
+    }
 
     return {
       accepted: true,
@@ -902,7 +905,7 @@ export class NewsletterController {
       workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
       windowKey,
       status: run.status,
-      dispatched: true,
+      dispatched: shouldDispatch,
     };
   }
 

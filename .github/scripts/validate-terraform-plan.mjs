@@ -103,11 +103,18 @@ const validateOpsArtifactsBucketIam = (after, address) => {
   );
 };
 
-const validateSundaySchedulerJob = (after, address) => {
+const validateSundaySchedulerJob = (after, actions, address) => {
   assert(
     after && typeof after === 'object',
     `${address} plan must include planned scheduler attributes`,
   );
+  if (isDeepStrictEqual(actions, ['create'])) {
+    assert.equal(
+      after.paused,
+      true,
+      `${address} must be created with paused = true before Stage 3 cutover`,
+    );
+  }
   assert.equal(
     after.schedule,
     '0 7 * * 0',
@@ -124,6 +131,12 @@ const validateSundaySchedulerJob = (after, address) => {
     target.http_method,
     'POST',
     `${address} http_target must use POST`,
+  );
+  assert(
+    typeof target.uri === 'string' &&
+      target.uri.startsWith('https://') &&
+      target.uri.endsWith('/api/newsletter/editions/sunday-pack/trigger'),
+    `${address} http_target.uri must use https:// and target /api/newsletter/editions/sunday-pack/trigger`,
   );
   const oidcToken = Array.isArray(target.oidc_token)
     ? target.oidc_token[0]
@@ -186,8 +199,8 @@ export function validateTerraformPlan(plan, expectedImage, options = {}) {
     process.env.ALLOW_CONFIG_TRANSITION === 'true';
   const changes = plan?.resource_changes;
   assert(
-    Array.isArray(changes) && changes.length >= 1 && changes.length <= 10,
-    'Plan must contain between 1 and 10 allowed resources',
+    Array.isArray(changes) && changes.length >= 1 && changes.length <= 11,
+    'Plan must contain between 1 and 11 allowed resources',
   );
 
   const hasApiService = changes.some(
@@ -279,7 +292,7 @@ export function validateTerraformPlan(plan, expectedImage, options = {}) {
       } else if (
         baseAddress === 'google_cloud_scheduler_job.sunday_catalog_intelligence'
       ) {
-        validateSundaySchedulerJob(change?.after, address);
+        validateSundaySchedulerJob(change?.after, change?.actions, address);
       }
     } else {
       assert.fail(`Plan contains an unauthorized resource: ${address}`);

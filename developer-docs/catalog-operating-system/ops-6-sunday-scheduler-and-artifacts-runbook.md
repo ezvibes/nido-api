@@ -24,7 +24,7 @@
 ### Async Dispatch & Idempotency Semantics
 
 1. **Fail-fast config guard:** Before creating an `agent_runs` row, `POST /api/newsletter/editions/sunday-pack/trigger` calls `WorkflowTasksDispatcherService.assertConfigured()`. Misconfigured Cloud Tasks env fails immediately with `503 Service Unavailable` instead of stranding an undispatched run.
-2. **Idempotent Sunday dispatch:** `WorkflowRunnerService.startOrDeduplicateRun(...)` keys the run by `(workflowId, windowKey, triggerType='cron')` via `agent_runs.idempotency_key`. Duplicate Cloud Scheduler deliveries for the same `windowKey` return `202 Accepted` with `deduplicated: true` and the existing `runId` — producing zero duplicate runs, source syncs, GCS artifacts, or approval items.
+2. **Idempotent Sunday dispatch:** `WorkflowRunnerService.startOrDeduplicateRun(...)` keys the run by `${workflowId}:${windowKey}:${env}` via `agent_runs.idempotency_key` (`triggerType='cron'`). Duplicate Cloud Scheduler deliveries for the same `windowKey` return `202 Accepted` with `deduplicated: true` and the existing `runId` — skipping re-dispatch for already-running/completed runs (`dispatched: false`) while preserving queued-run recovery (`dispatched: true` when `status === 'queued'`), producing zero duplicate runs, source syncs, GCS artifacts, or approval items.
 3. **Cloud Tasks handoff:** `WorkflowTasksDispatcherService.dispatchRun(run.id)` enqueues task `workflow-<runId>` (deduplicated on gRPC `ALREADY_EXISTS` code `6`) targeting `nido-ingestion-worker` at `/internal/workflows/execute-step`.
 4. **Distinct Monday Delta Refresh:** Intentional Monday admin refreshes use `POST /api/newsletter/editions/:windowKey/delta-refresh`, which invokes `SundayCatalogIntelligenceWorkflowService.runDeltaRefresh(...)` directly with the Beehiiv external-edit guard and remains completely distinct from the Sunday scheduled run.
 5. **Read-only dry-run (`{"dryRun":true}`):** Calls `runDeltaRefresh(windowKey, { dryRun: true, skipSourceSync: true })` without calling `startOrDeduplicateRun` or `dispatchRun`. Performs zero Beehiiv writes, zero source reconciliation, zero catalog/edition/approval/GCS mutations, and never consumes the real Sunday `idempotencyKey`.
@@ -45,10 +45,11 @@
 
 ```bash
 # List staged artifacts for a canonical Tuesday windowKey (e.g. 2026-04-21)
-gcloud storage ls -l "gs://nido-api-9ed65-ops-artifacts-dev/ops/sunday-catalog-intelligence/2026-04-21/**"
+# OpsArtifactStore object layout: ops-artifacts/<windowKey>/<runId>/<kind>-<shortHash>.json
+gcloud storage ls -l "gs://nido-api-9ed65-ops-artifacts-dev/ops-artifacts/2026-04-21/**"
 
 # Download an artifact and compare its SHA-256 hash against the ArtifactRef recorded in agent_runs
-gcloud storage cp "gs://nido-api-9ed65-ops-artifacts-dev/<object-path>" /tmp/ops-artifact.json
+gcloud storage cp "gs://nido-api-9ed65-ops-artifacts-dev/ops-artifacts/<windowKey>/<runId>/<kind>-<shortHash>.json" /tmp/ops-artifact.json
 shasum -a 256 /tmp/ops-artifact.json
 ```
 
@@ -69,6 +70,14 @@ Path C removal is intentionally deferred until after Stage 4 confirms live Sunda
 ## 4. Four-Stage Rollout & Activation Plan
 
 > **Explicit maintainer approval is required at each stage gate.** Never unpause or modify live Cloud Scheduler jobs autonomously.
+
+### Pre-Apply IAM Checklist (`nido-api-9ed65`)
+
+Before the first Terraform apply provisions the OPS-6 bucket and paused Cloud Scheduler job, verify that `github-deployer@nido-api-9ed65.iam.gserviceaccount.com` holds:
+
+- `roles/storage.admin` (create bucket + bucket-scoped IAM bindings in `nido-api-9ed65`),
+- `roles/cloudscheduler.admin` (create/update Cloud Scheduler jobs in `nido-api-9ed65`), and
+- `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) on `cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com` (required to attach `oidc_token.service_account_email`).
 
 ### Stage 1 — Authenticated Read-Only Dry-Run Verification
 
