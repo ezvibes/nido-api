@@ -30,6 +30,9 @@ preserving the longer-term ingestion, catalog, public API, and partner vision.
 
 ## Agent Routing
 
+- For user-facing UI, visual design, editorial, newsletters, or creative content,
+  read the [EZ Vibes Brand Kit](developer-docs/brand/brand-kit.md) before drafting.
+  Reuse the existing design tokens and preserve approval boundaries.
 - For relevant code, decisions, and verification entry points, use
   `developer-docs/catalog-operating-system/agent-context-map.md`. Recheck cited
   sources; proposed designs and old evidence do not establish current readiness.
