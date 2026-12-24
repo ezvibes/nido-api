@@ -1106,6 +1106,11 @@ describe('BeehiivService', () => {
         .mockResolvedValueOnce({
           ok: true,
           json: async () => ({ data: livePatchFixture }),
+        })
+        // Single readback check because PATCH response omitted updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ data: livePatchFixture }),
         });
 
       const updated = await service.upsertSundayDraft({
@@ -1203,6 +1208,75 @@ describe('BeehiivService', () => {
 
       expect(missingBaselineConflict.action).toBe('conflict_external_edit');
       expect(missingBaselineConflict.conflict).toBe(true);
+    });
+
+    it('prefers readback.updated_at over fallback post.created on PATCH when PATCH omits updated_at (#279)', async () => {
+      service.setReadbackRetryDelaysMsForTesting([0, 0]);
+      const sundayCreatedSec = Math.floor(
+        Date.parse('2026-04-19T12:00:00.000Z') / 1000,
+      );
+      const mondayUpdatedIso = '2026-04-20T14:30:00.000Z';
+      const initialBody = '<div><h1>Sunday Draft</h1></div>';
+      const refreshedBody = '<div><h1>Monday Refresh</h1></div>';
+      const initialHash = service.computeRemoteDraftSnapshotHash({
+        title: '[SUNDAY DRAFT] Apr 21',
+        content: { free: { web: initialBody } },
+      });
+
+      mockFetch
+        // 1. Pre-PATCH getPost inspection
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              content: { free: { web: initialBody } },
+            },
+          }),
+        })
+        // 2. PATCH returns created: Sunday and content.free.web, but omits updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              content: { free: { web: refreshedBody } },
+            },
+          }),
+        })
+        // 3. Readback getPost returns Monday updated_at
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_patch_ts_1',
+              title: '[SUNDAY DRAFT] Apr 21',
+              status: 'draft',
+              created: sundayCreatedSec,
+              updated_at: mondayUpdatedIso,
+              content: { free: { web: refreshedBody } },
+            },
+          }),
+        });
+
+      const res = await service.upsertSundayDraft({
+        windowKey: '2026-04-21',
+        existingPostId: 'post_patch_ts_1',
+        draftStagedAt: '2026-04-19T12:00:00.000Z',
+        lastStagedRemoteContentHash: initialHash,
+        title: '[SUNDAY DRAFT] Apr 21',
+        htmlContent: '<h1>Monday Refresh</h1>',
+      });
+
+      expect(res.action).toBe('updated');
+      expect(res.stagedAt).toBe(mondayUpdatedIso);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
     });
   });
 

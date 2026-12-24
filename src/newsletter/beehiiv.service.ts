@@ -615,14 +615,16 @@ export class BeehiivService {
       'title' | 'subtitle' | 'subject_line' | 'preview_text' | 'content'
     > = post;
     let remoteContentHash = this.computeRemoteDraftSnapshotHash(effectivePost);
-    let stagedMs =
-      this.parseBeehiivTimestampMs(post.updated_at) ??
+    let explicitUpdatedMs = this.parseBeehiivTimestampMs(post.updated_at);
+    let fallbackCreatedMs =
       this.parseBeehiivTimestampMs(post.created_at) ??
       this.parseBeehiivTimestampMs(post.created);
 
-    if (post.id && !remoteContentHash) {
+    if (post.id && (!remoteContentHash || explicitUpdatedMs === null)) {
       const retryDelays = options?.retryDelaysMs ?? this.readbackRetryDelaysMs;
-      const maxAttempts = 1 + retryDelays.length;
+      // Retry only while waiting for rendered remote body HTML; when body HTML is already present
+      // and we only lack explicit updated_at, perform a single readback check without retrying.
+      const maxAttempts = !remoteContentHash ? 1 + retryDelays.length : 1;
 
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (attempt > 0) {
@@ -634,10 +636,14 @@ export class BeehiivService {
         try {
           const readback = await this.getPost(post.id, publicationId, signal);
           effectivePost = readback;
-          if (stagedMs === null) {
-            stagedMs =
-              this.parseBeehiivTimestampMs(readback.updated_at) ??
-              this.parseBeehiivTimestampMs(readback.created);
+          const readbackUpdatedMs = this.parseBeehiivTimestampMs(
+            readback.updated_at,
+          );
+          if (readbackUpdatedMs !== null) {
+            explicitUpdatedMs = readbackUpdatedMs;
+          }
+          if (fallbackCreatedMs === null) {
+            fallbackCreatedMs = this.parseBeehiivTimestampMs(readback.created);
           }
           remoteContentHash =
             this.computeRemoteDraftSnapshotHash(effectivePost);
@@ -656,6 +662,7 @@ export class BeehiivService {
       }
     }
 
+    const stagedMs = explicitUpdatedMs ?? fallbackCreatedMs;
     return {
       remoteContentHash,
       stagedAt: stagedMs !== null ? new Date(stagedMs).toISOString() : null,

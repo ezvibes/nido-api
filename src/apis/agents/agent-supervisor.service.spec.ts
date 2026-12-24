@@ -463,6 +463,52 @@ describe('AgentSupervisorService', () => {
       // Firenze directory status is NOT stuck in RUNNING from the stale in-memory session
       const firenze = snapshot.agents.find((a) => a.key === 'firenze');
       expect(firenze?.status).toBe('WAITING_FOR_HUMAN');
+
+      // Stale in-memory session was pruned so it does not resurface even if durable runs age out
+      agentRunRepo.find.mockResolvedValueOnce([]);
+      sessionRepo.find.mockResolvedValueOnce([]);
+      const postAgeOutSnapshot = await supervisor.getSupervisorStatus({
+        fixture: 'false',
+      });
+      expect(postAgeOutSnapshot.recentRuns).toHaveLength(0);
+      expect(
+        postAgeOutSnapshot.agents.find((a) => a.key === 'firenze')?.status,
+      ).toBe('IDLE');
+    });
+
+    it('clearNestedLiveSession removes transient nested session and resets Firenze from RUNNING to IDLE (#279)', async () => {
+      const configService = {
+        get: jest.fn((key: string) => mockConfigValues[key]),
+      } as unknown as ConfigService;
+
+      const supervisor = new AgentSupervisorService(
+        configService,
+        mockSessionRepo as any,
+        mockMemoryRepo as any,
+        mockIngestionJobRepo as any,
+        mockIngestionCandidateRepo as any,
+        mockPublicationService as any,
+        mockBeehiivService as any,
+      );
+
+      supervisor.recordAgentRunStart({
+        runId: 'nested-failed-session-1',
+        agentKey: 'firenze',
+        workflow: 'Weekly Top Picks Curation (@google/adk)',
+        missionSummary: 'Nested Step 7b run',
+      });
+      supervisor.clearNestedLiveSession('nested-failed-session-1', 'firenze');
+
+      const snapshot = await supervisor.getSupervisorStatus({
+        fixture: 'false',
+      });
+      expect(
+        snapshot.recentRuns.find((r) => r.id === 'nested-failed-session-1'),
+      ).toBeUndefined();
+      expect(snapshot.summary.kpis.activeRuns).toBe(0);
+      expect(snapshot.agents.find((a) => a.key === 'firenze')?.status).toBe(
+        'IDLE',
+      );
     });
 
     it('reconciles persisted pending agent_approval_requests into summary KPIs and oldestApprovalAgeMinutes (#279)', async () => {

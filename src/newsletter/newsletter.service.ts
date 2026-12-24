@@ -475,6 +475,13 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       throw new InternalServerErrorException(
         `Gemini generation failed: ${err.message}`,
       );
+    } finally {
+      if (!shouldPersistNestedRun && activeSessionId) {
+        this.supervisorService?.clearNestedLiveSession?.(
+          activeSessionId,
+          'firenze',
+        );
+      }
     }
   }
 

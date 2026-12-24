@@ -757,6 +757,25 @@ export class AgentSupervisorService implements OnModuleInit {
   }
 
   /**
+   * Clears transient in-memory supervisor state for a nested ADK session whose lifecycle
+   * is owned by a parent durable workflow run (suppressNestedRunPersistence: true).
+   */
+  clearNestedLiveSession(sessionId: string, agentKey: string): void {
+    if (!sessionId) {
+      return;
+    }
+    this.liveRuns.delete(sessionId);
+    const liveState = this.liveAgentStates.get(agentKey);
+    if (liveState?.activeTask?.runId === sessionId) {
+      this.liveAgentStates.set(agentKey, {
+        status: 'IDLE',
+        activeTask: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  /**
    * Lifecycle hook when an agent run finishes cleanly or fails.
    */
   recordAgentRunComplete(params: {
@@ -1030,12 +1049,19 @@ export class AgentSupervisorService implements OnModuleInit {
       status === 'failed' ||
       status === 'cancelled';
 
+    const staleLiveRunsToPrune: Array<{ id: string; agentKey: string }> = [];
     for (const [id, liveRun] of this.liveRuns.entries()) {
       const targetId = linkedSessionToDurableRunId.get(id) ?? id;
       const persisted = runMap.get(targetId);
       if (persisted) {
         const keepPersistedLifecycle =
           isTerminalOrWaiting(persisted.status) && liveRun.status === 'running';
+        if (
+          linkedSessionToDurableRunId.has(id) &&
+          isTerminalOrWaiting(persisted.status)
+        ) {
+          staleLiveRunsToPrune.push({ id, agentKey: liveRun.agentKey });
+        }
         const mergedRun: AgentRunRecord = keepPersistedLifecycle
           ? {
               ...persisted,
@@ -1082,6 +1108,9 @@ export class AgentSupervisorService implements OnModuleInit {
       } else {
         runMap.set(id, liveRun);
       }
+    }
+    for (const stale of staleLiveRunsToPrune) {
+      this.clearNestedLiveSession(stale.id, stale.agentKey);
     }
 
     const allRuns = Array.from(runMap.values()).sort(

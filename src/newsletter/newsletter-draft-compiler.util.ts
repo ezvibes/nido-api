@@ -77,7 +77,7 @@ const CODE_FENCE_LINE_REGEX = /^`{3,}\s*(?:markdown|md|html|text)?\s*$/i;
 const FORMAT_LABEL_LINE_REGEX =
   /^(?:#{1,6}\s+)?[*_]*(?:html|markdown|newsletter)\s+(?:snippet|output|draft|version|markup):?[*_]*:?\s*$/i;
 const CONVERSATIONAL_PREAMBLE_REGEX =
-  /^(?:here(?:'s| is)\b|sure[,!.\s]|below is\b|certainly[,!.\s]|of course[,!.\s]|absolutely[,!.\s]|i(?:'ve| have)\s+(?:drafted|prepared|compiled|created|written|put together)\b|please find\b|drafted\s+(?:below|newsletter|weekly|monthly)\b)/i;
+  /^(?:(?:here(?:'s| is)|below is|please find)\b.*\b(?:draft|drafted|newsletter|markdown|html|copy|edition|version|snippet|output)\b|(?:sure|certainly|of course|absolutely)[,!.\s].*\b(?:draft|drafted|newsletter|markdown|html|copy|edition|version|snippet|output)\b|i(?:'ve| have)\s+(?:drafted|prepared|compiled|created|written|put together)\b.*\b(?:draft|newsletter|markdown|html|copy|edition|version)\b|drafted\s+(?:below|newsletter|weekly|monthly)\b)/i;
 
 /**
  * Strips leading conversational LLM preamble lines, stray format labels (e.g. "HTML Snippet"),

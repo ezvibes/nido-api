@@ -347,4 +347,41 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
     expect(compiled.htmlContent).toContain('Evan Bonertz and Camille Tate');
     expect(compiled.lint.valid).toBe(true);
   });
+
+  it('preserves legitimate editorial opening lines starting with "Here\'s" while stripping meta LLM preambles (#279)', () => {
+    const editorialOpeningDraft = [
+      "Here's what's lighting up the Triangle this week!",
+      '',
+      '## Top Picks Schedule',
+      '### Friday, January 1',
+      '[**Dr. Bacon**](https://tickets.example.com/dr-bacon)',
+      '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Brass-heavy Raleigh funk._',
+      '',
+      'Evan Bonertz and Camille Tate',
+    ].join('\n');
+
+    const sanitizedEditorial = sanitizeNewsletterMarkdown(
+      editorialOpeningDraft,
+    );
+    expect(sanitizedEditorial).toContain(
+      "Here's what's lighting up the Triangle this week!",
+    );
+
+    const metaPreambleDraft = [
+      'Here is the drafted weekly live music newsletter for December 29, 2026 – January 5, 2027.',
+      '',
+      '## Top Picks Schedule',
+      '### Friday, January 1',
+      '[**Dr. Bacon**](https://tickets.example.com/dr-bacon)',
+      '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Brass-heavy Raleigh funk._',
+    ].join('\n');
+
+    const sanitizedMeta = sanitizeNewsletterMarkdown(metaPreambleDraft);
+    expect(sanitizedMeta.startsWith('## Top Picks Schedule')).toBe(true);
+    expect(sanitizedMeta).not.toContain(
+      'Here is the drafted weekly live music newsletter',
+    );
+  });
 });

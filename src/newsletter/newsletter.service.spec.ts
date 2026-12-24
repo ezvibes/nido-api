@@ -594,6 +594,55 @@ describe('NewsletterService', () => {
         cachedInputTokens: 800,
         outputTokens: 200,
       });
+      expect(res.sessionId).toBe('sess-nested');
+    });
+
+    it('clears nested in-memory live session on failure when suppressNestedRunPersistence is true (#279)', async () => {
+      const clearNestedLiveSession = jest.fn();
+      const mockSupervisor = {
+        recordAgentRunStart: jest.fn(),
+        recordAgentWaitingForHuman: jest.fn(),
+        recordAgentRunComplete: jest.fn(),
+        clearNestedLiveSession,
+      };
+      const isolatedService = new NewsletterService(
+        { findApprovedConcerts: jest.fn().mockResolvedValue([]) } as any,
+        mockConfigService as any,
+        mockBeehiivService as any,
+        {
+          getTools: jest
+            .fn()
+            .mockReturnValue([{ name: 'fetchApprovedConcerts' }]),
+        } as any,
+        {
+          createSession: jest
+            .fn()
+            .mockResolvedValue({ id: 'sess-nested-failed' }),
+        } as any,
+        mockSupervisor as any,
+      );
+
+      mockRunAsync.mockImplementationOnce(async function* () {
+        yield {
+          content: { parts: [{ text: '' }] },
+        };
+        throw new Error('Upstream Gemini timeout');
+      });
+
+      await expect(
+        isolatedService.generateNewsletter({
+          windowKey: '2026-04-21',
+          useDatabase: true,
+          autoPushToBeehiiv: false,
+          suppressNestedRunPersistence: true,
+        }),
+      ).rejects.toThrow('Gemini generation failed: Upstream Gemini timeout');
+
+      expect(clearNestedLiveSession).toHaveBeenCalledWith(
+        'sess-nested-failed',
+        'firenze',
+      );
+      expect(mockSupervisor.recordAgentRunComplete).not.toHaveBeenCalled();
     });
   });
 });
