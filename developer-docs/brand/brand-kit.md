@@ -1,7 +1,9 @@
 # EZ Vibes — Brand Kit V1
 
-**Version:** 1.0 • December 24, 2026  
-**Owner:** EZ Vibes founder  
+**Version:** 1.0 • December 24, 2026
+
+**Owner:** EZ Vibes founder
+
 **Status:** Founder-approved V1 design direction; tracked for maintainer review. This is a design reference, not an implementation or publishing authorization.
 
 ## 1. Brand purpose and positioning
