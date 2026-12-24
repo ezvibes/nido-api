@@ -261,3 +261,90 @@ resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
   role     = "roles/run.invoker"
   member   = "serviceAccount:${var.cloud_tasks_invoker_sa}"
 }
+
+# OPS-6: Private GCS artifact storage for workflow JSON/Markdown outputs (90-day lifecycle, no retention lock)
+resource "google_storage_bucket" "ops_artifacts" {
+  count                       = var.enable_ops_artifacts_bucket ? 1 : 0
+  project                     = var.project_id
+  name                        = var.ops_artifacts_bucket_name
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+
+  versioning {
+    enabled = false
+  }
+
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      age = 90
+    }
+  }
+
+  labels = merge(var.labels, { component = "ops-artifacts" })
+}
+
+# IAM Boundary: Bucket-scoped object read/write for API runtime service account
+resource "google_storage_bucket_iam_member" "ops_artifacts_runtime_object_user" {
+  count  = var.enable_ops_artifacts_bucket ? 1 : 0
+  bucket = google_storage_bucket.ops_artifacts[0].name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${var.runtime_service_account}"
+}
+
+# IAM Boundary: Bucket-scoped object read/write for worker service account when distinct from API runtime SA
+resource "google_storage_bucket_iam_member" "ops_artifacts_worker_object_user" {
+  count  = var.enable_ops_artifacts_bucket && var.worker_runtime_service_account != var.runtime_service_account ? 1 : 0
+  bucket = google_storage_bucket.ops_artifacts[0].name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${var.worker_runtime_service_account}"
+}
+
+# Enable Cloud Scheduler API for Sunday Catalog Intelligence OIDC trigger
+resource "google_project_service" "cloudscheduler" {
+  count              = var.enable_sunday_scheduler ? 1 : 0
+  project            = var.project_id
+  service            = "cloudscheduler.googleapis.com"
+  disable_on_destroy = false
+}
+
+# OPS-6: Paused-by-default Sunday 7:00 AM ET OIDC Cloud Scheduler job
+resource "google_cloud_scheduler_job" "sunday_catalog_intelligence" {
+  count            = var.enable_sunday_scheduler ? 1 : 0
+  project          = var.project_id
+  region           = var.region
+  name             = var.sunday_scheduler_job_name
+  description      = "OPS-6 Sunday 7:00 AM ET Nido Catalog Intelligence & Editorial Pack trigger (Google OIDC)"
+  schedule         = var.sunday_scheduler_schedule
+  time_zone        = var.sunday_scheduler_time_zone
+  paused           = var.sunday_scheduler_paused
+  attempt_deadline = "30s"
+
+  retry_config {
+    retry_count          = 3
+    min_backoff_duration = "10s"
+    max_backoff_duration = "60s"
+    max_retry_duration   = "300s"
+    max_doublings        = 2
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_v2_service.nido_api.uri}/api/newsletter/editions/sunday-pack/trigger"
+    headers = {
+      "Content-Type" = "application/json"
+    }
+    body = base64encode(jsonencode({ dryRun = false }))
+
+    oidc_token {
+      service_account_email = var.scheduler_invoker_sa
+      audience              = var.scheduler_oidc_audience != "" ? var.scheduler_oidc_audience : google_cloud_run_v2_service.nido_api.uri
+    }
+  }
+
+  depends_on = [google_project_service.cloudscheduler]
+}

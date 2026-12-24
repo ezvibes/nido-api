@@ -50,6 +50,7 @@ import { OpsArtifactStore } from './ops-artifact-store.service';
     AgentSupervisorService,
     AgentOpsPersistenceService,
     WorkflowRunnerService,
+    WorkflowTasksDispatcherService,
     OpsArtifactStore,
   ],
 })

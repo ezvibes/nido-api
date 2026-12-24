@@ -378,3 +378,87 @@ variable "cloud_tasks_invoker_sa" {
     error_message = "The cloud_tasks_invoker_sa must be a valid GCP service account email address."
   }
 }
+
+variable "enable_ops_artifacts_bucket" {
+  type        = bool
+  description = "Controls whether the private GCS ops artifacts bucket and bucket-scoped IAM are provisioned."
+  default     = false
+}
+
+variable "ops_artifacts_bucket_name" {
+  type        = string
+  description = "Private GCS bucket name for OPS-6 JSON/Markdown workflow artifacts."
+  default     = ""
+
+  validation {
+    condition     = var.ops_artifacts_bucket_name == "" || can(regex("^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$", var.ops_artifacts_bucket_name))
+    error_message = "The ops_artifacts_bucket_name must be empty or a valid lowercase GCS bucket name (3-63 chars)."
+  }
+}
+
+variable "enable_sunday_scheduler" {
+  type        = bool
+  description = "Controls whether the Cloud Scheduler API and Sunday Catalog Intelligence OIDC job are provisioned."
+  default     = false
+}
+
+variable "sunday_scheduler_job_name" {
+  type        = string
+  description = "Cloud Scheduler job name for Sunday Catalog Intelligence trigger."
+  default     = "nido-sunday-catalog-intelligence"
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,500}$", var.sunday_scheduler_job_name))
+    error_message = "The sunday_scheduler_job_name must contain only letters, numbers, underscores, and hyphens."
+  }
+}
+
+variable "sunday_scheduler_schedule" {
+  type        = string
+  description = "Cron schedule for the Sunday Catalog Intelligence Cloud Scheduler job."
+  default     = "0 7 * * 0"
+
+  validation {
+    condition     = length(trimspace(var.sunday_scheduler_schedule)) > 0
+    error_message = "The sunday_scheduler_schedule must be a non-empty cron expression."
+  }
+}
+
+variable "sunday_scheduler_time_zone" {
+  type        = string
+  description = "IANA time zone for the Sunday Catalog Intelligence Cloud Scheduler job."
+  default     = "America/New_York"
+
+  validation {
+    condition     = length(trimspace(var.sunday_scheduler_time_zone)) > 0
+    error_message = "The sunday_scheduler_time_zone must be a non-empty IANA time zone."
+  }
+}
+
+variable "sunday_scheduler_paused" {
+  type        = bool
+  description = "Whether the Sunday Catalog Intelligence Cloud Scheduler job is paused by default."
+  default     = true
+}
+
+variable "scheduler_invoker_sa" {
+  type        = string
+  description = "Service account email used by Cloud Scheduler to mint OIDC tokens."
+  default     = "cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com"
+
+  validation {
+    condition     = var.scheduler_invoker_sa == "" || can(regex("^[a-z0-9-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", var.scheduler_invoker_sa))
+    error_message = "The scheduler_invoker_sa must be empty or a valid GCP service account email address."
+  }
+}
+
+variable "scheduler_oidc_audience" {
+  type        = string
+  description = "Explicit HTTPS OIDC audience for Cloud Scheduler requests (defaults to nido_api URI when empty)."
+  default     = ""
+
+  validation {
+    condition     = var.scheduler_oidc_audience == "" || can(regex("^https://", var.scheduler_oidc_audience))
+    error_message = "The scheduler_oidc_audience must be empty or start with https://."
+  }
+}

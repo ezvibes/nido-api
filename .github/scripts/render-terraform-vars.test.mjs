@@ -149,3 +149,91 @@ test('rejects startup migrations, placeholders, and malformed secret refs', () =
     renderTerraformVars({ ...deploymentEnv, VPC_NETWORK: 'default' }),
   );
 });
+
+test('renders OPS-6 private artifact bucket and paused Sunday OIDC scheduler for dev, and keeps disabled defaults for prod', () => {
+  const devVars = renderTerraformVars({
+    ...deploymentEnv,
+    ENABLE_OPS_ARTIFACTS_BUCKET: 'true',
+    OPS_ARTIFACTS_BUCKET: 'nido-api-9ed65-ops-artifacts-dev',
+    ENABLE_SUNDAY_SCHEDULER: 'true',
+    SUNDAY_SCHEDULER_JOB_NAME: 'nido-sunday-catalog-intelligence',
+    SUNDAY_SCHEDULER_PAUSED: 'true',
+    SCHEDULER_INVOKER_SA:
+      'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+    SCHEDULER_OIDC_AUDIENCE: 'https://nido-api-6aeoepqmkq-ue.a.run.app',
+  });
+
+  assert.equal(devVars.enable_ops_artifacts_bucket, true);
+  assert.equal(
+    devVars.ops_artifacts_bucket_name,
+    'nido-api-9ed65-ops-artifacts-dev',
+  );
+  assert.equal(devVars.enable_sunday_scheduler, true);
+  assert.equal(
+    devVars.sunday_scheduler_job_name,
+    'nido-sunday-catalog-intelligence',
+  );
+  assert.equal(devVars.sunday_scheduler_paused, true);
+  assert.equal(
+    devVars.scheduler_invoker_sa,
+    'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+  );
+  assert.equal(
+    devVars.scheduler_oidc_audience,
+    'https://nido-api-6aeoepqmkq-ue.a.run.app',
+  );
+  assert.equal(
+    devVars.runtime_env.OPS_ARTIFACTS_BUCKET,
+    'nido-api-9ed65-ops-artifacts-dev',
+  );
+  assert.equal(
+    devVars.runtime_env.SCHEDULER_INVOKER_SA,
+    'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+  );
+  assert.equal(
+    devVars.runtime_env.SCHEDULER_OIDC_AUDIENCE,
+    'https://nido-api-6aeoepqmkq-ue.a.run.app',
+  );
+
+  const prodVars = renderTerraformVars({
+    ...deploymentEnv,
+    ENABLE_OPS_ARTIFACTS_BUCKET: 'false',
+    OPS_ARTIFACTS_BUCKET: '',
+    ENABLE_SUNDAY_SCHEDULER: 'false',
+    SUNDAY_SCHEDULER_PAUSED: 'true',
+    SCHEDULER_INVOKER_SA: '',
+    SCHEDULER_OIDC_AUDIENCE: '',
+  });
+
+  assert.equal(prodVars.enable_ops_artifacts_bucket, false);
+  assert.equal(prodVars.ops_artifacts_bucket_name, '');
+  assert.equal(prodVars.enable_sunday_scheduler, false);
+  assert.equal(prodVars.sunday_scheduler_paused, true);
+  assert.equal(prodVars.scheduler_invoker_sa, '');
+  assert.equal(prodVars.scheduler_oidc_audience, '');
+  assert.equal(prodVars.runtime_env.OPS_ARTIFACTS_BUCKET, undefined);
+  assert.equal(prodVars.runtime_env.SCHEDULER_INVOKER_SA, undefined);
+  assert.equal(prodVars.runtime_env.SCHEDULER_OIDC_AUDIENCE, undefined);
+
+  // Rejects non-https SCHEDULER_OIDC_AUDIENCE when scheduler is enabled
+  assert.throws(
+    () =>
+      renderTerraformVars({
+        ...deploymentEnv,
+        ENABLE_SUNDAY_SCHEDULER: 'true',
+        SCHEDULER_INVOKER_SA:
+          'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+        SCHEDULER_OIDC_AUDIENCE: 'http://nido-api-6aeoepqmkq-ue.a.run.app',
+      }),
+    /SCHEDULER_OIDC_AUDIENCE must use https:\/\//,
+  );
+  assert.throws(
+    () =>
+      renderTerraformVars({
+        ...deploymentEnv,
+        ENABLE_OPS_ARTIFACTS_BUCKET: 'true',
+        OPS_ARTIFACTS_BUCKET: '',
+      }),
+    /Missing or placeholder deployment value: OPS_ARTIFACTS_BUCKET/,
+  );
+});

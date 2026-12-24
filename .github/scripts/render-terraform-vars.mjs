@@ -102,6 +102,23 @@ export function renderTerraformVars(env) {
     vpcSubnet = rawVpcSubnet;
   }
 
+  const enableOpsArtifactsBucket =
+    env.ENABLE_OPS_ARTIFACTS_BUCKET?.trim() === 'true';
+  const opsArtifactsBucketName = enableOpsArtifactsBucket
+    ? required(env, 'OPS_ARTIFACTS_BUCKET')
+    : env.OPS_ARTIFACTS_BUCKET?.trim() || '';
+
+  const enableSundayScheduler = env.ENABLE_SUNDAY_SCHEDULER?.trim() === 'true';
+  const sundaySchedulerJobName =
+    env.SUNDAY_SCHEDULER_JOB_NAME?.trim() || 'nido-sunday-catalog-intelligence';
+  const sundaySchedulerPaused = env.SUNDAY_SCHEDULER_PAUSED?.trim() !== 'false';
+  const schedulerInvokerSa = enableSundayScheduler
+    ? required(env, 'SCHEDULER_INVOKER_SA')
+    : env.SCHEDULER_INVOKER_SA?.trim() || '';
+  const schedulerOidcAudience = enableSundayScheduler
+    ? httpsUrl(env, 'SCHEDULER_OIDC_AUDIENCE')
+    : env.SCHEDULER_OIDC_AUDIENCE?.trim() || '';
+
   return {
     project_id: projectId,
     region: required(env, 'REGION'),
@@ -162,6 +179,13 @@ export function renderTerraformVars(env) {
     cloud_tasks_invoker_sa:
       env.CLOUD_TASKS_INVOKER_SA?.trim() ||
       `cloud-tasks-invoker@${projectId}.iam.gserviceaccount.com`,
+    enable_ops_artifacts_bucket: enableOpsArtifactsBucket,
+    ops_artifacts_bucket_name: opsArtifactsBucketName,
+    enable_sunday_scheduler: enableSundayScheduler,
+    sunday_scheduler_job_name: sundaySchedulerJobName,
+    sunday_scheduler_paused: sundaySchedulerPaused,
+    scheduler_invoker_sa: schedulerInvokerSa,
+    scheduler_oidc_audience: schedulerOidcAudience,
     runtime_env: {
       NODE_ENV: 'production',
       DB_HOST: `/cloudsql/${sqlConnection}`,
@@ -217,6 +241,15 @@ export function renderTerraformVars(env) {
       CLOUD_TASKS_INVOKER_SA:
         env.CLOUD_TASKS_INVOKER_SA?.trim() ||
         `cloud-tasks-invoker@${projectId}.iam.gserviceaccount.com`,
+      ...(opsArtifactsBucketName
+        ? { OPS_ARTIFACTS_BUCKET: opsArtifactsBucketName }
+        : {}),
+      ...(schedulerInvokerSa
+        ? { SCHEDULER_INVOKER_SA: schedulerInvokerSa }
+        : {}),
+      ...(schedulerOidcAudience
+        ? { SCHEDULER_OIDC_AUDIENCE: schedulerOidcAudience }
+        : {}),
     },
     secret_refs: {
       DB_PASSWORD: secretRef(env, 'DB_PASSWORD_SECRET'),

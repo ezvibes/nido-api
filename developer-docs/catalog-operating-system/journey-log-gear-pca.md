@@ -79,6 +79,19 @@ Copy this template for every training session:
 
 ## 📖 Session Logs
 
+### 🗓️ 2026-12-24 | Issue #245 (OPS-6): Sunday OIDC Scheduler Trigger, Private GCS Artifact Storage & Narrow Terraform Plan Guard
+
+- **1. Breakthrough (The Concept):**
+  - Moving a scheduled AI workflow from manual/static-secret triggers to production-grade Cloud Scheduler OIDC requires three coupled guardrails: a thin `202 Accepted` async trigger adapter that fails fast if Cloud Tasks dispatch is misconfigured and delegates deduplication to `agent_runs.idempotency_key`, a private bucket-scoped GCS artifact store (`uniform_bucket_level_access`, `public_access_prevention = "enforced"`, 90-day lifecycle, `roles/storage.objectUser`), and a paused-by-default Terraform scheduler resource protected by a narrow attribute-level CI plan guard.
+- **2. Build (The Code):**
+  - Added `POST /api/newsletter/editions/sunday-pack/trigger` (`@UseGuards(SchedulerOrAdminGuard)`, `202 Accepted`) in `NewsletterController`, exported `WorkflowTasksDispatcherService` from `AgentModule`, and verified OIDC rejection cases (missing, expired, wrong-audience, unauthorized SA) + Firebase Admin fallback + DI wiring in unit specs.
+  - Added `google_storage_bucket.ops_artifacts`, bucket-scoped `roles/storage.objectUser` IAM bindings, `google_project_service.cloudscheduler`, and paused-by-default `google_cloud_scheduler_job.sunday_catalog_intelligence` (`0 7 * * 0` `America/New_York`, OIDC) in `terraform/`, wired `dev.env` (enabled + paused) vs `prod.env` (disabled), and extended `render-terraform-vars.mjs` + `validate-terraform-plan.mjs` with strict attribute-level plan guards.
+  - Authored the 4-stage rollout, legacy secret inventory, GCS SHA-256 verification, and instant rollback runbook in `developer-docs/catalog-operating-system/ops-6-sunday-scheduler-and-artifacts-runbook.md`.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Never allow a new Cloud Scheduler job to auto-arm on its first Terraform apply or widen a CI plan guard into a blanket bypass; keeping `sunday_scheduler_paused = true` and validating exact bucket/IAM/OIDC attributes in `validate-terraform-plan.mjs` prevents accidental public storage, broad IAM, or overlapping legacy/Sunday triggers.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Autonomous AI schedules should never auto-arm on deploy. In Nido OPS-6, we shipped an idempotent 202 OIDC trigger adapter, private 90-day GCS artifact storage with bucket-scoped IAM, and a paused-by-default Terraform scheduler guarded by attribute-level CI plan checks. 🛡️ #GoogleCloud #Terraform #AIagents"
+
 ### 🗓️ 2026-12-22 | PR #276 Hardening (OPS-5 / #244): Beehiiv API v2 Compliance, Static-First Prefix Preservation & Fail-Closed Edit Guards
 
 - **1. Breakthrough (The Concept):**

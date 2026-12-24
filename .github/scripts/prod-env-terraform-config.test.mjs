@@ -307,4 +307,45 @@ test('renderTerraformVars rejects missing or non-https worker endpoints when asy
     valid.runtime_env.INGESTION_WORKER_AUDIENCE,
     'https://nido-ingestion-worker-828404148775.us-east1.run.app',
   );
+  assert.equal(valid.enable_ops_artifacts_bucket, false);
+  assert.equal(valid.enable_sunday_scheduler, false);
+  assert.equal(valid.sunday_scheduler_paused, true);
+});
+
+test('prod.env and prod.env.example keep OPS-6 bucket and Sunday scheduler disabled and paused', () => {
+  for (const filePath of [prodExamplePath, prodEnvPath]) {
+    if (!existsSync(filePath)) continue;
+    const { entries } = parseEnvFile(filePath);
+    assert.equal(entries.ENABLE_OPS_ARTIFACTS_BUCKET, 'false');
+    assert.equal(entries.OPS_ARTIFACTS_BUCKET, '');
+    assert.equal(entries.ENABLE_SUNDAY_SCHEDULER, 'false');
+    assert.equal(entries.SUNDAY_SCHEDULER_PAUSED, 'true');
+    assert.equal(entries.SCHEDULER_INVOKER_SA, '');
+    assert.equal(entries.SCHEDULER_OIDC_AUDIENCE, '');
+  }
+});
+
+test('deploy-dev.yml and deploy-prod.yml export all 7 OPS-6 env vars into GITHUB_ENV', () => {
+  const ops6WorkflowKeys = [
+    'ENABLE_OPS_ARTIFACTS_BUCKET',
+    'OPS_ARTIFACTS_BUCKET',
+    'ENABLE_SUNDAY_SCHEDULER',
+    'SUNDAY_SCHEDULER_JOB_NAME',
+    'SUNDAY_SCHEDULER_PAUSED',
+    'SCHEDULER_INVOKER_SA',
+    'SCHEDULER_OIDC_AUDIENCE',
+  ];
+
+  for (const workflowRelPath of [
+    '.github/workflows/deploy-dev.yml',
+    '.github/workflows/deploy-prod.yml',
+  ]) {
+    const content = readFileSync(resolve(repoRoot, workflowRelPath), 'utf8');
+    for (const key of ops6WorkflowKeys) {
+      assert(
+        content.includes(`echo "${key}=`),
+        `${workflowRelPath} must export ${key} into GITHUB_ENV`,
+      );
+    }
+  }
 });

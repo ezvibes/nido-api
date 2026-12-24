@@ -1,4 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NewsletterController } from './newsletter.controller';
 import { NewsletterService } from './newsletter.service';
@@ -9,7 +12,14 @@ import { NewsletterFeedbackLoopService } from './newsletter-feedback-loop.servic
 import { WeeklyContentBriefService } from './weekly-content-brief.service';
 import { SocialConceptGeneratorService } from './social-concept-generator.service';
 import { EditorialPreferencesService } from './editorial-preferences.service';
-import { SundayCatalogIntelligenceWorkflowService } from './sunday-catalog-intelligence.workflow';
+import {
+  SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+  SundayCatalogIntelligenceWorkflowService,
+} from './sunday-catalog-intelligence.workflow';
+import { getUpcomingTuesdayWindowKey } from './newsletter-window.util';
+import { WorkflowRunnerService } from '../apis/agents/workflow-runner.service';
+import { WorkflowTasksDispatcherService } from '../apis/agents/workflow-tasks-dispatcher.service';
+import type { AuthenticatedRequest } from '../auth/interfaces/caller-principal.interface';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from '../auth/auth.service';
 
@@ -72,6 +82,15 @@ describe('NewsletterController', () => {
     runDeltaRefresh: jest.fn(),
   };
 
+  const mockWorkflowRunner = {
+    startOrDeduplicateRun: jest.fn(),
+  };
+
+  const mockWorkflowTasksDispatcher = {
+    assertConfigured: jest.fn(),
+    dispatchRun: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -113,6 +132,14 @@ describe('NewsletterController', () => {
         {
           provide: SundayCatalogIntelligenceWorkflowService,
           useValue: mockSundayWorkflowService,
+        },
+        {
+          provide: WorkflowRunnerService,
+          useValue: mockWorkflowRunner,
+        },
+        {
+          provide: WorkflowTasksDispatcherService,
+          useValue: mockWorkflowTasksDispatcher,
         },
         {
           provide: AuthService,
@@ -469,6 +496,244 @@ describe('NewsletterController', () => {
       await expect(
         controller.deltaRefreshEdition('not-a-date', {}),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('POST /editions/sunday-pack/trigger (OPS-6)', () => {
+    it('resolves the default upcoming Tuesday windowKey in America/New_York and dispatches a durable workflow run', async () => {
+      const expectedWindowKey = getUpcomingTuesdayWindowKey();
+      mockWorkflowRunner.startOrDeduplicateRun.mockResolvedValue({
+        deduplicated: false,
+        run: {
+          id: 'run-sunday-1',
+          status: 'queued',
+        },
+      });
+      mockWorkflowTasksDispatcher.dispatchRun.mockResolvedValue(undefined);
+
+      const response = await controller.triggerSundayPack(undefined, {
+        callerPrincipal: {
+          type: 'oidc_sa',
+          identifier:
+            'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+        },
+      } as unknown as AuthenticatedRequest);
+
+      expect(
+        mockWorkflowTasksDispatcher.assertConfigured,
+      ).toHaveBeenCalledTimes(1);
+      expect(mockWorkflowRunner.startOrDeduplicateRun).toHaveBeenCalledWith({
+        workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+        windowKey: expectedWindowKey,
+        triggerType: 'cron',
+        missionKey: 'NIDO-OPS-001',
+        initiatedByPrincipal:
+          'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+        inputSummary: {
+          windowKey: expectedWindowKey,
+          dryRun: false,
+          skipSourceSync: false,
+          forceOverwrite: false,
+        },
+      });
+      expect(mockWorkflowTasksDispatcher.dispatchRun).toHaveBeenCalledWith(
+        'run-sunday-1',
+      );
+      expect(response).toEqual({
+        accepted: true,
+        dryRun: false,
+        deduplicated: false,
+        runId: 'run-sunday-1',
+        workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+        windowKey: expectedWindowKey,
+        status: 'queued',
+        dispatched: true,
+      });
+    });
+
+    it('deduplicates repeat scheduled deliveries and skips re-dispatch when run is already running or succeeded', async () => {
+      mockWorkflowRunner.startOrDeduplicateRun
+        .mockResolvedValueOnce({
+          deduplicated: false,
+          run: { id: 'run-sunday-2', status: 'queued' },
+        })
+        .mockResolvedValueOnce({
+          deduplicated: true,
+          run: { id: 'run-sunday-2', status: 'running' },
+        })
+        .mockResolvedValueOnce({
+          deduplicated: true,
+          run: { id: 'run-sunday-2', status: 'succeeded' },
+        });
+      mockWorkflowTasksDispatcher.dispatchRun.mockResolvedValue(undefined);
+
+      const req = {
+        callerPrincipal: {
+          type: 'oidc_sa',
+          identifier:
+            'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+        },
+      } as unknown as AuthenticatedRequest;
+
+      const first = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        req,
+      );
+      const second = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        req,
+      );
+      const third = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        req,
+      );
+
+      expect(first).toMatchObject({
+        accepted: true,
+        deduplicated: false,
+        runId: 'run-sunday-2',
+        windowKey: '2026-04-21',
+        dispatched: true,
+      });
+      expect(second).toMatchObject({
+        accepted: true,
+        deduplicated: true,
+        runId: 'run-sunday-2',
+        windowKey: '2026-04-21',
+        status: 'running',
+        dispatched: false,
+      });
+      expect(third).toMatchObject({
+        accepted: true,
+        deduplicated: true,
+        runId: 'run-sunday-2',
+        windowKey: '2026-04-21',
+        status: 'succeeded',
+        dispatched: false,
+      });
+      expect(mockWorkflowTasksDispatcher.dispatchRun).toHaveBeenCalledTimes(1);
+      expect(mockSundayWorkflowService.runDeltaRefresh).not.toHaveBeenCalled();
+    });
+
+    it('re-dispatches a deduplicated run still in queued status as a recovery path', async () => {
+      mockWorkflowRunner.startOrDeduplicateRun.mockResolvedValueOnce({
+        deduplicated: true,
+        run: { id: 'run-sunday-queued', status: 'queued' },
+      });
+      mockWorkflowTasksDispatcher.dispatchRun.mockResolvedValueOnce(undefined);
+
+      const response = await controller.triggerSundayPack(
+        { windowKey: '2026-04-21', dryRun: false },
+        {
+          callerPrincipal: {
+            type: 'oidc_sa',
+            identifier:
+              'cloud-tasks-invoker@nido-api-9ed65.iam.gserviceaccount.com',
+          },
+        } as unknown as AuthenticatedRequest,
+      );
+
+      expect(mockWorkflowTasksDispatcher.dispatchRun).toHaveBeenCalledWith(
+        'run-sunday-queued',
+      );
+      expect(response).toMatchObject({
+        accepted: true,
+        deduplicated: true,
+        runId: 'run-sunday-queued',
+        status: 'queued',
+        dispatched: true,
+      });
+    });
+
+    it('keeps intentional Monday POST /editions/:windowKey/delta-refresh distinct from scheduled Sunday trigger', async () => {
+      mockSundayWorkflowService.runDeltaRefresh.mockResolvedValue({
+        windowKey: '2026-04-21',
+        starterDraftStatus: 'staged',
+      });
+
+      const refreshResult = await controller.deltaRefreshEdition(
+        '2026-04-21',
+        { skipSourceSync: false },
+        { user: { email: 'evan@ezvibes.us' } } as any,
+      );
+
+      expect(refreshResult).toMatchObject({
+        windowKey: '2026-04-21',
+        starterDraftStatus: 'staged',
+      });
+      expect(mockWorkflowRunner.startOrDeduplicateRun).not.toHaveBeenCalled();
+      expect(mockWorkflowTasksDispatcher.dispatchRun).not.toHaveBeenCalled();
+    });
+
+    it('executes dryRun: true in read-only mode without starting or dispatching a durable workflow run', async () => {
+      const dryRunResult = {
+        windowKey: '2026-04-21',
+        starterDraftStatus: 'dry_run_skipped',
+        runId: null,
+      };
+      mockSundayWorkflowService.runDeltaRefresh.mockResolvedValue(dryRunResult);
+
+      const response = await controller.triggerSundayPack(
+        { dryRun: true, windowKey: '2026-04-21' },
+        {
+          callerPrincipal: {
+            type: 'admin_user',
+            identifier: 'evan@ezvibes.us',
+          },
+        } as unknown as AuthenticatedRequest,
+      );
+
+      expect(mockSundayWorkflowService.runDeltaRefresh).toHaveBeenCalledWith(
+        '2026-04-21',
+        {
+          dryRun: true,
+          skipSourceSync: true,
+          initiatedByPrincipal: 'evan@ezvibes.us',
+        },
+      );
+      expect(
+        mockWorkflowTasksDispatcher.assertConfigured,
+      ).not.toHaveBeenCalled();
+      expect(mockWorkflowRunner.startOrDeduplicateRun).not.toHaveBeenCalled();
+      expect(mockWorkflowTasksDispatcher.dispatchRun).not.toHaveBeenCalled();
+      expect(response).toEqual({
+        accepted: true,
+        dryRun: true,
+        deduplicated: false,
+        windowKey: '2026-04-21',
+        workflowId: SUNDAY_CATALOG_INTELLIGENCE_WORKFLOW_ID,
+        dispatched: false,
+        result: dryRunResult,
+      });
+    });
+
+    it('rejects invalid or non-Tuesday windowKey values with 400 BadRequestException', async () => {
+      await expect(
+        controller.triggerSundayPack({ windowKey: 'not-a-date' }),
+      ).rejects.toThrow(BadRequestException);
+
+      // 2026-04-22 is a Wednesday, not a canonical Tuesday anchor
+      await expect(
+        controller.triggerSundayPack({ windowKey: '2026-04-22' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockWorkflowRunner.startOrDeduplicateRun).not.toHaveBeenCalled();
+      expect(mockWorkflowTasksDispatcher.dispatchRun).not.toHaveBeenCalled();
+    });
+
+    it('fails fast with 503 before creating a run when task dispatch is misconfigured', async () => {
+      mockWorkflowTasksDispatcher.assertConfigured.mockImplementation(() => {
+        throw new ServiceUnavailableException(
+          'Workflow task dispatch unavailable.',
+        );
+      });
+
+      await expect(
+        controller.triggerSundayPack({ windowKey: '2026-04-21' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      expect(mockWorkflowRunner.startOrDeduplicateRun).not.toHaveBeenCalled();
+      expect(mockWorkflowTasksDispatcher.dispatchRun).not.toHaveBeenCalled();
     });
   });
 });
