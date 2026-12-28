@@ -644,5 +644,82 @@ describe('NewsletterService', () => {
       );
       expect(mockSupervisor.recordAgentRunComplete).not.toHaveBeenCalled();
     });
+
+    it('keeps static prefix invariant with grounding rules while injecting exact approved concert manifest into PER-RUN DYNAMIC CONTEXT (#279 Stage 2)', async () => {
+      const { Runner } = jest.requireMock('@google/adk');
+      const sparseConcerts = [
+        {
+          id: 'concert-dow-1',
+          title: 'Dead Of Winter',
+          startsAt: new Date('2027-01-24T23:00:00Z'),
+          genre: 'Jam',
+          catalogStatus: ConcertCatalogStatus.ACTIVE,
+          isAdminApproved: true,
+          ticketUrl: 'https://bowstring.example.com/dead-of-winter',
+          venue: {
+            name: 'Bowstring Brewyard Wilmington',
+            city: 'Wilmington',
+            region: 'NC',
+          },
+          lineup: [{ band: { name: 'Dead Of Winter' } }],
+        },
+      ];
+      mockConcertRepository.find.mockResolvedValueOnce(sparseConcerts);
+      mockRunAsync.mockImplementationOnce(async function* () {
+        yield {
+          content: {
+            parts: [{ text: '# Draft\nEvan Bonertz & Camille Tate' }],
+          },
+        };
+      });
+
+      await service.generateNewsletter({
+        startDate: '2027-01-19T00:00:00.000Z',
+        endDate: '2027-01-26T23:59:59.999Z',
+        editionType: 'weekly',
+        autoPushToBeehiiv: false,
+      });
+
+      const runnerConfig = Runner.mock.calls.at(-1)?.[0] as {
+        agent: { instruction: () => string };
+      };
+      const builtInstruction = runnerConfig.agent.instruction();
+      const dynamicMarker = '### PER-RUN DYNAMIC CONTEXT';
+      const splitIdx = builtInstruction.indexOf(dynamicMarker);
+      expect(splitIdx).toBeGreaterThan(2000);
+
+      const staticPrefix = builtInstruction.slice(0, splitIdx);
+      const dynamicSection = builtInstruction.slice(splitIdx);
+
+      // Static prefix contains anti-hallucination grounding rule and NO per-run concert data
+      expect(staticPrefix).toContain(
+        'ranking and highlighting preferences ONLY — NEVER a source of shows',
+      );
+      expect(staticPrefix).not.toContain('Dead Of Winter');
+      expect(staticPrefix).not.toContain('Bowstring Brewyard Wilmington');
+
+      // Dynamic section contains exact approved concert count and manifest
+      expect(dynamicSection).toContain('### APPROVED CONCERT MANIFEST');
+      expect(dynamicSection).toContain('Approved concerts count: 1');
+      expect(dynamicSection).toContain('Dead Of Winter');
+      expect(dynamicSection).toContain('Bowstring Brewyard Wilmington');
+      expect(dynamicSection).toContain(
+        'https://bowstring.example.com/dead-of-winter',
+      );
+
+      // Prefix remains byte-for-byte identical to a different run's buildPrompt prefix
+      const otherPrompt = await service.buildPrompt({
+        dateRange: 'Tuesday, Feb 2 - Tuesday, Feb 9, 2027',
+        editionType: 'weekly',
+        rawCalendarData: '[]',
+        approvedConcertsManifest:
+          'Approved concerts count: 0. Do NOT invent or list any shows.',
+      });
+      const otherPrefix = otherPrompt.slice(
+        0,
+        otherPrompt.indexOf(dynamicMarker),
+      );
+      expect(staticPrefix).toBe(otherPrefix);
+    });
   });
 });

@@ -440,3 +440,18 @@ Copy this template for every training session:
   - Live Beehiiv verification surfaced three subtle production defects invisible in idealized mocks: template content prepending stale April 2026 shows ahead of `body_content`, missing `updated_at` causing fail-closed false conflicts on unedited Monday refreshes, and `NODE_ENV=production` masking `dev` Cloud Run telemetry while parent+session pairs double-counted usage.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Live API verification beats assumptions every time: Beehiiv's draft API omits `updated_at` and prepends template blocks ahead of `body_content`. Switching Nido's edit guard to a canonical remote snapshot hash (rendered HTML + title/subject/preview) with bounded readback keeps human edits safe without false conflicts—and correlating parent workflow runs with nested ADK sessions keeps token/cost telemetry 100% honest."
+
+---
+
+### 🛡️ OPS-5 Stage 2 Hotfix (#279): Beehiiv `PATCH` Status Fix, Preamble Guard & Sparse-Window Anti-Hallucination
+
+- **1. Breakthrough (The Concept):**
+  - Sparse-window newsletters expose a classic LLM failure mode: when only 1 approved concert exists in the catalog, static taste profiles (`Priority Artist Radar` / `Priority Venue Roster`) can accidentally act as a hallucination seed unless paired with both an explicit dynamic ground-truth manifest and a deterministic post-generation grounding check.
+- **2. Build (The Code):**
+  - Removed `status: 'draft'` from `BeehiivService.updateDraft` `PATCH` payloads (`src/newsletter/beehiiv.service.ts`) so Beehiiv API v2 accepts draft updates without `422 Invalid status transition: only 'confirmed' is supported`, while preserving `status: 'draft'` on `POST` creation and `refused_confirmed` immutability.
+  - Tightened `sanitizeNewsletterMarkdown` (`src/newsletter/newsletter-draft-compiler.util.ts`) to strip leading conversational LLM preamble lines even when followed by bullets, `**Quick Hits**`, `##`, or `###` (without an `# H1`), while preserving legitimate unheaded editorial openers.
+  - Added two-layer sparse-window grounding: clarified in static `.gemini/prompts/weekly_top_picks.md` and `NewsletterService.buildPrompt()` (preserving the byte-for-byte static caching prefix) that priority rosters are ranking preferences only; injected a bounded `APPROVED CONCERT MANIFEST` into `### PER-RUN DYNAMIC CONTEXT`; and added deterministic `lintCatalogShowGrounding` (`allowedCatalogShows`) wired through `compileNewsletterDraft` and Step 7b so fabricated shows degrade cleanly to `fallback_pack_only` instead of staging to Beehiiv.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Stage 2 live dev testing (`nido-api-00147-sxs`) caught three edge cases that mocked unit tests missed: Beehiiv `PATCH` rejecting `status: 'draft'`, preamble stripping short-circuiting when a bullet list preceded the first `##` heading, and Firenze padding a 1-show window (`2027-01-19`) with 5 fabricated priority-radar shows.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Prompt rules reduce hallucinations; deterministic post-generation grounding eliminates them from production. Nido's newsletter compiler now verifies every Top Picks schedule line against the approved concert manifest before Beehiiv ever sees a draft—blocking fabricated shows cleanly while keeping our static prompt prefix cache intact."

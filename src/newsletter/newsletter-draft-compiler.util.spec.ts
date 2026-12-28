@@ -384,4 +384,145 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
       'Here is the drafted weekly live music newsletter',
     );
   });
+
+  it('strips leading conversational preamble even when followed by a bullet list, **Quick Hits**, or ##/### without an # H1 (#279 Stage 2)', () => {
+    const bulletLeakDraft = [
+      'Here is the drafted weekly newsletter for Tuesday, Jan 19, 2027 - Tuesday, Jan 26, 2027.',
+      '',
+      '- Toubab Krewe at Cat’s Cradle',
+      '- Dead Of Winter at Bowstring Brewyard',
+      '## Weekly Top Picks Schedule',
+      '### Sunday, January 24',
+      '[**Dead Of Winter**](https://tickets.example.com/dow)',
+      '**Bowstring Brewyard Wilmington** – Wilmington, NC • Doors 6:00 PM / Show 7:00 PM',
+      '**_The Vibe:_** _Winter Dead tribute grooves on the coast._',
+      '',
+      'Evan Bonertz and Camille Tate',
+    ].join('\n');
+
+    const sanitizedBullet = sanitizeNewsletterMarkdown(bulletLeakDraft);
+    expect(sanitizedBullet.startsWith('- Toubab Krewe')).toBe(true);
+    expect(sanitizedBullet).not.toContain(
+      'Here is the drafted weekly newsletter',
+    );
+
+    const compiledBullet = compileNewsletterDraft(bulletLeakDraft);
+    expect(compiledBullet.htmlContent).not.toContain(
+      'Here is the drafted weekly newsletter',
+    );
+    expect(compiledBullet.metadata.hasTopPicksBlock).toBe(true);
+    expect(compiledBullet.lint.valid).toBe(true);
+
+    const quickHitsBoldDraft = [
+      'Here is the drafted edition for this week:',
+      '',
+      '**Quick Hits**',
+      '- Dead Of Winter in Wilmington',
+      '',
+      '### Top Picks Schedule',
+      '### Sunday, January 24',
+      '[**Dead Of Winter**](https://tickets.example.com/dow)',
+      '**Bowstring Brewyard** – Wilmington, NC',
+      '**_The Vibe:_** _Coastal jam energy._',
+      '',
+      'Evan Bonertz and Camille Tate',
+    ].join('\n');
+
+    const sanitizedBold = sanitizeNewsletterMarkdown(quickHitsBoldDraft);
+    expect(sanitizedBold.startsWith('**Quick Hits**')).toBe(true);
+    expect(sanitizedBold).not.toContain('Here is the drafted edition');
+
+    // Legitimate unheaded editorial opener MUST still be preserved
+    const legitimateOpener = [
+      "Here's what's lighting up the Triangle this week!",
+      '',
+      '- Dead Of Winter at Bowstring Brewyard',
+      '## Weekly Top Picks Schedule',
+    ].join('\n');
+    expect(sanitizeNewsletterMarkdown(legitimateOpener)).toContain(
+      "Here's what's lighting up the Triangle this week!",
+    );
+  });
+
+  it('passes allowedCatalogShows grounding on genuine formatted co-bills & abbreviated venues, and fails on fabricated sparse-window shows (#279 Stage 2)', () => {
+    const genuineDraft = [
+      '# EZ Vibes Weekly Top Picks: Jan 19 – Jan 26, 2027',
+      '**Evan Bonertz & Camille Tate**',
+      '',
+      '## Top Picks Schedule',
+      '### Friday, January 22',
+      '[**Dr. Bacon**](https://tickets.example.com/dr-bacon), Big Fur, Local Opener',
+      '**Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Brass-heavy Raleigh funk heater._',
+      '',
+      '### Sunday, January 24',
+      '[**Dead Of Winter**](https://tickets.example.com/dow)',
+      '**Bowstring Brewyard** – Wilmington, NC • Doors 6:00 PM / Show 7:00 PM',
+      '**_The Vibe:_** _Coastal winter jam session._',
+      '',
+      'See the full NC lineup on the [EZ Vibes Concert Calendar](https://www.ezvibes.us/show-calendar).',
+    ].join('\n');
+
+    const genuineCompiled = compileNewsletterDraft(genuineDraft, {
+      allowedCatalogShows: [
+        {
+          title: 'Dr. Bacon - Spring Raleigh Heater',
+          venue: 'The Pour House Music Hall – Raleigh, NC',
+          artists: 'Dr. Bacon, Big Fur',
+        },
+        {
+          title: 'Dead Of Winter',
+          venue: 'Bowstring Brewyard Wilmington',
+          artists: 'Dead Of Winter',
+        },
+      ],
+    });
+    expect(genuineCompiled.lint.valid).toBe(true);
+    expect(genuineCompiled.lint.errors).toEqual([]);
+
+    // Reproduces the 2027-01-19 live Stage 2 defect: only 1 approved show (Dead Of Winter),
+    // yet Firenze fabricated Toubab Krewe & Fireside Collective from EZ_VIBES_CORE_ARTISTS.
+    const hallucinatedDraft = [
+      '# EZ Vibes Weekly Top Picks: Jan 19 – Jan 26, 2027',
+      '**Evan Bonertz & Camille Tate**',
+      '',
+      '## Weekly Top Picks Schedule',
+      '### Friday, January 22',
+      '[**Toubab Krewe**](https://example.com/toubab)',
+      "**Cat's Cradle** – Carrboro, NC • Doors 7:00 PM / Show 8:00 PM",
+      '**_The Vibe:_** _West African desert rock meets Asheville jam._',
+      '',
+      '### Saturday, January 23',
+      '[**Fireside Collective**](https://example.com/fireside)',
+      '**The Pour House** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+      '**_The Vibe:_** _Progressive NC bluegrass heater._',
+      '',
+      '### Sunday, January 24',
+      '[**Dead Of Winter**](https://tickets.example.com/dow)',
+      '**Bowstring Brewyard Wilmington** – Wilmington, NC • Doors 6:00 PM / Show 7:00 PM',
+      '**_The Vibe:_** _Coastal winter jam session._',
+    ].join('\n');
+
+    const hallucinatedCompiled = compileNewsletterDraft(hallucinatedDraft, {
+      allowedCatalogShows: [
+        {
+          title: 'Dead Of Winter',
+          venue: 'Bowstring Brewyard Wilmington',
+          artists: 'Dead Of Winter',
+        },
+      ],
+    });
+    expect(hallucinatedCompiled.lint.valid).toBe(false);
+    expect(hallucinatedCompiled.lint.errors).toHaveLength(2);
+    expect(hallucinatedCompiled.lint.errors[0]).toContain(
+      'Ungrounded show in Top Picks Schedule: "Toubab Krewe" does not match any approved catalog concert for this window',
+    );
+    expect(hallucinatedCompiled.lint.errors[1]).toContain(
+      'Ungrounded show in Top Picks Schedule: "Fireside Collective" does not match any approved catalog concert for this window',
+    );
+
+    // Backwards-compatible: omitting allowedCatalogShows does not fail grounding
+    const withoutGrounding = compileNewsletterDraft(hallucinatedDraft);
+    expect(withoutGrounding.lint.valid).toBe(true);
+  });
 });
