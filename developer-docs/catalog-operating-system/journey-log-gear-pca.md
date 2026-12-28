@@ -455,3 +455,17 @@ Copy this template for every training session:
   - Stage 2 live dev testing (`nido-api-00147-sxs`) caught three edge cases that mocked unit tests missed: Beehiiv `PATCH` rejecting `status: 'draft'`, preamble stripping short-circuiting when a bullet list preceded the first `##` heading, and Firenze padding a 1-show window (`2027-01-19`) with 5 fabricated priority-radar shows.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Prompt rules reduce hallucinations; deterministic post-generation grounding eliminates them from production. Nido's newsletter compiler now verifies every Top Picks schedule line against the approved concert manifest before Beehiiv ever sees a draft—blocking fabricated shows cleanly while keeping our static prompt prefix cache intact."
+
+---
+
+### Milestone: Production OPS-6 Config Enablement — Private Artifact Bucket & Paused Sunday OIDC Scheduler (#260, #245)
+
+- **1. Breakthrough (The Idea):**
+  - Mirror dev's proven OPS-6 infrastructure configuration into production (`nido-api`) with a hard `SUNDAY_SCHEDULER_PAUSED=true` safety latch so Terraform can provision the private GCS artifact bucket and OIDC Cloud Scheduler without prematurely arming Sunday runs before Stage 1 prod OIDC dry-run validation.
+- **2. Build (The Code):**
+  - Enabled OPS-6 variables in `.github/deploy/environments/prod.env` (`ENABLE_OPS_ARTIFACTS_BUCKET=true`, `OPS_ARTIFACTS_BUCKET=nido-api-ops-artifacts-prod`, `ENABLE_SUNDAY_SCHEDULER=true`, `SUNDAY_SCHEDULER_JOB_NAME=nido-sunday-catalog-intelligence`, `SUNDAY_SCHEDULER_PAUSED=true`, `SCHEDULER_INVOKER_SA=cloud-tasks-invoker@nido-api.iam.gserviceaccount.com`, `SCHEDULER_OIDC_AUDIENCE=https://nido-api-j6rae2qnpa-ue.a.run.app`) while keeping `RUN_MIGRATIONS=false` untouched.
+  - Updated `.github/scripts/prod-env-terraform-config.test.mjs` and `.github/scripts/validate-terraform-plan.test.mjs` to verify rendered prod OPS-6 Terraform variables and confirm `validate-terraform-plan.mjs` accepts the exact prod OPS-6 plan while rejecting armed (`paused=false`) initial schedules, public buckets, broad IAM, and destructive deletions.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Separating config enablement (`prod.env` + plan-guard unit tests) from live GCP IAM prerequisites (`roles/storage.admin`, `roles/cloudscheduler.admin`, `roles/iam.serviceAccountUser` on `cloud-tasks-invoker@nido-api.iam.gserviceaccount.com`) and the pending `nido-api-migrations` execution keeps production cutover auditable, reversible, and safe.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Production automation should deploy paused by default. Nido's OPS-6 production config enables a private 90-day GCS artifact bucket and an OIDC-authenticated Sunday Cloud Scheduler guarded by deterministic Terraform plan checks—ready to verify via dry-run before a single scheduled run ever fires."
