@@ -70,3 +70,22 @@ Firenze generates; the founder and team own editorial judgement. München can ve
 - Preserve all approved catalog entries, while keeping prose concise and mobile scannable. Feature links can move to Nido show listings after they are populated and verified; retain official ticket links. Do not switch calendar CTA before it works.
 - Review every draft for voice, clarity, accurate show facts, meaningful subject/preview text, working links, mobile HTML length, sponsor disclosures and human approval. The weekly review skill should record corrections and feedback; update prompts deliberately with regression tests.
 - Keep Sunday's existing scheduler as the single orchestrator when production-ready; no second scheduled job for MCP. Monday human review and Tuesday publication remain gated. Add only explicitly scoped tools for München and other agents after Firenze's live pilot.
+
+## Google sign-in pilot for the existing Firebase admin
+
+The CLI adapter `google-server.mjs` is an alternate stdio launcher. It reads the existing dev Firebase web project configuration, requests a Google access token from the user's existing gcloud session for an explicitly selected email, exchanges it via Google's documented Identity Platform signInWithIdp endpoint, validates local token claims, and checks the actual Nido admin guard. It refreshes Firebase credentials in memory before expiry. No access token, ID token or refresh token is printed or stored in MCP configuration. The Firebase web config path and email are not credentials. The Google token is sent only to Identity Platform, not Nido.
+
+From the branch's working tree, with root dependencies already installed, run:
+
+```sh
+# Use the same existing Google account you use to sign in to Nido Dev.
+# If that account isn't already in gcloud, sign in using the official Google flow:
+gcloud auth login YOUR_EXISTING_NIDO_ADMIN_EMAIL
+# Point at the existing local dev client .env if using a separate worktree:
+export NIDO_DEV_FIREBASE_CONFIG=/absolute/path/to/nido-api/client/.env
+bash scripts/nido-mcp/setup-google-mcp.sh YOUR_EXISTING_NIDO_ADMIN_EMAIL
+```
+
+The setup checks real dev authentication before registering the local MCP. On failure it does not change Codex configuration. It only performs a read-only run-list check, never generation. Restart Codex afterward; use preview before explicitly consenting to a single NYE generation. If Google rejects the gcloud token exchange (e.g., provider/client configuration), stop and design an approved Nido-specific OAuth flow rather than trying alternate accounts or bypassing auth. Google documents the OAuth credential exchange; acceptance of this particular gcloud credential by this Firebase project is not established until the live check passes. Use only an already-existing Nido account: autoCreate is deprecated on the API, and a new-user response causes the launcher to stop, not to approve it.
+
+References: https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/accounts/signInWithIdp and https://firebase.google.com/docs/reference/rest/auth.
