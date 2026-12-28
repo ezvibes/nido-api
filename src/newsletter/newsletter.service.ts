@@ -173,6 +173,8 @@ export class NewsletterService {
     const priorWeekContext = await this.buildPriorWeekPromptContext(
       params.windowKey,
     );
+    const approvedConcertsManifest =
+      this.formatApprovedConcertsManifest(combinedConcerts);
 
     const systemInstruction = await this.buildPrompt({
       dateRange: preview.dateRangeLabel,
@@ -182,6 +184,7 @@ export class NewsletterService {
       featuredFestival: params.featuredFestival,
       rawCalendarData:
         'Use the fetchApprovedConcertsTool to retrieve verified catalog events, and verify URLs as necessary.',
+      approvedConcertsManifest,
       venueScoutContext,
       priorWeekContext,
       editorialPreferencesContext,
@@ -732,6 +735,35 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     }
   }
 
+  formatApprovedConcertsManifest(concerts: NewsletterSourceConcert[]): string {
+    const MAX_MANIFEST_ITEMS = 30;
+    if (concerts.length === 0) {
+      return 'Approved concerts count: 0. Do NOT invent or list any shows in Top Picks Schedule; emit the exact empty-calendar notice.';
+    }
+    const lines: string[] = [
+      `Approved concerts count: ${concerts.length} (STRICT GROUND TRUTH — list ONLY concerts from this manifest; NEVER invent, pad, or extrapolate additional shows):`,
+    ];
+    const bounded = concerts.slice(0, MAX_MANIFEST_ITEMS);
+    bounded.forEach((concert, idx) => {
+      const dateStr = (concert.date || 'Unknown Date').slice(0, 16);
+      const artistsPart = concert.artists?.trim()
+        ? ` | Artists: ${concert.artists.trim()}`
+        : '';
+      const ticketPart = concert.ticketUrl?.trim()
+        ? ` | Ticket URL: ${concert.ticketUrl.trim()}`
+        : ' | Ticket URL: none';
+      lines.push(
+        `${idx + 1}. ${concert.title} | Date: ${dateStr} | Venue: ${concert.venue}${artistsPart}${ticketPart}`,
+      );
+    });
+    if (concerts.length > MAX_MANIFEST_ITEMS) {
+      lines.push(
+        `... (${concerts.length - MAX_MANIFEST_ITEMS} additional approved concerts available via fetchApprovedConcertsTool)`,
+      );
+    }
+    return lines.join('\n');
+  }
+
   async buildPrompt(params: {
     dateRange: string;
     editionType: string;
@@ -739,6 +771,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
     featuredShow?: string;
     featuredFestival?: string;
     rawCalendarData: string;
+    approvedConcertsManifest?: string;
     venueScoutContext?: string;
     priorWeekContext?: string;
     editorialPreferencesContext?: string;
@@ -786,6 +819,7 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
 - **Priority Artist Radar:** ${EZ_VIBES_CORE_ARTISTS.join(', ')}.
 - **Priority Venue Roster:** ${EZ_VIBES_CORE_VENUES.join(', ')}.
 - **Priority Festival Roster:** ${EZ_VIBES_CORE_FESTIVALS.join(', ')}.
+- **Strict Grounding Rule (Zero Hallucination):** The Priority Artist Radar, Priority Venue Roster, and Priority Festival Roster above are ranking and highlighting preferences ONLY — NEVER a source of shows. ONLY include concerts present in the verified approved catalog for this window. If only 1–3 concerts are approved, list ONLY those 1–3 concerts and NEVER invent, pad, or extrapolate additional shows.
 - **Language Discipline:** Natural scene vocabulary ("in the pocket", "heaters", "heads", "bring a friend"). Strictly avoid corporate superlatives ("a night you won't forget", "must-see sensation"), fake firsthand attendance, or forced hype.
 - **Production Benchmark Rules:**
   - The EZ Vibes Update: 90–140 words max (1–2 short paragraphs). If no recap notes were provided, emit [EDITOR RECAP PLACEHOLDER].
@@ -811,6 +845,13 @@ ${params.autoPushToBeehiiv ? `Once the draft is ready, please stage it to Beehii
       `- **Featured Show Notes:** ${params.featuredShow || 'None specified.'}`,
       `- **Featured Festival Notes:** ${params.featuredFestival || 'None specified.'}`,
       `- **Raw Calendar Dump / ICS Feed Data:** ${params.rawCalendarData}`,
+      ...(params.approvedConcertsManifest?.trim()
+        ? [
+            '',
+            '### APPROVED CONCERT MANIFEST (GROUND TRUTH FOR THIS WINDOW)',
+            params.approvedConcertsManifest.trim(),
+          ]
+        : []),
       '',
       '### VENUE SCOUT & CO-BILL CACHE',
       params.venueScoutContext ||

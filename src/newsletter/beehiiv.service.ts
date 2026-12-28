@@ -287,7 +287,9 @@ export class BeehiivService {
   }
 
   /**
-   * Updates an existing Beehiiv draft post via PATCH (strictly status: 'draft').
+   * Updates an existing Beehiiv draft post via PATCH.
+   * Intentionally omits `status` because Beehiiv API v2 rejects `status: 'draft'` on PATCH
+   * ("Invalid status transition: only 'confirmed' is supported") for posts that are already drafts.
    * Overrides template-inherited subject_line and preview_text when provided.
    */
   async updateDraft(
@@ -299,7 +301,6 @@ export class BeehiivService {
 
     const payload: Record<string, any> = {
       title: params.title,
-      status: 'draft',
     };
 
     // Beehiiv API v2 forbids sending both `body_content` and `blocks` in the same request.

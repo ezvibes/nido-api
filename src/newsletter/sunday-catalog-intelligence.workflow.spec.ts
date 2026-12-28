@@ -958,4 +958,47 @@ describe('SundayCatalogIntelligenceWorkflowService (OPS-5 D-6/D-7)', () => {
       }),
     );
   });
+
+  it('blocks Beehiiv staging in Step 7b (fallback_pack_only) when Firenze outputs ungrounded/fabricated shows not in the approved catalog (#279 Stage 2)', async () => {
+    generateNewsletter.mockResolvedValueOnce({
+      newsletterDraft: [
+        '# EZ Vibes Weekly Top Picks: Apr 21 – Apr 28, 2026',
+        '**Evan Bonertz & Camille Tate**',
+        '',
+        '## Weekly Top Picks Schedule',
+        '### Friday, April 24',
+        '[**Dr. Bacon**](https://tickets.example.com/concert-approved-1), Big Fur',
+        '**The Pour House Music Hall** – Raleigh, NC • Doors 7:00 PM / Show 8:00 PM',
+        '**_The Vibe:_** _Brass-heavy Raleigh funk heater._',
+        '',
+        '### Saturday, April 25',
+        '[**Toubab Krewe**](https://example.com/fake-toubab)',
+        "**Cat's Cradle** – Carrboro, NC • Doors 7:00 PM / Show 8:00 PM",
+        '**_The Vibe:_** _Fabricated show padded from Priority Artist Radar._',
+      ].join('\n'),
+      concertsCount: 1,
+      sessionId: 'adk-session-hallucinated-279',
+    });
+
+    const result = await service.runDeltaRefresh(windowKey, {
+      skipSourceSync: true,
+    });
+
+    expect(result.starterDraftStatus).toBe('fallback_pack_only');
+    expect(result.beehiiv?.action).toBe('failed');
+    expect(result.message).toContain(
+      'Ungrounded show in Top Picks Schedule: "Toubab Krewe"',
+    );
+    expect(upsertSundayDraft).not.toHaveBeenCalled();
+
+    const edition = editionsByWindow.get(windowKey);
+    expect(edition?.spotlightMetadata?.lintValid).toBe(false);
+    expect(edition?.spotlightMetadata?.lintErrors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          'Ungrounded show in Top Picks Schedule: "Toubab Krewe"',
+        ),
+      ]),
+    );
+  });
 });

@@ -36,6 +36,12 @@ export type BeehiivModularBlock =
   | BeehiivParagraphBlock
   | Record<string, any>;
 
+export interface AllowedCatalogShow {
+  title: string;
+  venue?: string;
+  artists?: string | string[];
+}
+
 export interface PreflightLintResult {
   valid: boolean;
   errors: string[];
@@ -66,7 +72,7 @@ const CTA_LINK_LINE_REGEX =
 const CTA_TEXT_REGEX =
   /get\s*tix|get\s*tickets|get\s*more\s*info|buy\s*tickets|join\s*the\s*(?:ez\s*vibes\s*)?squad/i;
 const TOP_PICKS_HEADING_REGEX =
-  /^#{2,4}\s+(?:\d+\.\s+)?Top\s+Picks(?::|\s+Schedule|\b)/i;
+  /^#{2,4}\s+(?:\d+\.\s+)?(?:(?:Weekly|Monthly)\s+)?Top\s+Picks(?::|\s+Schedule|\b)/i;
 const POLL_HEADING_REGEX =
   /^#{2,4}\s+(?:\d+\.\s+)?(?:Weekly\s+Community\s+)?Poll\b/i;
 const TOP_PICKS_BILL_LINE_REGEX = /^[*_]*\[.+?\]\((?:https?:\/\/|#)[^)]*\)/;
@@ -107,34 +113,27 @@ export function sanitizeNewsletterMarkdown(rawMarkdown: string): string {
     return true;
   });
 
-  // Find the first canonical newsletter heading (# ... or ## ...)
-  const firstHeadingIdx = cleanedLines.findIndex((line) =>
-    /^#{1,2}\s+\S/.test(line.trim()),
-  );
-
-  if (firstHeadingIdx > 0) {
-    const leadingSlice = cleanedLines.slice(0, firstHeadingIdx);
-    const allLeadingArePreamble = leadingSlice.every((line) => {
-      const trimmed = line.trim();
-      return (
-        trimmed === '' ||
-        trimmed === '---' ||
-        CONVERSATIONAL_PREAMBLE_REGEX.test(trimmed)
-      );
-    });
-    if (allLeadingArePreamble) {
-      cleanedLines.splice(0, firstHeadingIdx);
+  // Strip any leading conversational LLM preamble lines (and surrounding blank lines / dividers),
+  // regardless of whether the first real content line is #, ##, ###, **Quick Hits**, a bullet list,
+  // or a legitimate unheaded editorial opener (which is preserved intact).
+  let strippedPreamble = false;
+  while (cleanedLines.length > 0) {
+    const trimmed = cleanedLines[0].trim();
+    if (trimmed === '') {
+      cleanedLines.shift();
+      continue;
     }
-  } else if (firstHeadingIdx === -1) {
-    // No top-level heading present: still strip explicit leading conversational preamble lines.
-    while (cleanedLines.length > 0) {
-      const trimmed = cleanedLines[0].trim();
-      if (trimmed === '' || CONVERSATIONAL_PREAMBLE_REGEX.test(trimmed)) {
-        cleanedLines.shift();
-      } else {
-        break;
-      }
+    const unwrapped = trimmed.replace(/^[*_]+|[*_]+$/g, '').trim();
+    if (CONVERSATIONAL_PREAMBLE_REGEX.test(unwrapped)) {
+      cleanedLines.shift();
+      strippedPreamble = true;
+      continue;
     }
+    if (strippedPreamble && trimmed === '---') {
+      cleanedLines.shift();
+      continue;
+    }
+    break;
   }
 
   return cleanedLines.join('\n').trim();
@@ -454,6 +453,240 @@ export function lintEditorialBenchmark(markdown: string): string[] {
   return warnings;
 }
 
+const GROUNDING_STOPWORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'and',
+  'of',
+  'at',
+  'in',
+  'on',
+  'for',
+  'with',
+  'w',
+  'to',
+  'by',
+  'from',
+  'live',
+  'show',
+  'concert',
+  'tour',
+  'presents',
+  'featuring',
+  'feat',
+  'ft',
+  'free',
+  'nc',
+  'sc',
+  'va',
+  'music',
+  'hall',
+  'club',
+  'theatre',
+  'theater',
+  'ballroom',
+  'brewyard',
+  'brewery',
+  'tavern',
+  'bar',
+  'room',
+  'stage',
+  'park',
+  'amphitheater',
+  'amphitheatre',
+  'pavilion',
+  'center',
+  'centre',
+  'doors',
+  'pm',
+  'am',
+  'pay',
+  'what',
+  'you',
+  'can',
+  'special',
+  'guests',
+  'guest',
+]);
+
+const DATE_SUBHEADING_REGEX =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i;
+
+function normalizeGroundingText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function tokenizeGroundingText(value: string): string[] {
+  const normalized = normalizeGroundingText(value);
+  if (!normalized) return [];
+  const rawTokens = normalized.split(/\s+/).filter(Boolean);
+  const significant = rawTokens.filter(
+    (t) => t.length >= 2 && !GROUNDING_STOPWORDS.has(t),
+  );
+  return significant.length > 0 ? significant : rawTokens;
+}
+
+function stripMarkdownFormattingForGrounding(line: string): string {
+  return line
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s*\((?:FREE!?|PAY WHAT YOU CAN!?)\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function doesEntryMatchAllowedShow(
+  entryBillText: string,
+  allowedShow: AllowedCatalogShow,
+): boolean {
+  const entryNorm = normalizeGroundingText(entryBillText);
+  if (!entryNorm) return true;
+
+  const entryTokens = new Set(tokenizeGroundingText(entryBillText));
+
+  const artistsArray = Array.isArray(allowedShow.artists)
+    ? allowedShow.artists
+    : typeof allowedShow.artists === 'string'
+      ? allowedShow.artists
+          .split(/[,;&]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
+  const titleNorm = normalizeGroundingText(allowedShow.title || '');
+  const artistsNormList = artistsArray
+    .map((a) => normalizeGroundingText(a))
+    .filter((a) => a.length >= 3);
+
+  // 1. Direct normalized substring match on title or any individual artist name
+  if (
+    titleNorm.length >= 3 &&
+    (entryNorm.includes(titleNorm) || titleNorm.includes(entryNorm))
+  ) {
+    return true;
+  }
+  for (const artistNorm of artistsNormList) {
+    if (entryNorm.includes(artistNorm) || artistNorm.includes(entryNorm)) {
+      return true;
+    }
+  }
+
+  // 2. Generous token overlap over title + artist tokens
+  const allowedBillTokens = new Set<string>([
+    ...tokenizeGroundingText(allowedShow.title || ''),
+    ...artistsArray.flatMap((a) => tokenizeGroundingText(a)),
+  ]);
+
+  if (allowedBillTokens.size === 0) {
+    return false;
+  }
+
+  let overlap = 0;
+  for (const token of allowedBillTokens) {
+    if (entryTokens.has(token)) {
+      overlap += 1;
+    }
+  }
+
+  if (allowedBillTokens.size === 1 && overlap >= 1) {
+    return true;
+  }
+  if (overlap >= 2 || overlap / allowedBillTokens.size >= 0.5) {
+    return true;
+  }
+
+  // 3. Headliner-only check (text before first comma / "at" / "–")
+  const primaryAct = entryBillText.split(/,|\bat\b|\s[–—-]\s/i)[0]?.trim();
+  if (primaryAct) {
+    const primaryTokens = tokenizeGroundingText(primaryAct);
+    if (
+      primaryTokens.length > 0 &&
+      primaryTokens.every((t) => allowedBillTokens.has(t))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Deterministic Catalog Grounding Check (hard lint error):
+ * When `allowedCatalogShows` is provided and non-empty, inspects show entries inside
+ * the Top Picks schedule section and flags any entry that matches zero approved concerts.
+ * Backwards-compatible no-op when `allowedCatalogShows` is omitted or empty.
+ */
+export function lintCatalogShowGrounding(
+  markdown: string,
+  allowedCatalogShows?: AllowedCatalogShow[],
+): string[] {
+  if (!allowedCatalogShows || allowedCatalogShows.length === 0) {
+    return [];
+  }
+
+  const errors: string[] = [];
+  const sections = splitIntoSections(markdown);
+  const topPicksSections = sections.filter((s) => s.isTopPicks);
+
+  for (const section of topPicksSections) {
+    for (let i = 0; i < section.lines.length; i += 1) {
+      const trimmed = section.lines[i].trim();
+      if (!trimmed || trimmed === '---') continue;
+      if (/^#{1,6}\s+/.test(trimmed)) continue;
+      if (VIBE_LABEL_REGEX.test(trimmed)) continue;
+      if (BOLD_ALL_CAPS_DATE_REGEX.test(trimmed)) continue;
+
+      const plainUnwrapped = trimmed.replace(/^[*_]+|[*_]+$/g, '').trim();
+      if (
+        DATE_SUBHEADING_REGEX.test(plainUnwrapped) &&
+        !trimmed.includes('](')
+      ) {
+        continue;
+      }
+
+      // Skip empty-calendar disclaimer & calendar footer links
+      if (
+        /raw calendar feed for the target date range was empty/i.test(
+          trimmed,
+        ) ||
+        /ez vibes concert calendar/i.test(trimmed) ||
+        /^see the full\b/i.test(plainUnwrapped) ||
+        /^view full schedule\b/i.test(plainUnwrapped)
+      ) {
+        continue;
+      }
+
+      const isLinkedBillLine = TOP_PICKS_BILL_LINE_REGEX.test(trimmed);
+      const isBulletShowLine = /^[-*]\s+/.test(trimmed);
+
+      if (!isLinkedBillLine && !isBulletShowLine) {
+        continue;
+      }
+
+      const cleanedEntry = stripMarkdownFormattingForGrounding(
+        isBulletShowLine ? trimmed.replace(/^[-*]\s+/, '') : trimmed,
+      );
+      if (!cleanedEntry) continue;
+
+      const matched = allowedCatalogShows.some((allowed) =>
+        doesEntryMatchAllowedShow(cleanedEntry, allowed),
+      );
+      if (!matched) {
+        errors.push(
+          `Ungrounded show in Top Picks Schedule: "${cleanedEntry}" does not match any approved catalog concert for this window.`,
+        );
+      }
+    }
+  }
+
+  return errors;
+}
+
 /**
  * Runs all pre-flight lint checks on a compiled newsletter draft.
  */
@@ -461,11 +694,13 @@ export function runNewsletterPreflightLint(input: {
   markdown: string;
   blocks: Array<Record<string, any>>;
   authors?: string[];
+  allowedCatalogShows?: AllowedCatalogShow[];
 }): PreflightLintResult {
   const errors = [
     ...lintBeehiivBlocks(input.blocks),
     ...lintShowtimeSyntax(input.markdown),
     ...lintEditorialCoAuthors(input.markdown, input.authors),
+    ...lintCatalogShowGrounding(input.markdown, input.allowedCatalogShows),
   ];
 
   const warnings: string[] = [...lintEditorialBenchmark(input.markdown)];
@@ -700,7 +935,11 @@ function compileStandardSectionBlocks(
  */
 export function compileNewsletterDraft(
   rawMarkdown: string,
-  options?: { title?: string; authors?: string[] },
+  options?: {
+    title?: string;
+    authors?: string[];
+    allowedCatalogShows?: AllowedCatalogShow[];
+  },
 ): CompiledNewsletterDraft {
   const sanitizedMarkdown = sanitizeNewsletterMarkdown(rawMarkdown);
   const normalizedMarkdown = normalizeDraftShowtimes(sanitizedMarkdown);
@@ -738,6 +977,7 @@ export function compileNewsletterDraft(
     markdown: normalizedMarkdown,
     blocks,
     authors,
+    allowedCatalogShows: options?.allowedCatalogShows,
   });
 
   return {

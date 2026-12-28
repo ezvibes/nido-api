@@ -118,6 +118,15 @@ const Step7aOutputSchema = z.object({
   editionId: z.string(),
   approvalRequestId: z.string().nullable(),
   approvedConcertIds: z.array(z.string()),
+  approvedCatalogShows: z
+    .array(
+      z.object({
+        title: z.string(),
+        venue: z.string().optional(),
+        artists: z.string().optional(),
+      }),
+    )
+    .optional(),
   approvedCandidatesCount: z.number().int().nonnegative(),
   horizonCandidatesCount: z.number().int().nonnegative(),
   coBillNotesCount: z.number().int().nonnegative(),
@@ -542,6 +551,11 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
     }
 
     const approvedConcertIds = editorialPack.candidates.map((c) => c.concertId);
+    const approvedCatalogShows = editorialPack.candidates.map((c) => ({
+      title: c.title,
+      venue: c.venueName,
+      artists: c.artists.length > 0 ? c.artists.join(', ') : undefined,
+    }));
 
     // 6. Upsert 1 newsletter_editions row per windowKey (strictly read-only in dryRun)
     let edition = await this.editionRepository.findOne({
@@ -639,6 +653,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
       editionId,
       approvalRequestId,
       approvedConcertIds,
+      approvedCatalogShows,
       approvedCandidatesCount: editorialPack.totalCandidates,
       horizonCandidatesCount: editorialPack.horizonCandidates?.length ?? 0,
       coBillNotesCount: editorialPack.coBillNotes?.length ?? 0,
@@ -812,6 +827,7 @@ export class SundayCatalogIntelligenceWorkflowService implements OnModuleInit {
           const draftTitle = `[SUNDAY DRAFT] EZ Vibes Top Picks: ${input.dateRangeLabel}`;
           const compiled = compileNewsletterDraft(generated.newsletterDraft, {
             title: draftTitle,
+            allowedCatalogShows: input.approvedCatalogShows,
           });
 
           // Hard pre-flight lint gate: never push a broken draft to Beehiiv.

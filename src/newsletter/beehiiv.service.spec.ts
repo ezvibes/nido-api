@@ -1010,7 +1010,8 @@ describe('BeehiivService', () => {
       );
       expect(mockFetch.mock.calls[2][1].method).toBe('PATCH');
       const patchBody = JSON.parse(mockFetch.mock.calls[2][1].body);
-      expect(patchBody.status).toBe('draft');
+      expect('status' in patchBody).toBe(false);
+      expect(patchBody.status).toBeUndefined();
       expect(patchBody.body_content).toBe('<h1>Refreshed</h1>');
       expect(patchBody.blocks).toBeUndefined();
       expect(patchBody.email_settings).toEqual({
@@ -1277,6 +1278,240 @@ describe('BeehiivService', () => {
       expect(res.action).toBe('updated');
       expect(res.stagedAt).toBe(mondayUpdatedIso);
       expect(mockFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('omits status from updateDraft PATCH payload to satisfy Beehiiv API v2 status-transition rules', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_patch_no_status',
+            title: '[SUNDAY DRAFT] Clean Patch',
+            status: 'draft',
+          },
+        }),
+      });
+
+      const result = await service.updateDraft('post_patch_no_status', {
+        title: '[SUNDAY DRAFT] Clean Patch',
+        htmlContent: '<h1>Clean Patch</h1>',
+        subjectLine: 'Subject',
+        previewText: 'Preview',
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][1].method).toBe('PATCH');
+      const patchBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect('status' in patchBody).toBe(false);
+      expect(patchBody.status).toBeUndefined();
+      expect(patchBody.title).toBe('[SUNDAY DRAFT] Clean Patch');
+      expect(patchBody.body_content).toBe('<h1>Clean Patch</h1>');
+      expect(result.id).toBe('post_patch_no_status');
+      expect(result.status).toBe('draft');
+    });
+
+    it('supports full upsertSundayDraft lifecycle: create -> unedited PATCH -> manual edit conflict -> forceOverwrite PATCH (no status on PATCH) and keeps confirmed posts immutable', async () => {
+      service.setReadbackRetryDelaysMsForTesting([0, 0]);
+      const createdAtSec = Math.floor(
+        Date.parse('2027-01-17T12:00:00.000Z') / 1000,
+      );
+      const initialWebHtml = '<div><h1>V1 Draft</h1></div>';
+      const v2WebHtml = '<div><h1>V2 Unedited Refresh</h1></div>';
+      const manualWebHtml = '<div><h1>Camille Manual Edit</h1></div>';
+      const v3WebHtml = '<div><h1>V3 Forced Overwrite</h1></div>';
+
+      // Step 1: Create (POST includes status: 'draft')
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [] }) })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+              content: { free: { web: initialWebHtml } },
+            },
+          }),
+        });
+
+      const step1 = await service.upsertSundayDraft({
+        windowKey: '2027-01-19',
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+        htmlContent: '<h1>V1 Draft</h1>',
+      });
+      expect(step1.action).toBe('created');
+      expect(step1.postId).toBe('post_lifecycle_1');
+      expect(JSON.parse(mockFetch.mock.calls[1][1].body).status).toBe('draft');
+
+      // Step 2: Unedited repeat PATCH -> action: 'updated', NO status property in PATCH payload
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+              content: { free: { web: initialWebHtml } },
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+              content: { free: { web: v2WebHtml } },
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+              content: { free: { web: v2WebHtml } },
+            },
+          }),
+        });
+
+      const step2 = await service.upsertSundayDraft({
+        windowKey: '2027-01-19',
+        existingPostId: step1.postId,
+        draftStagedAt: step1.stagedAt,
+        lastStagedRemoteContentHash: step1.remoteContentHash,
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+        htmlContent: '<h1>V2 Unedited Refresh</h1>',
+      });
+      expect(step2.action).toBe('updated');
+      expect(step2.conflict).toBe(false);
+      const step2PatchCall = mockFetch.mock.calls[4][1];
+      expect(step2PatchCall.method).toBe('PATCH');
+      const step2PatchBody = JSON.parse(step2PatchCall.body);
+      expect('status' in step2PatchBody).toBe(false);
+      expect(step2PatchBody.status).toBeUndefined();
+
+      // Step 3: Manual edit in Beehiiv -> conflict_external_edit (no PATCH issued)
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_lifecycle_1',
+            title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+            status: 'draft',
+            created: createdAtSec,
+            content: { free: { web: manualWebHtml } },
+          },
+        }),
+      });
+
+      const step3 = await service.upsertSundayDraft({
+        windowKey: '2027-01-19',
+        existingPostId: step2.postId,
+        draftStagedAt: step2.stagedAt,
+        lastStagedRemoteContentHash: step2.remoteContentHash,
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+        htmlContent: '<h1>V3 Forced Overwrite</h1>',
+      });
+      expect(step3.action).toBe('conflict_external_edit');
+      expect(step3.conflict).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(7);
+
+      // Step 4: forceOverwrite: true -> PATCHes cleanly, refreshes baseline, NO status in PATCH payload
+      const expectedV3RemoteHash = service.computeRemoteDraftSnapshotHash({
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+        content: { free: { web: v3WebHtml } },
+      });
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              created: createdAtSec,
+              content: { free: { web: manualWebHtml } },
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            data: {
+              id: 'post_lifecycle_1',
+              title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+              status: 'draft',
+              updated_at: '2027-01-18T14:00:00.000Z',
+              content: { free: { web: v3WebHtml } },
+            },
+          }),
+        });
+
+      const step4 = await service.upsertSundayDraft({
+        windowKey: '2027-01-19',
+        existingPostId: step2.postId,
+        draftStagedAt: step2.stagedAt,
+        lastStagedRemoteContentHash: step2.remoteContentHash,
+        forceOverwrite: true,
+        title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+        htmlContent: '<h1>V3 Forced Overwrite</h1>',
+      });
+      expect(step4.action).toBe('updated');
+      expect(step4.conflict).toBe(false);
+      expect(step4.remoteContentHash).toBe(expectedV3RemoteHash);
+      expect(step4.stagedAt).toBe('2027-01-18T14:00:00.000Z');
+      const step4PatchCall = mockFetch.mock.calls[8][1];
+      expect(step4PatchCall.method).toBe('PATCH');
+      const step4PatchBody = JSON.parse(step4PatchCall.body);
+      expect('status' in step4PatchBody).toBe(false);
+      expect(step4PatchBody.status).toBeUndefined();
+
+      // Step 5: Once confirmed/published, even forceOverwrite: true refuses without calling PATCH
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          data: {
+            id: 'post_lifecycle_1',
+            title: '[SUNDAY DRAFT] EZ Vibes Top Picks: Jan 19 – Jan 26',
+            status: 'confirmed',
+          },
+        }),
+      });
+
+      const step5 = await service.upsertSundayDraft({
+        windowKey: '2027-01-19',
+        existingPostId: step4.postId,
+        draftStagedAt: step4.stagedAt,
+        lastStagedRemoteContentHash: step4.remoteContentHash,
+        forceOverwrite: true,
+        title: '[SUNDAY DRAFT] Should Never Patch Confirmed',
+        htmlContent: '<h1>Should Never Patch</h1>',
+      });
+      expect(step5.action).toBe('refused_confirmed');
+      expect(step5.refusedConfirmed).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(10);
+      expect(mockFetch.mock.calls[9][1].method).toBe('GET');
     });
   });
 
