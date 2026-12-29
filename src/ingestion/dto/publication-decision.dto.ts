@@ -1,8 +1,8 @@
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsNumber,
-  IsObject,
   IsOptional,
   IsString,
   IsUrl,
@@ -18,13 +18,15 @@ export class PublishCandidateDto {
   @IsString()
   title: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  date: string; // YYYY-MM-DD
+  date?: string; // YYYY-MM-DD
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  time: string; // HH:mm
+  time?: string; // HH:mm
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -57,10 +59,29 @@ export class PublishCandidateDto {
   @IsString()
   genre?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Private administrative review notes only (never written to public concert.description).',
+    maxLength: 2000,
+  })
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   notes?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Public concert description shown on public concert pages, or null/empty to clear.',
+    maxLength: 2000,
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() || null : value,
+  )
+  @ValidateIf((_object, value) => value !== null && value !== undefined)
+  @IsString()
+  @MaxLength(2000)
+  description?: string | null;
 
   @ApiPropertyOptional({
     description: 'Direct ticket purchase URL, or null/empty to clear.',
@@ -74,6 +95,14 @@ export class PublishCandidateDto {
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
   @MaxLength(1000)
   ticketUrl?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Explicit reviewer confirmation required before replacing or clearing an existing curated concert ticketUrl during duplicate merge.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmTicketUrlOverwrite?: boolean;
 
   @ApiProperty()
   @IsNumber()

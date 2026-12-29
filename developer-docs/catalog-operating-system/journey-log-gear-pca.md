@@ -79,16 +79,16 @@ Copy this template for every training session:
 
 ## 📖 Session Logs
 
-### 🗓️ 2026-12-29 | Week 45: Autonomous RDU Builder Execution: Issue #288
+### 🗓️ 2026-12-29 | Issue #288 (OPS-7.1): OCR & Review Data-Integrity Remediation (PR #290)
 
 - **1. Breakthrough (The Concept):**
-  - Dedicated RDU developer agent handling hands-on engineering, QA, and PR generation.
+  - Enforced strict three-state mutation semantics (`undefined` = preserve, `null` = intentional clear, valid `http(s)://` = replace), strict separation of private admin review `notes` from public `concert.description`, explicit reviewer confirmation before overwriting curated concert ticket URLs on duplicate merge, and strict `America/New_York` Eastern Time validation across all publication and legacy approval paths.
 - **2. Build (The Code):**
-  - Implemented autonomous engineering resolution for Issue #288 ("OPS-7.1 — OCR canary: preserve extracted fields and diagnose failed ingestion jobs").
+  - Hardened `PublishCandidateDto`, `ReviewConcertUploadDto`, `IngestionPublicationService`, `IngestionService`, `AdminIngestionUploadsPage.vue`, and `useApi.ts` with ticket URL conflict surfacing + confirmation guard, validated fallback URLs, removal of fabricated `'19:00'` / `'Live Music'` defaults, DST spring-forward gap rejection, and 10 end-to-end regression scenarios across Jest and Vitest (verified under `TZ=America/Los_Angeles` and `TZ=UTC`).
 - **3. Boundary / Bug (The Real-World Lesson):**
-  - Enforced non-zero diff validation and hygiene check passing before PR dispatch.
+  - Untouched prefilled OCR fields must never silently overwrite curated canonical concert records during duplicate merges, browser-local `new Date()` fallbacks corrupt non-Eastern reviewers' timestamps on DST gaps, and private review notes must never leak into public concert descriptions. Separately, Prod OCR worker stall root cause (`ENABLE_WORKER_PIPELINE=false` / `INGESTION_ASYNC_DISPATCH_ENABLED=false`) remains an isolated infra config toggle outside this code PR.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
-  > "Empowered Nido with RDU, our native Research Triangle software engineering agent! #AIagents #GoogleCloud #ADK"
+  > "Hardened Nido's human-in-the-loop concert OCR publishing pipeline against silent curated-URL overwrites, private-note leaks, fabricated defaults, and DST timezone bugs — verified across EST/EDT and non-Eastern browser timezones."
 
 ### 🗓️ 2026-12-24 | Issue #245 (OPS-6): Sunday OIDC Scheduler Trigger, Private GCS Artifact Storage & Narrow Terraform Plan Guard
 

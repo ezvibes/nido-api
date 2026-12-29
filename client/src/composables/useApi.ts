@@ -844,8 +844,8 @@ export async function reviewAdminIngestionUpload(
     concertStartsAt?: string;
     concertVenueName?: string;
     concertBandName?: string;
-    concertDescription?: string;
-    concertTicketUrl?: string;
+    concertDescription?: string | null;
+    concertTicketUrl?: string | null;
   },
 ) {
   const response = await apiClient.put<AdminConcertUploadListItem>(
@@ -944,6 +944,9 @@ export interface AdminIngestionCandidateDetailResponse {
     id: string;
     title: string;
     startsAt: string;
+    genre?: string;
+    description?: string | null;
+    ticketUrl?: string | null;
     venue?: { id: string; name: string; city: string; state: string };
     lineup?: Array<{ band?: { id: string; name: string } }>;
   }>;
@@ -952,7 +955,7 @@ export interface AdminIngestionCandidateDetailResponse {
 
 export interface PublishCandidatePayload {
   title: string;
-  date: string;
+  date?: string;
   time?: string;
   venueId?: string;
   venueName?: string;
@@ -963,6 +966,7 @@ export interface PublishCandidatePayload {
   notes?: string;
   description?: string | null;
   ticketUrl?: string | null;
+  confirmTicketUrlOverwrite?: boolean;
   reviewDurationMs: number;
 }
 

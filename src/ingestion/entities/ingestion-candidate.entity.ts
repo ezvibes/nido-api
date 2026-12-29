@@ -23,6 +23,7 @@ export interface CandidateReviewAudit {
   reviewedByUserId: number;
   decision?: 'publish' | 'link' | 'merge' | 'publish_separately' | 'reject';
   rejectReason?: string;
+  reviewNotes?: string;
 }
 
 export interface CandidateProvenance {

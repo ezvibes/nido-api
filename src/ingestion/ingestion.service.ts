@@ -47,6 +47,7 @@ import {
   PerformanceRole,
 } from '../apis/concerts/entities/concert-band-lineup.entity';
 import { isValidTicketUrl } from './services/ingestion-publication.service';
+import { parseEasternDateTime } from '../common/concert-time';
 
 @Injectable()
 export class IngestionService {
@@ -630,10 +631,42 @@ export class IngestionService {
       );
     }
 
-    const parsedStartsAt = new Date(startsAt);
-    if (Number.isNaN(parsedStartsAt.getTime())) {
-      throw new BadRequestException('concertStartsAt must be a valid date.');
-    }
+    const parseConcertStartsAt = (rawStartsAt: string): Date => {
+      if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawStartsAt)) {
+        const parsed = new Date(rawStartsAt);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new BadRequestException(
+            'concertStartsAt must be a valid date.',
+          );
+        }
+        const datePrefixMatch = rawStartsAt.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+        if (datePrefixMatch && /Z$/i.test(rawStartsAt)) {
+          const expectedPrefix = `${datePrefixMatch[1]}-${datePrefixMatch[2]}-${datePrefixMatch[3]}`;
+          if (parsed.toISOString().slice(0, 10) !== expectedPrefix) {
+            throw new BadRequestException(
+              `Invalid calendar date in concertStartsAt: ${rawStartsAt}`,
+            );
+          }
+        }
+        return parsed;
+      }
+
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(rawStartsAt)) {
+        const parsedEastern = parseEasternDateTime(rawStartsAt);
+        if (!parsedEastern) {
+          throw new BadRequestException(
+            `Invalid or nonexistent Eastern concert date/time: ${rawStartsAt}`,
+          );
+        }
+        return parsedEastern;
+      }
+
+      throw new BadRequestException(
+        'concertStartsAt must be a valid ISO-8601 timestamp or Eastern local date/time.',
+      );
+    };
+
+    const parsedStartsAt = parseConcertStartsAt(startsAt);
 
     const ownerId = upload.uploadedByUserId ?? reviewedByUserId;
     const existingConcert = upload.concertId
@@ -645,8 +678,12 @@ export class IngestionService {
     const genre =
       dto.concertGenre?.trim() ||
       existingConcert?.genre?.trim() ||
-      upload.genre?.trim() ||
-      'Live Music';
+      upload.genre?.trim();
+    if (!genre) {
+      throw new BadRequestException(
+        'concertGenre is required when approving an upload.',
+      );
+    }
 
     const requestedVenueName = dto.concertVenueName?.trim();
     const resolvedVenue =
@@ -715,12 +752,15 @@ export class IngestionService {
       });
     }
 
-    const description = existingConcert
-      ? dto.concertDescription?.trim() ||
-        existingConcert.description ||
-        dto.notes?.trim() ||
-        null
-      : dto.concertDescription?.trim() || dto.notes?.trim() || null;
+    const description =
+      dto.concertDescription === null
+        ? null
+        : dto.concertDescription !== undefined &&
+            dto.concertDescription.trim() !== ''
+          ? dto.concertDescription.trim()
+          : existingConcert
+            ? (existingConcert.description ?? null)
+            : null;
     let ticketUrl: string | null;
     if (dto.concertTicketUrl === null) {
       ticketUrl = null;
@@ -735,10 +775,14 @@ export class IngestionService {
         );
       }
       ticketUrl = trimmed;
+    } else if (existingConcert) {
+      ticketUrl = existingConcert.ticketUrl ?? null;
     } else {
-      ticketUrl = existingConcert
-        ? (existingConcert.ticketUrl ?? null)
-        : upload.ticketUrl || null;
+      const fallbackUploadUrl = upload.ticketUrl?.trim();
+      ticketUrl =
+        fallbackUploadUrl && isValidTicketUrl(fallbackUploadUrl)
+          ? fallbackUploadUrl
+          : null;
     }
 
     if (existingConcert) {

@@ -100,6 +100,7 @@ describe('AdminIngestionUploadsPage', () => {
 
     await selectGenre(wrapper, 'jazz', 'Jazz');
     await getPublishInput(wrapper, 'Date').setValue('2026-08-01');
+    await getPublishInput(wrapper, 'Time').setValue('20:00');
     await wrapper.get('.admin-uploads__primary').trigger('click');
     await flushPromises();
 
@@ -113,7 +114,7 @@ describe('AdminIngestionUploadsPage', () => {
     );
   });
 
-  it('uses an empty draft and payload when the upload has no genre', async () => {
+  it('leaves genre and showtime blank for new uploads and requires verified values before approving', async () => {
     const upload = buildUpload({ genre: '   ' });
     api.reviewAdminIngestionUpload.mockResolvedValue({
       ...upload,
@@ -124,8 +125,25 @@ describe('AdminIngestionUploadsPage', () => {
     await openApprovalForm(wrapper);
 
     expect(getGenreInput(wrapper).element.value).toBe('');
+    expect(getPublishInput(wrapper, 'Time').element.value).toBe('');
 
     await getPublishInput(wrapper, 'Date').setValue('2026-08-01');
+    expect(
+      (wrapper.get('.admin-uploads__primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    await getPublishInput(wrapper, 'Time').setValue('20:00');
+    expect(
+      (wrapper.get('.admin-uploads__primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    await getGenreInput(wrapper).setValue('Jazz');
+    expect(
+      (wrapper.get('.admin-uploads__primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
     await wrapper.get('.admin-uploads__primary').trigger('click');
     await flushPromises();
 
@@ -133,7 +151,8 @@ describe('AdminIngestionUploadsPage', () => {
       'firebase-token',
       'upload-1',
       expect.objectContaining({
-        concertGenre: '',
+        concertGenre: 'Jazz',
+        concertStartsAt: '2026-08-02T00:00:00.000Z',
       }),
     );
   });
@@ -149,6 +168,7 @@ describe('AdminIngestionUploadsPage', () => {
     await openApprovalForm(wrapper);
     await getGenreInput(wrapper).setValue('Neo Soul');
     await getPublishInput(wrapper, 'Date').setValue('2026-08-01');
+    await getPublishInput(wrapper, 'Time').setValue('20:00');
     await wrapper.get('.admin-uploads__primary').trigger('click');
     await flushPromises();
 
@@ -177,6 +197,7 @@ describe('AdminIngestionUploadsPage', () => {
     await openApprovalForm(wrapper);
 
     expect(getPublishInput(wrapper, 'Date').element.value).toBe('2026-10-15');
+    expect(getPublishInput(wrapper, 'Time').element.value).toBe('');
     expect(getPublishInput(wrapper, 'Venue').element.value).toBe(
       "The Cat's Cradle",
     );
@@ -184,6 +205,7 @@ describe('AdminIngestionUploadsPage', () => {
       'Archers of Loaf',
     );
 
+    await getPublishInput(wrapper, 'Time').setValue('20:00');
     await wrapper.get('.admin-uploads__primary').trigger('click');
     await flushPromises();
 
@@ -194,7 +216,7 @@ describe('AdminIngestionUploadsPage', () => {
         status: 'approved',
         concertVenueName: "The Cat's Cradle",
         concertBandName: 'Archers of Loaf',
-        concertStartsAt: expect.stringContaining('2026-10-15'),
+        concertStartsAt: '2026-10-16T00:00:00.000Z',
       }),
     );
   });
@@ -402,9 +424,15 @@ describe('AdminIngestionUploadsPage', () => {
       wrapper.get<HTMLInputElement>('#candidate-ticket-url').element.value,
     ).toBe('https://etix.com/ticket/p/99887');
     expect(
-      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+      wrapper.get<HTMLTextAreaElement>('#candidate-description').element.value,
     ).toBe('Doors 19:00 · $15 ADV / $20 DOS · 21+');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+    ).toBe('');
 
+    await wrapper
+      .get<HTMLTextAreaElement>('#candidate-notes')
+      .setValue('Internal admin check: poster verified');
     await wrapper.get('.btn-publish-primary').trigger('click');
     await flushPromises();
 
@@ -414,12 +442,13 @@ describe('AdminIngestionUploadsPage', () => {
       expect.objectContaining({
         genre: 'Americana',
         ticketUrl: 'https://etix.com/ticket/p/99887',
-        notes: 'Doors 19:00 · $15 ADV / $20 DOS · 21+',
+        description: 'Doors 19:00 · $15 ADV / $20 DOS · 21+',
+        notes: 'Internal admin check: poster verified',
       }),
     );
   });
 
-  it('includes ticketUrl and notes in duplicate resolution publishData', async () => {
+  it('preserves untouched prefilled OCR ticketUrl and description on duplicate merge, and requires explicit confirmation to overwrite conflicting curated ticketUrl', async () => {
     const cand = buildCandidate({
       provenance: {
         title: { rawValue: 'Doctor S with The Vibe Trio', confidence: 0.95 },
@@ -434,11 +463,20 @@ describe('AdminIngestionUploadsPage', () => {
           normalizedValue: [{ name: 'Doctor S', isHeadliner: true }],
         },
       },
+      upload: {
+        id: 'upload-1',
+        originalFilename: 'pour-house-nov7.jpg',
+        ticketUrl: 'https://submitted.example/tickets',
+        createdAt: '2026-10-25T16:00:00.000Z',
+        posterUrl: '/admin/ingestion/uploads/upload-1/image',
+      },
     });
     const existingConcert = {
       id: 'concert-99',
       title: 'Doctor S Trio',
       startsAt: '2026-11-07T20:00:00.000Z',
+      ticketUrl: 'https://etix.com/curated-existing',
+      description: 'Curated public description',
       venue: { id: 'venue-1', name: 'The Pour House', city: 'Raleigh' },
       lineup: [{ band: { name: 'Doctor S' } }],
     };
@@ -455,8 +493,15 @@ describe('AdminIngestionUploadsPage', () => {
     const wrapper = mount(AdminIngestionUploadsPage);
     await flushPromises();
 
+    // Conflict between existing, submitted, and extracted URLs is surfaced
+    expect(wrapper.text()).toContain('https://etix.com/curated-existing');
+    expect(wrapper.text()).toContain('https://submitted.example/tickets');
+    expect(wrapper.text()).toContain('https://dice.fm/event/doctor-s');
+
+    // 1. Untouched prefilled URL preserves existing curated concert URL (sends undefined)
     await wrapper.get('.btn-duplicate-resolve').trigger('click');
     await flushPromises();
+    expect(wrapper.text()).toContain('will be preserved during merge');
     await wrapper.get('.duplicate-action-card--merge').trigger('click');
     await flushPromises();
 
@@ -467,8 +512,51 @@ describe('AdminIngestionUploadsPage', () => {
         decision: 'merge',
         targetConcertId: 'concert-99',
         publishData: expect.objectContaining({
-          ticketUrl: 'https://dice.fm/event/doctor-s',
-          notes: '$20 at the door',
+          ticketUrl: undefined,
+          description: undefined,
+        }),
+      }),
+    );
+
+    // 2. Explicitly editing ticketUrl and description requires confirmation checkbox before merge
+    api.submitAdminDuplicateDecision.mockClear();
+    await wrapper
+      .get<HTMLInputElement>('#candidate-ticket-url')
+      .setValue('https://etix.com/replacement-url');
+    await wrapper
+      .get<HTMLTextAreaElement>('#candidate-description')
+      .setValue('Updated public description for merge');
+    await wrapper
+      .get<HTMLTextAreaElement>('#candidate-notes')
+      .setValue('Private merge audit note');
+    await wrapper.get('.btn-duplicate-resolve').trigger('click');
+    await flushPromises();
+
+    const mergeBtn = wrapper.get<HTMLButtonElement>(
+      '.duplicate-action-card--merge',
+    );
+    expect(mergeBtn.element.disabled).toBe(true);
+
+    await wrapper
+      .get<HTMLInputElement>('#confirm-ticket-url-overwrite')
+      .setValue(true);
+    await flushPromises();
+    expect(mergeBtn.element.disabled).toBe(false);
+
+    await mergeBtn.trigger('click');
+    await flushPromises();
+
+    expect(api.submitAdminDuplicateDecision).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        decision: 'merge',
+        targetConcertId: 'concert-99',
+        publishData: expect.objectContaining({
+          ticketUrl: 'https://etix.com/replacement-url',
+          confirmTicketUrlOverwrite: true,
+          description: 'Updated public description for merge',
+          notes: 'Private merge audit note',
         }),
       }),
     );
@@ -504,7 +592,7 @@ describe('AdminIngestionUploadsPage', () => {
       wrapper.get<HTMLInputElement>('#candidate-ticket-url').element.value,
     ).toBe('');
     expect(
-      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+      wrapper.get<HTMLTextAreaElement>('#candidate-description').element.value,
     ).toBe('Free · Tickets at the door');
     expect(
       (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
@@ -749,6 +837,114 @@ describe('AdminIngestionUploadsPage', () => {
       wrapper.get<HTMLTextAreaElement>('.admin-uploads__publish-panel textarea')
         .element.value,
     ).toBe('Doors 19:00 · $15 ADV');
+  });
+
+  it('keeps cleared concertTicketUrl empty on legacy reopen and sends explicit null when cleared', async () => {
+    const upload = buildUpload({
+      reviewStatus: 'approved',
+      concertId: 'concert-56',
+      concertTitle: 'Cleared Ticket Show',
+      concertGenre: 'Jazz',
+      concertStartsAt: '2026-08-10T23:30:00.000Z',
+      concertVenueName: 'The Pour House',
+      concertBandName: 'Doctor S',
+      concertTicketUrl: null,
+      ticketUrl: 'https://old-upload-url.example/should-not-restore',
+    });
+    const wrapper = await mountWithUpload(upload);
+
+    await wrapper.get('.admin-uploads__row').trigger('click');
+    await flushPromises();
+
+    const urlInput = wrapper.get<HTMLInputElement>(
+      '.admin-uploads__publish-panel input[type="url"]',
+    );
+    expect(urlInput.element.value).toBe('');
+
+    // Now test explicitly clearing an existing legacy ticketUrl sends null
+    const uploadWithUrl = buildUpload({
+      id: 'upload-2',
+      reviewStatus: 'approved',
+      concertId: 'concert-57',
+      concertTitle: 'Clear Me Show',
+      concertGenre: 'Jazz',
+      concertStartsAt: '2026-08-10T23:30:00.000Z',
+      concertVenueName: 'The Pour House',
+      concertBandName: 'Doctor S',
+      concertTicketUrl: 'https://etix.com/to-be-cleared',
+    });
+    api.reviewAdminIngestionUpload.mockResolvedValue({
+      ...uploadWithUrl,
+      concertTicketUrl: null,
+    });
+    const wrapper2 = await mountWithUpload(uploadWithUrl);
+    await wrapper2.get('.admin-uploads__row').trigger('click');
+    await flushPromises();
+
+    const urlInput2 = wrapper2.get<HTMLInputElement>(
+      '.admin-uploads__publish-panel input[type="url"]',
+    );
+    expect(urlInput2.element.value).toBe('https://etix.com/to-be-cleared');
+    await urlInput2.setValue('');
+    await wrapper2.get('.admin-uploads__primary').trigger('click');
+    await flushPromises();
+
+    expect(api.reviewAdminIngestionUpload).toHaveBeenCalledWith(
+      'firebase-token',
+      'upload-2',
+      expect.objectContaining({
+        status: 'approved',
+        concertTicketUrl: null,
+      }),
+    );
+  });
+
+  it('rejects nonexistent DST spring-forward Eastern timestamps in both candidate and legacy review without browser-local fallback', async () => {
+    // 1. Candidate path
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Spring Forward Show', confidence: 0.9 },
+        date: { rawValue: '2026-03-08', confidence: 0.9 },
+        time: { rawValue: '02:30', confidence: 0.9 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.9 },
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain(
+      'Invalid or nonexistent Eastern Time date/time',
+    );
+
+    // 2. Legacy approval path
+    const upload = buildUpload({
+      id: 'upload-dst',
+      genre: 'Jazz',
+    });
+    const wrapper2 = await mountWithUpload(upload);
+    await openApprovalForm(wrapper2);
+    await getPublishInput(wrapper2, 'Date').setValue('2026-03-08');
+    await getPublishInput(wrapper2, 'Time').setValue('02:30');
+    await wrapper2.get('.admin-uploads__primary').trigger('click');
+    await flushPromises();
+
+    expect(api.reviewAdminIngestionUpload).not.toHaveBeenCalled();
+    expect(wrapper2.text()).toContain(
+      'Invalid or nonexistent Eastern Time date/time',
+    );
   });
 });
 

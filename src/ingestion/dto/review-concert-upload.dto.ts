@@ -42,8 +42,8 @@ export class ReviewConcertUploadDto {
 
   @ApiPropertyOptional({
     description:
-      'Genre label to publish when approving the upload. Defaults to Live Music.',
-    example: 'Live Music',
+      'Verified genre label to publish when approving a new concert upload.',
+    example: 'Indie Rock',
   })
   @IsOptional()
   @IsString()
@@ -80,25 +80,31 @@ export class ReviewConcertUploadDto {
   concertBandName?: string;
 
   @ApiPropertyOptional({
-    description: 'Public description to publish when approving the upload.',
+    description:
+      'Public description to publish when approving the upload, or null/empty to clear.',
     example: 'Uploaded flyer approved by admin review.',
   })
   @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() || null : value,
+  )
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsString()
   @MaxLength(2000)
-  concertDescription?: string;
+  concertDescription?: string | null;
 
   @ApiPropertyOptional({
-    description: 'Direct ticket link URL to publish when approving the upload.',
+    description:
+      'Direct ticket link URL to publish when approving the upload, or null/empty to clear.',
     maxLength: 1000,
     example: 'https://etix.com/ticket/p/12345',
   })
   @IsOptional()
   @Transform(({ value }) =>
-    typeof value === 'string' ? value.trim() || undefined : value,
+    typeof value === 'string' ? value.trim() || null : value,
   )
   @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
   @MaxLength(1000)
-  concertTicketUrl?: string;
+  concertTicketUrl?: string | null;
 }
