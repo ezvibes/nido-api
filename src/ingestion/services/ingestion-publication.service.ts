@@ -243,6 +243,25 @@ export class IngestionPublicationService {
     });
   }
 
+  private async resolveConcertUploadInTx(
+    manager: EntityManager,
+    job: IngestionJob,
+  ): Promise<ConcertUpload | null> {
+    if (job.concertUpload) {
+      return job.concertUpload;
+    }
+    if (job.concertUploadId) {
+      const upload = await manager.findOne(ConcertUpload, {
+        where: { id: job.concertUploadId },
+      });
+      if (upload) {
+        job.concertUpload = upload;
+      }
+      return upload;
+    }
+    return null;
+  }
+
   private async publishLockedCandidateInTx(
     manager: EntityManager,
     candidate: IngestionCandidate,
@@ -371,15 +390,18 @@ export class IngestionPublicationService {
     await manager.save(candidate);
 
     // Update Upload
-    if (job.concertUpload) {
-      job.concertUpload.reviewStatus = 'approved';
-      job.concertUpload.reviewNotes = dto.notes?.trim() || undefined;
-      job.concertUpload.reviewedAt = new Date();
-      job.concertUpload.reviewedByUserId = reviewedByUserId;
-      if (!job.concertUpload.concertId) {
-        job.concertUpload.concertId = savedConcert.id; // Link primary poster image without overwriting earlier multi-day concert link
+    const concertUpload = await this.resolveConcertUploadInTx(manager, job);
+    if (concertUpload) {
+      concertUpload.reviewStatus = 'approved';
+      if (dto.notes?.trim()) {
+        concertUpload.reviewNotes = dto.notes.trim();
       }
-      await manager.save(job.concertUpload);
+      concertUpload.reviewedAt = new Date();
+      concertUpload.reviewedByUserId = reviewedByUserId;
+      if (!concertUpload.concertId) {
+        concertUpload.concertId = savedConcert.id; // Link primary poster image without overwriting earlier multi-day concert link
+      }
+      await manager.save(concertUpload);
     }
 
     // Update Job
@@ -454,12 +476,15 @@ export class IngestionPublicationService {
           (c) => c.id !== candidate.id && c.status === 'pending',
         );
 
-        if (job.concertUpload && !hasPublishedSibling && !hasPendingSibling) {
-          job.concertUpload.reviewStatus = 'rejected';
-          job.concertUpload.reviewNotes = dto.rejectReason;
-          job.concertUpload.reviewedAt = new Date();
-          job.concertUpload.reviewedByUserId = reviewedByUserId;
-          await manager.save(job.concertUpload);
+        const concertUpload = await this.resolveConcertUploadInTx(manager, job);
+        if (concertUpload && !hasPublishedSibling && !hasPendingSibling) {
+          concertUpload.reviewStatus = 'rejected';
+          if (dto.rejectReason?.trim()) {
+            concertUpload.reviewNotes = dto.rejectReason.trim();
+          }
+          concertUpload.reviewedAt = new Date();
+          concertUpload.reviewedByUserId = reviewedByUserId;
+          await manager.save(concertUpload);
         }
 
         if (!hasPendingSibling) {
@@ -640,17 +665,18 @@ export class IngestionPublicationService {
         };
         await manager.save(candidate);
 
-        if (job.concertUpload) {
-          job.concertUpload.reviewStatus = 'approved';
+        const concertUpload = await this.resolveConcertUploadInTx(manager, job);
+        if (concertUpload) {
+          concertUpload.reviewStatus = 'approved';
           if (dto.publishData?.notes?.trim()) {
-            job.concertUpload.reviewNotes = dto.publishData.notes.trim();
+            concertUpload.reviewNotes = dto.publishData.notes.trim();
           }
-          job.concertUpload.reviewedAt = new Date();
-          job.concertUpload.reviewedByUserId = reviewedByUserId;
-          if (!job.concertUpload.concertId) {
-            job.concertUpload.concertId = concert.id;
+          concertUpload.reviewedAt = new Date();
+          concertUpload.reviewedByUserId = reviewedByUserId;
+          if (!concertUpload.concertId) {
+            concertUpload.concertId = concert.id;
           }
-          await manager.save(job.concertUpload);
+          await manager.save(concertUpload);
         }
 
         job.stage = IngestionStage.COMPLETED;
@@ -751,12 +777,80 @@ export class IngestionPublicationService {
       throw new NotFoundException(`Candidate ${candidateId} not found`);
     }
 
-    // Search for probable duplicates in Concert catalog
+    // Load linked canonical published concert (preserving immutable raw OCR provenance)
     const concertRepo = this.dataSource.getRepository(Concert);
+    let publishedConcert: {
+      id: string;
+      slug: string | null;
+      title: string;
+      genre: string | null;
+      startsAt: string | null;
+      venueId: string | null;
+      venueName: string | null;
+      ticketUrl: string | null;
+      description: string | null;
+      lineupNames: string[];
+      lineup: Array<{
+        bandId: string;
+        bandName: string;
+        performanceOrder: number;
+        performanceRole: string;
+      }>;
+      isAdminApproved: boolean;
+    } | null = null;
+
+    if (candidate.publishedConcertId) {
+      const linkedConcert = await concertRepo.findOne({
+        where: { id: candidate.publishedConcertId },
+        relations: {
+          venue: true,
+          lineup: {
+            band: true,
+          },
+        },
+      });
+      if (linkedConcert) {
+        const sortedLineup = Array.isArray(linkedConcert.lineup)
+          ? [...linkedConcert.lineup].sort(
+              (a, b) => (a.performanceOrder ?? 0) - (b.performanceOrder ?? 0),
+            )
+          : [];
+        const mappedLineup = sortedLineup
+          .filter((entry) => Boolean(entry.band?.name?.trim()))
+          .map((entry) => ({
+            bandId: entry.bandId || entry.band?.id || '',
+            bandName: entry.band.name.trim(),
+            performanceOrder: entry.performanceOrder ?? 0,
+            performanceRole: entry.performanceRole ?? PerformanceRole.SUPPORT,
+          }));
+        publishedConcert = {
+          id: linkedConcert.id,
+          slug: linkedConcert.slug ?? null,
+          title: linkedConcert.title,
+          genre: linkedConcert.genre ?? null,
+          startsAt: linkedConcert.startsAt
+            ? new Date(linkedConcert.startsAt).toISOString()
+            : null,
+          venueId: linkedConcert.venueId ?? linkedConcert.venue?.id ?? null,
+          venueName: linkedConcert.venue?.name ?? null,
+          ticketUrl: linkedConcert.ticketUrl ?? null,
+          description: linkedConcert.description ?? null,
+          lineupNames: mappedLineup.map((entry) => entry.bandName),
+          lineup: mappedLineup,
+          isAdminApproved: Boolean(linkedConcert.isAdminApproved),
+        };
+      }
+    }
+
+    // Search for probable duplicates in Concert catalog (skip for already-published candidates)
     let probableDuplicates: Concert[] = [];
 
     const extractedDate = candidate.provenance?.date?.rawValue?.trim();
-    if (extractedDate && /^\d{4}-\d{2}-\d{2}$/.test(extractedDate)) {
+    if (
+      candidate.status !== 'published' &&
+      extractedDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(extractedDate)
+    ) {
       const startDay = parseEasternDateTime(`${extractedDate}T00:00:00`);
       const endDay = parseEasternDateTime(`${extractedDate}T23:59:59`);
       if (startDay && endDay) {
@@ -806,13 +900,25 @@ export class IngestionPublicationService {
           });
         }
 
-        probableDuplicates = await dupQuery.take(5).getMany();
+        if (candidate.publishedConcertId) {
+          dupQuery.andWhere('concert.id != :publishedConcertId', {
+            publishedConcertId: candidate.publishedConcertId,
+          });
+        }
+
+        const matchedDuplicates = await dupQuery.take(5).getMany();
+        probableDuplicates = candidate.publishedConcertId
+          ? matchedDuplicates.filter(
+              (dup) => dup.id !== candidate.publishedConcertId,
+            )
+          : matchedDuplicates;
       }
     }
 
     return {
       candidate,
       probableDuplicates,
+      publishedConcert,
       upload: this.mapCandidateUpload(candidate.ingestionJob?.concertUpload),
     };
   }
@@ -837,6 +943,8 @@ export class IngestionPublicationService {
         upload.uploadedByUser?.claimedVenue?.name ?? null,
       uploaderVenueClaimStatus: upload.uploadedByUser?.venueClaimStatus ?? null,
       createdAt: upload.createdAt,
+      reviewStatus: upload.reviewStatus,
+      concertId: upload.concertId ?? null,
       posterUrl: `/ingestion/uploads/${upload.id}/image`,
     };
   }

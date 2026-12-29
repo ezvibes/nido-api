@@ -929,8 +929,30 @@ export interface AdminIngestionCandidateListItem {
     uploaderClaimedVenueName?: string | null;
     uploaderVenueClaimStatus?: VenueClaimStatus | null;
     createdAt: string;
+    reviewStatus?: UploadReviewStatus;
+    concertId?: string | null;
     posterUrl: string;
   } | null;
+}
+
+export interface AdminPublishedConcertSummary {
+  id: string;
+  slug?: string | null;
+  title: string;
+  genre?: string | null;
+  startsAt?: string | null;
+  venueId?: string | null;
+  venueName?: string | null;
+  ticketUrl?: string | null;
+  description?: string | null;
+  lineupNames?: string[];
+  lineup?: Array<{
+    bandId: string;
+    bandName: string;
+    performanceOrder: number;
+    performanceRole: string;
+  }>;
+  isAdminApproved: boolean;
 }
 
 export interface AdminIngestionCandidateListResponse {
@@ -950,6 +972,7 @@ export interface AdminIngestionCandidateDetailResponse {
     venue?: { id: string; name: string; city: string; state: string };
     lineup?: Array<{ band?: { id: string; name: string } }>;
   }>;
+  publishedConcert?: AdminPublishedConcertSummary | null;
   upload?: AdminIngestionCandidateListItem['upload'];
 }
 
