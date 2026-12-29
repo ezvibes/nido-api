@@ -262,8 +262,48 @@
 
             <!-- Right: Editable Extracted Listing Fields -->
             <div class="show-editor-panel">
+              <!-- Published Status Banner (when already published) -->
+              <div
+                v-if="isSelectedCandidatePublished"
+                class="published-status-banner"
+                role="status"
+              >
+                <span class="published-status-banner__icon">✓</span>
+                <div class="published-status-banner__content">
+                  <div class="published-status-banner__title">
+                    Published to Concert Catalog
+                  </div>
+                  <div class="published-status-banner__summary">
+                    <strong>{{
+                      publishedConcert?.title || showForm.title
+                    }}</strong>
+                    <span v-if="publishedConcertEasternSummary">
+                      · {{ publishedConcertEasternSummary }}
+                    </span>
+                    <span v-if="publishedConcert?.venueName">
+                      · {{ publishedConcert.venueName }}
+                    </span>
+                  </div>
+                  <div class="published-status-banner__actions">
+                    <a
+                      v-if="publicConcertPath"
+                      :href="publicConcertPath"
+                      class="published-banner-link"
+                    >
+                      View Public Concert →
+                    </a>
+                    <a
+                      href="/admin/concerts"
+                      class="published-banner-link published-banner-link--secondary"
+                    >
+                      Edit in Admin Concerts
+                    </a>
+                  </div>
+                </div>
+              </div>
+
               <!-- Plain Language Conflict / Status Alert -->
-              <div :class="['plain-alert', getPlainAlertClass()]">
+              <div v-else :class="['plain-alert', getPlainAlertClass()]">
                 <span class="plain-alert__icon">{{ getPlainAlertIcon() }}</span>
                 <div class="plain-alert__content">
                   <div class="plain-alert__title">
@@ -464,6 +504,29 @@
                     <strong>Model:</strong>
                     {{ selectedCandidate.provenance.modelName }}
                   </div>
+                  <div v-if="selectedCandidate.provenance?.title?.rawValue">
+                    <strong>Raw OCR Title:</strong>
+                    {{ selectedCandidate.provenance.title.rawValue }}
+                  </div>
+                  <div v-if="selectedCandidate.provenance?.date?.rawValue">
+                    <strong>Raw OCR Date:</strong>
+                    {{ selectedCandidate.provenance.date.rawValue }}
+                    <span v-if="selectedCandidate.provenance?.time?.rawValue">
+                      · {{ selectedCandidate.provenance.time.rawValue }}
+                    </span>
+                  </div>
+                  <div
+                    v-if="
+                      selectedCandidate.provenance?.venue?.rawValue ||
+                      selectedCandidate.provenance?.venueExtracted?.rawValue
+                    "
+                  >
+                    <strong>Raw OCR Venue:</strong>
+                    {{
+                      selectedCandidate.provenance?.venue?.rawValue ||
+                      selectedCandidate.provenance?.venueExtracted?.rawValue
+                    }}
+                  </div>
                   <div v-if="selectedCandidate.provenance?.title?.confidence">
                     <strong>Title Confidence:</strong>
                     {{
@@ -525,45 +588,70 @@
 
           <!-- Sticky Bottom Review Action Footer (<= 3 Click Guarantee) -->
           <footer class="review-detail-footer">
-            <div class="review-footer-left">
-              <button
-                type="button"
-                class="btn-reject-show"
-                :disabled="actionInProgress"
-                @click="openRejectModal"
-              >
-                Reject / Not a Concert
-              </button>
-              <button
-                v-if="probableDuplicates.length > 0"
-                type="button"
-                class="btn-duplicate-resolve"
-                :disabled="actionInProgress"
-                @click="openDuplicateModal"
-              >
-                Resolve Duplicate ({{ probableDuplicates.length }} match)
-              </button>
-            </div>
+            <template v-if="isSelectedCandidatePublished">
+              <div class="review-footer-left">
+                <span class="review-footer-published-note">
+                  Already published — edit live concert details in Admin
+                  Concerts.
+                </span>
+              </div>
+              <div class="review-footer-right review-footer-published-links">
+                <a
+                  v-if="publicConcertPath"
+                  :href="publicConcertPath"
+                  class="published-banner-link"
+                >
+                  View Public Concert →
+                </a>
+                <a
+                  href="/admin/concerts"
+                  class="published-banner-link published-banner-link--secondary"
+                >
+                  Edit in Admin Concerts
+                </a>
+              </div>
+            </template>
+            <template v-else>
+              <div class="review-footer-left">
+                <button
+                  type="button"
+                  class="btn-reject-show"
+                  :disabled="actionInProgress"
+                  @click="openRejectModal"
+                >
+                  Reject / Not a Concert
+                </button>
+                <button
+                  v-if="probableDuplicates.length > 0"
+                  type="button"
+                  class="btn-duplicate-resolve"
+                  :disabled="actionInProgress"
+                  @click="openDuplicateModal"
+                >
+                  Resolve Duplicate ({{ probableDuplicates.length }} match)
+                </button>
+              </div>
 
-            <div class="review-footer-right">
-              <button
-                type="button"
-                class="btn-publish-primary"
-                :disabled="
-                  actionInProgress ||
-                  !showForm.title ||
-                  !showForm.date ||
-                  !showForm.time ||
-                  !showForm.genre
-                "
-                @click="publishShow"
-              >
-                <span>{{
-                  actionInProgress ? 'Publishing…' : 'Approve & Publish Show'
-                }}</span>
-                <span>→</span>
-              </button>
-            </div>
+              <div class="review-footer-right">
+                <button
+                  type="button"
+                  class="btn-publish-primary"
+                  :disabled="
+                    actionInProgress ||
+                    !showForm.title ||
+                    !showForm.date ||
+                    !showForm.time ||
+                    !showForm.genre
+                  "
+                  @click="publishShow"
+                >
+                  <span>{{
+                    actionInProgress ? 'Publishing…' : 'Approve & Publish Show'
+                  }}</span>
+                  <span>→</span>
+                </button>
+              </div>
+            </template>
           </footer>
         </div>
       </div>
@@ -1242,6 +1330,7 @@ import {
   type AdminConcertUploadListItem,
   type UploadReviewStatus,
   type AdminIngestionCandidateListItem,
+  type AdminPublishedConcertSummary,
   type VenueListItem,
   type DuplicateDecisionPayload,
 } from '../composables/useApi';
@@ -1263,6 +1352,31 @@ const candidatesLoading = ref(false);
 const candidatesError = ref('');
 const candidateStatusFilter = ref<string>('pending');
 const selectedCandidate = ref<AdminIngestionCandidateListItem | null>(null);
+const publishedConcert = ref<AdminPublishedConcertSummary | null>(null);
+const isSelectedCandidatePublished = computed(
+  () => selectedCandidate.value?.status === 'published',
+);
+const publicConcertPath = computed(() => {
+  const identifier =
+    publishedConcert.value?.slug ||
+    publishedConcert.value?.id ||
+    selectedCandidate.value?.publishedConcertId;
+  return identifier ? `/concerts/${encodeURIComponent(identifier)}` : '';
+});
+const formatPublishedEasternSummary = (iso?: string | null): string => {
+  if (!iso) return '';
+  const eastern = formatEasternDateTime(new Date(iso));
+  if (!eastern) return '';
+  const datePart = eastern.slice(0, 10);
+  const hour24 = Number(eastern.slice(11, 13));
+  const minute = eastern.slice(14, 16);
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 || 12;
+  return `${datePart} · ${hour12}:${minute} ${period} ET`;
+};
+const publishedConcertEasternSummary = computed(() =>
+  formatPublishedEasternSummary(publishedConcert.value?.startsAt),
+);
 const probableDuplicates = ref<any[]>([]);
 const activeDuplicateConcert = computed(
   () => probableDuplicates.value[0] || null,
@@ -1547,6 +1661,8 @@ const buildExtractedNotesFromProvenance = (
 // SELECT CANDIDATE
 const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
   selectedCandidate.value = candidate;
+  publishedConcert.value = null;
+  probableDuplicates.value = [];
   startTimer();
 
   // Prefill form from provenance without fabricating missing dates or times
@@ -1584,7 +1700,10 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
   showForm.value.description = initialDescription;
   initialFormDescription.value = initialDescription;
   descriptionDirty.value = false;
-  showForm.value.notes = '';
+  showForm.value.notes =
+    typeof prov.reviewAudit?.reviewNotes === 'string'
+      ? prov.reviewAudit.reviewNotes
+      : '';
 
   if (Array.isArray(prov.bands) && prov.bands.length > 0) {
     showForm.value.bandNames = prov.bands
@@ -1615,14 +1734,82 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
     showForm.value.bandNames = [];
   }
 
-  // Fetch full details and probable duplicates
+  // Fetch full details, linked published concert, and probable duplicates
   if (typeof fetchAdminIngestionCandidate === 'function') {
     try {
       const token = await getToken();
       const detail = await fetchAdminIngestionCandidate(token, candidate.id);
-      probableDuplicates.value = detail.probableDuplicates || [];
+      if (selectedCandidate.value?.id !== candidate.id) {
+        return;
+      }
+
+      const effectiveStatus = detail.candidate?.status || candidate.status;
+      const effectivePublishedConcertId =
+        detail.candidate?.publishedConcertId ?? candidate.publishedConcertId;
+
+      if (detail.candidate) {
+        selectedCandidate.value = {
+          ...candidate,
+          ...detail.candidate,
+          upload: detail.upload ?? candidate.upload,
+        };
+      }
+
+      publishedConcert.value = detail.publishedConcert ?? null;
+      probableDuplicates.value =
+        effectiveStatus === 'published'
+          ? []
+          : (detail.probableDuplicates || []).filter(
+              (dup) => dup.id !== effectivePublishedConcertId,
+            );
+
+      // Hydrate approved values from canonical publishedConcert when reopening a published candidate
+      if (effectiveStatus === 'published' && detail.publishedConcert) {
+        const pub = detail.publishedConcert;
+        showForm.value.title = pub.title || showForm.value.title;
+        if (pub.startsAt) {
+          const eastern = formatEasternDateTime(new Date(pub.startsAt));
+          if (eastern) {
+            showForm.value.date = eastern.slice(0, 10);
+            showForm.value.time = eastern.slice(11, 16);
+          }
+        }
+        showForm.value.genre = pub.genre?.trim() || '';
+        showForm.value.venueId = pub.venueId || '';
+        showForm.value.venueName = pub.venueName || showForm.value.venueName;
+        showForm.value.ticketUrl = pub.ticketUrl ?? '';
+        initialFormTicketUrl.value = showForm.value.ticketUrl;
+        ticketUrlDirty.value = false;
+        showForm.value.description = pub.description ?? '';
+        initialFormDescription.value = showForm.value.description;
+        descriptionDirty.value = false;
+
+        const publishedLineupNames =
+          Array.isArray(pub.lineupNames) && pub.lineupNames.length > 0
+            ? pub.lineupNames
+            : Array.isArray(pub.lineup) && pub.lineup.length > 0
+              ? [...pub.lineup]
+                  .sort(
+                    (a, b) =>
+                      (a.performanceOrder ?? 0) - (b.performanceOrder ?? 0),
+                  )
+                  .map((entry) => entry.bandName)
+                  .filter(Boolean)
+              : [];
+        if (publishedLineupNames.length > 0) {
+          showForm.value.bandNames = publishedLineupNames;
+        }
+      }
+
+      const auditNotes =
+        detail.candidate?.provenance?.reviewAudit?.reviewNotes ??
+        candidate.provenance?.reviewAudit?.reviewNotes;
+      if (typeof auditNotes === 'string') {
+        showForm.value.notes = auditNotes;
+      }
     } catch {
       probableDuplicates.value = [];
+      publishedConcert.value = null;
     }
   }
 };
@@ -1678,7 +1865,7 @@ const publishShow = async () => {
     );
 
     window.dispatchEvent(new CustomEvent('concerts:changed'));
-    await loadCandidates();
+    await Promise.all([loadCandidates(), load()]);
   } catch (err: any) {
     showToast(
       'Publication Failed',
@@ -1790,7 +1977,7 @@ const submitDuplicateDecision = async (
       'success',
     );
     window.dispatchEvent(new CustomEvent('concerts:changed'));
-    await loadCandidates();
+    await Promise.all([loadCandidates(), load()]);
   } catch (err: any) {
     showToast(
       'Action Failed',
@@ -1823,7 +2010,7 @@ const confirmRejectCandidate = async () => {
       'Show removed from publishing queue.',
       'success',
     );
-    await loadCandidates();
+    await Promise.all([loadCandidates(), load()]);
   } catch (err: any) {
     showToast(
       'Rejection Failed',
@@ -2294,6 +2481,12 @@ const handleKeydown = (event: KeyboardEvent) => {
     if (fullscreenPosterOpen.value) fullscreenPosterOpen.value = false;
   }
 };
+
+watch(activeTab, (tab) => {
+  if (tab === 'uploads') {
+    void load();
+  }
+});
 
 watch(statusFilter, () => {
   offset.value = 0;
@@ -3747,6 +3940,80 @@ onBeforeUnmount(() => {
   font-size: 0.84rem;
   font-weight: 700;
   cursor: pointer;
+}
+
+.published-status-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.published-status-banner__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #fff;
+  font-weight: 800;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.published-status-banner__content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.published-status-banner__title {
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: #065f46;
+}
+
+.published-status-banner__summary {
+  font-size: 0.85rem;
+  color: var(--text-muted, #475569);
+}
+
+.published-status-banner__actions,
+.review-footer-published-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.2rem;
+}
+
+.published-banner-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.78rem;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+  background: #10b981;
+  color: #fff;
+}
+
+.published-banner-link--secondary {
+  background: transparent;
+  color: #065f46;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.review-footer-published-note {
+  font-size: 0.85rem;
+  color: var(--text-muted, #475569);
+  font-weight: 600;
 }
 
 @media (max-width: 980px) {

@@ -784,4 +784,249 @@ describe('IngestionPublicationService', () => {
       ),
     ).rejects.toThrow('ticketUrl must be a valid HTTP or HTTPS URL');
   });
+
+  it('should atomically synchronize ConcertUpload status, concertId, reviewer metadata, and preserve existing reviewNotes when notes omitted on publishCandidate', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-sync-publish';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-sync-publish';
+
+    const concertUpload = {
+      id: 'upload-sync-1',
+      reviewStatus: 'submitted',
+      reviewNotes: 'Existing prior admin note',
+      concertId: null,
+    } as any;
+
+    const job = new IngestionJob();
+    job.id = 'job-sync-publish';
+    job.concertUploadId = 'upload-sync-1';
+    // Simulate relation not preloaded to verify fallback resolution via concertUploadId
+    job.concertUpload = undefined as any;
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(concertUpload);
+
+    const result = await service.publishCandidate(
+      'cand-sync-publish',
+      {
+        title: 'Dr. Bacon Live',
+        date: '2026-04-24',
+        time: '23:00',
+        bandIds: ['band-1'],
+        genreIds: [],
+        genre: 'Funk',
+        description: 'Late night funk set at The Pour House',
+        reviewDurationMs: 3200,
+      },
+      42,
+    );
+
+    expect(result.publishedConcertId).toBe('new-id');
+    expect(concertUpload.reviewStatus).toBe('approved');
+    expect(concertUpload.concertId).toBe('new-id');
+    expect(concertUpload.reviewedByUserId).toBe(42);
+    expect(concertUpload.reviewedAt).toBeInstanceOf(Date);
+    expect(concertUpload.reviewNotes).toBe('Existing prior admin note');
+    expect(manager.save).toHaveBeenCalledWith(concertUpload);
+  });
+
+  it('should atomically synchronize ConcertUpload status, concertId, and review metadata on handleDuplicateDecision merge', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-sync-merge';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-sync-merge';
+
+    const concertUpload = {
+      id: 'upload-sync-merge',
+      reviewStatus: 'submitted',
+      reviewNotes: 'Pre-existing note',
+      concertId: null,
+    } as any;
+
+    const job = new IngestionJob();
+    job.id = 'job-sync-merge';
+    job.concertUpload = concertUpload;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-target-1';
+    existingConcert.title = 'Dr. Bacon';
+    existingConcert.genre = 'Funk';
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    const result = await service.handleDuplicateDecision(
+      'cand-sync-merge',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-target-1',
+        publishData: {
+          title: 'Dr. Bacon Late Show',
+          date: '2026-04-24',
+          time: '23:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          genre: 'Funk',
+          notes: 'Merged verified poster',
+          reviewDurationMs: 2100,
+        },
+        reviewDurationMs: 2100,
+      },
+      99,
+    );
+
+    expect(result).toEqual({
+      publishedConcertId: 'concert-target-1',
+      status: 'published',
+    });
+    expect(concertUpload.reviewStatus).toBe('approved');
+    expect(concertUpload.concertId).toBe('concert-target-1');
+    expect(concertUpload.reviewedByUserId).toBe(99);
+    expect(concertUpload.reviewedAt).toBeInstanceOf(Date);
+    expect(concertUpload.reviewNotes).toBe('Merged verified poster');
+    expect(manager.save).toHaveBeenCalledWith(concertUpload);
+  });
+
+  it('should return publishedConcert details and exclude publishedConcertId from probableDuplicates on getCandidate for published candidates', async () => {
+    const publishedConcertId = 'f3974f5a-0069-46a4-81e1-fd90dd6e95f9';
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-published-bacon';
+    candidate.status = 'published';
+    candidate.publishedConcertId = publishedConcertId;
+    candidate.provenance = {
+      title: { rawValue: 'Dr Bacon Raw OCR Title' },
+      date: { rawValue: '2026-04-24' },
+      time: { rawValue: '21:00' },
+      venueExtracted: { rawValue: 'The Pour House Music Hall' },
+      reviewAudit: {
+        decision: 'publish',
+        reviewNotes: 'Private canary audit note',
+      },
+    } as any;
+    candidate.ingestionJob = {
+      concertUpload: {
+        id: 'upload-bacon-1',
+        originalFilename: 'bacon1.jpg',
+        reviewStatus: 'approved',
+        concertId: publishedConcertId,
+        createdAt: new Date('2026-04-20T12:00:00.000Z'),
+      },
+    } as any;
+
+    const linkedConcert = {
+      id: publishedConcertId,
+      slug: 'dr-bacon-2026-04-24',
+      title: 'Dr. Bacon',
+      genre: 'Funk',
+      startsAt: new Date('2026-04-25T03:00:00.000Z'), // 11:00 PM EDT on 2026-04-24
+      venueId: 'venue-pour-house',
+      venue: { id: 'venue-pour-house', name: 'The Pour House Music Hall' },
+      ticketUrl: 'https://etix.com/dr-bacon',
+      description: 'Late night funk celebration in Raleigh.',
+      isAdminApproved: true,
+      lineup: [
+        {
+          bandId: 'band-support',
+          performanceOrder: 1,
+          performanceRole: PerformanceRole.SUPPORT,
+          band: { id: 'band-support', name: 'The Groove Collective' },
+        },
+        {
+          bandId: 'band-headliner',
+          performanceOrder: 0,
+          performanceRole: PerformanceRole.HEADLINER,
+          band: { id: 'band-headliner', name: 'Dr. Bacon' },
+        },
+      ],
+    } as any;
+
+    const repo = dataSource.getRepository(IngestionCandidate) as any;
+    repo.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(linkedConcert);
+
+    const result = await service.getCandidate('cand-published-bacon');
+
+    expect(result.probableDuplicates).toEqual([]);
+    expect(result.publishedConcert).toEqual({
+      id: publishedConcertId,
+      slug: 'dr-bacon-2026-04-24',
+      title: 'Dr. Bacon',
+      genre: 'Funk',
+      startsAt: '2026-04-25T03:00:00.000Z',
+      venueId: 'venue-pour-house',
+      venueName: 'The Pour House Music Hall',
+      ticketUrl: 'https://etix.com/dr-bacon',
+      description: 'Late night funk celebration in Raleigh.',
+      lineupNames: ['Dr. Bacon', 'The Groove Collective'],
+      lineup: [
+        {
+          bandId: 'band-headliner',
+          bandName: 'Dr. Bacon',
+          performanceOrder: 0,
+          performanceRole: PerformanceRole.HEADLINER,
+        },
+        {
+          bandId: 'band-support',
+          bandName: 'The Groove Collective',
+          performanceOrder: 1,
+          performanceRole: PerformanceRole.SUPPORT,
+        },
+      ],
+      isAdminApproved: true,
+    });
+    // Raw OCR provenance must remain untouched
+    expect(result.candidate.provenance?.title?.rawValue).toBe(
+      'Dr Bacon Raw OCR Title',
+    );
+    expect(result.candidate.provenance?.time?.rawValue).toBe('21:00');
+  });
+
+  it('should throw 409 Conflict when an already-published candidate is submitted to handleDuplicateDecision and when a rejected candidate is submitted to publishCandidate', async () => {
+    const publishedCandidate = new IngestionCandidate();
+    publishedCandidate.id = 'cand-already-published';
+    publishedCandidate.status = 'published';
+    publishedCandidate.publishedConcertId = 'concert-existing-99';
+
+    manager.findOne.mockResolvedValueOnce(publishedCandidate);
+
+    await expect(
+      service.handleDuplicateDecision(
+        'cand-already-published',
+        {
+          decision: 'merge',
+          targetConcertId: 'concert-existing-99',
+          reviewDurationMs: 500,
+        },
+        1,
+      ),
+    ).rejects.toThrow(ConflictException);
+
+    const rejectedCandidate = new IngestionCandidate();
+    rejectedCandidate.id = 'cand-already-rejected';
+    rejectedCandidate.status = 'rejected';
+
+    manager.findOne.mockResolvedValueOnce(rejectedCandidate);
+
+    await expect(
+      service.publishCandidate(
+        'cand-already-rejected',
+        {
+          title: 'Cannot Republish',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: [],
+          genreIds: [],
+          genre: 'Rock',
+          reviewDurationMs: 500,
+        },
+        1,
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
 });

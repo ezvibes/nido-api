@@ -946,6 +946,189 @@ describe('AdminIngestionUploadsPage', () => {
       'Invalid or nonexistent Eastern Time date/time',
     );
   });
+
+  it('hydrates approved publishedConcert values and private reviewAudit notes when reopening a published candidate without losing raw OCR provenance', async () => {
+    const publishedConcertId = 'f3974f5a-0069-46a4-81e1-fd90dd6e95f9';
+    const publishedCand = buildCandidate({
+      id: 'cand-bacon-published',
+      status: 'published',
+      publishedConcertId,
+      provenance: {
+        title: { rawValue: 'DR BACON RAW OCR', confidence: 0.88 },
+        date: { rawValue: '2026-04-24', confidence: 0.95 },
+        time: { rawValue: '21:00:00', confidence: 0.6 },
+        venueExtracted: { rawValue: 'Pour House Raw OCR', confidence: 0.82 },
+        primaryGenre: { rawValue: 'Rock', confidence: 0.65 },
+        ticketUrlOrInfo: 'https://raw-ocr.example/old-link',
+        rawOcrText: 'DR BACON LIVE AT POUR HOUSE 9PM',
+        performerLineup: {
+          rawValue: 'DR BACON RAW',
+          normalizedValue: [{ name: 'DR BACON RAW', isHeadliner: true }],
+        },
+        reviewAudit: {
+          decision: 'publish',
+          reviewNotes: 'Private admin verification: confirmed 11pm ET set time',
+        },
+      },
+      upload: {
+        id: 'upload-bacon-1',
+        originalFilename: 'bacon1.jpg',
+        reviewStatus: 'approved',
+        concertId: publishedConcertId,
+        createdAt: '2026-04-20T16:00:00.000Z',
+        posterUrl: '/ingestion/uploads/upload-bacon-1/image',
+      },
+    });
+
+    api.fetchVenues.mockResolvedValue([
+      {
+        id: 'venue-pour-house',
+        name: 'The Pour House Music Hall',
+        city: 'Raleigh',
+        region: 'NC',
+      },
+    ]);
+    api.fetchConcertGenres.mockResolvedValue({
+      genres: ['Electronic', 'Funk', 'Jazz', 'Rock'],
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [publishedCand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: publishedCand,
+      probableDuplicates: [
+        // Even if a stale payload ever included its own concert, UI must exclude it
+        {
+          id: publishedConcertId,
+          title: 'Dr. Bacon',
+          startsAt: '2026-04-25T03:00:00.000Z',
+        },
+      ],
+      publishedConcert: {
+        id: publishedConcertId,
+        slug: 'dr-bacon-2026-04-24',
+        title: 'Dr. Bacon',
+        genre: 'Funk',
+        startsAt: '2026-04-25T03:00:00.000Z', // 11:00 PM EDT on 2026-04-24
+        venueId: 'venue-pour-house',
+        venueName: 'The Pour House Music Hall',
+        ticketUrl: 'https://etix.com/dr-bacon-raleigh',
+        description: 'Late night funk celebration in downtown Raleigh.',
+        lineupNames: ['Dr. Bacon', 'The Groove Collective'],
+        lineup: [
+          {
+            bandId: 'band-1',
+            bandName: 'Dr. Bacon',
+            performanceOrder: 0,
+            performanceRole: 'headliner',
+          },
+          {
+            bandId: 'band-2',
+            bandName: 'The Groove Collective',
+            performanceOrder: 1,
+            performanceRole: 'support',
+          },
+        ],
+        isAdminApproved: true,
+      },
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    // Approved canonical values hydrated (not raw OCR snapshot)
+    const titleInput =
+      wrapper.findAll<HTMLInputElement>('input[type="text"]')[0];
+    expect(titleInput?.element.value).toBe('Dr. Bacon');
+    expect(
+      wrapper.get<HTMLInputElement>('input[type="date"]').element.value,
+    ).toBe('2026-04-24');
+    expect(
+      wrapper.get<HTMLInputElement>('input[type="time"]').element.value,
+    ).toBe('23:00');
+    const genreSelect = wrapper
+      .findAll('select')
+      .find((s) =>
+        s.findAll('option').some((opt) => opt.text() === '— Select Genre —'),
+      );
+    expect(genreSelect?.element.value).toBe('Funk');
+    expect(
+      wrapper.get<HTMLInputElement>('#candidate-ticket-url').element.value,
+    ).toBe('https://etix.com/dr-bacon-raleigh');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('#candidate-description').element.value,
+    ).toBe('Late night funk celebration in downtown Raleigh.');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+    ).toBe('Private admin verification: confirmed 11pm ET set time');
+
+    // Lineup tags reflect approved headliner + support
+    const lineupTags = wrapper.findAll('.lineup-tag');
+    expect(lineupTags[0]?.text()).toContain('Dr. Bacon (Headliner)');
+    expect(lineupTags[1]?.text()).toContain('The Groove Collective (Support)');
+
+    // Raw OCR provenance remains inspectable separately
+    const provenanceBox = wrapper.get('.tech-provenance-box').text();
+    expect(provenanceBox).toContain('DR BACON RAW OCR');
+    expect(provenanceBox).toContain('DR BACON LIVE AT POUR HOUSE 9PM');
+
+    // Published banner shown with Eastern summary and direct view/edit links
+    const banner = wrapper.get('.published-status-banner');
+    expect(banner.text()).toContain('Published to Concert Catalog');
+    expect(banner.text()).toContain('Dr. Bacon');
+    expect(banner.text()).toContain('11:00 PM ET');
+    expect(banner.text()).toContain('The Pour House Music Hall');
+    expect(
+      wrapper.find('a[href="/concerts/dr-bacon-2026-04-24"]').exists(),
+    ).toBe(true);
+    expect(wrapper.find('a[href="/admin/concerts"]').exists()).toBe(true);
+
+    // No duplicate conflict warning and no first-time Publish / Resolve Duplicate / Reject buttons (no 409 trap)
+    expect(wrapper.find('.btn-publish-primary').exists()).toBe(false);
+    expect(wrapper.find('.btn-duplicate-resolve').exists()).toBe(false);
+    expect(wrapper.find('.btn-reject-show').exists()).toBe(false);
+  });
+
+  it('refreshes All Poster Uploads immediately after publishing a candidate so status syncs to approved', async () => {
+    const cand = buildCandidate();
+    api.fetchAdminIngestionUploads
+      .mockResolvedValueOnce({
+        total: 1,
+        items: [buildUpload({ id: 'upload-1', reviewStatus: 'submitted' })],
+      })
+      .mockResolvedValueOnce({
+        total: 1,
+        items: [
+          buildUpload({
+            id: 'upload-1',
+            reviewStatus: 'approved',
+            concertId: 'concert-100',
+          }),
+        ],
+      });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+    api.publishAdminCandidate.mockResolvedValue({
+      publishedConcertId: 'concert-100',
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+    expect(api.fetchAdminIngestionUploads).toHaveBeenCalledTimes(1);
+
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.fetchAdminIngestionUploads).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).toContain('approved');
+  });
 });
 
 function buildCandidate(overrides: Record<string, unknown> = {}) {

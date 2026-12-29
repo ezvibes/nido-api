@@ -496,3 +496,18 @@ Copy this template for every training session:
   - Secondary editorial workflows (duplicate `merge`, legacy upload re-approval) are the most common place for data-integrity regressions because initial happy-path tests only cover first-time creation; explicit regression tests for re-open, merge, clear, and missing-field boundaries prevent silent data loss.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "AI extraction is only as trustworthy as the review form and approval path downstream. We audited Nido's entire poster-to-concert pipeline and eliminated 5 silent data-loss bugs—fixing string vs. object provenance parsing, duplicate-merge ticket URL drops, fabricated showtimes, and destructive re-approvals with zero schema migrations."
+
+---
+
+### 🔒 OPS-7.2: OCR Publication State & Re-approval Integrity (`fix/ops-7-2-ocr-publication-state-integrity`)
+
+- **1. Breakthrough (The Concept):**
+  - Immutable OCR provenance (`IngestionCandidate.provenance`) and mutable canonical catalog truth (`Concert`) serve different jobs: reopening a published candidate must hydrate the review workspace from the canonical `publishedConcert` (preserving raw OCR separately for audit inspection) while excluding its own `publishedConcertId` from duplicate detection so admins never hit a self-duplicate `409 Conflict` trap.
+- **2. Build (The Code):**
+  - Hardened `IngestionPublicationService` (`src/ingestion/services/ingestion-publication.service.ts`) so `publishLockedCandidateInTx` and `handleDuplicateDecision` (`merge`/`link`/`reject`) resolve and atomically update `ConcertUpload` (`reviewStatus`, `concertId`, `reviewedByUserId`, `reviewedAt`, and `reviewNotes` without clearing existing notes when omitted), `getCandidate` returns an additive `publishedConcert` summary (venue, sorted lineup, Eastern `startsAt`, genre, ticketUrl, description) while skipping/excluding `publishedConcertId` from `probableDuplicates`, and backend `409 Conflict` / idempotency guards stay intact.
+  - Updated `AdminIngestionUploadsPage.vue` + `useApi.ts` to hydrate published candidates from `publishedConcert` + `reviewAudit.reviewNotes` (keeping raw OCR inspectable), render a **Published to Concert Catalog** banner with Eastern time summary and direct links to `/concerts/:slug` and `/admin/concerts`, hide first-time Publish/Merge/Reject actions on published candidates, and refresh **All Poster Uploads** immediately after candidate actions.
+  - Added focused Jest and Vitest regression tests (including `TZ=America/Los_Angeles` verification).
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Live dev canary testing (`bacon1.jpg`, Dr. Bacon) caught three post-publication UX and state-sync defects that initial first-publish tests missed: stale upload list cache in Tab 2 after Tab 1 publish, raw OCR overwriting approved fields on reopen, and self-matching duplicate detection routing admins into a legitimate `409 Conflict`.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "First-time publish is only half of human-in-the-loop review integrity. Reopening an already-published OCR candidate in Nido now hydrates the canonical concert truth, keeps raw OCR provenance intact for audit, syncs the upload queue immediately, and routes admins cleanly to view or edit the live show without self-duplicate 409 traps."
