@@ -801,6 +801,13 @@ export interface AdminConcertUploadListItem {
   reviewedByUserId?: number;
   reviewedByUserEmail?: string;
   concertId?: string;
+  concertTitle?: string;
+  concertGenre?: string;
+  concertStartsAt?: string;
+  concertVenueName?: string;
+  concertBandName?: string;
+  concertDescription?: string | null;
+  concertTicketUrl?: string | null;
 }
 
 export interface AdminConcertUploadListResponse {
@@ -875,6 +882,7 @@ export interface AdminIngestionCandidateListItem {
     title?: { rawValue: string; confidence?: number; warnings?: string[] };
     date?: { rawValue: string; confidence?: number; warnings?: string[] };
     time?: { rawValue: string; confidence?: number; warnings?: string[] };
+    doorsTime?: { rawValue: string; confidence?: number; warnings?: string[] };
     venue?: { rawValue: string; confidence?: number; warnings?: string[] };
     venueExtracted?: {
       rawValue: string;
@@ -888,10 +896,15 @@ export interface AdminIngestionCandidateListItem {
       warnings?: string[];
     };
     bands?: { rawValue: string; confidence?: number }[];
+    primaryGenre?: { rawValue: string; confidence?: number };
+    genreList?: string[];
     genres?:
       | { rawValue: string; confidence?: number }[]
       | { rawValue: string; confidence?: number };
     ticketUrl?: { rawValue: string; confidence?: number };
+    ticketUrlOrInfo?: string | { rawValue?: string; confidence?: number };
+    ticketPrice?: string;
+    ageRestriction?: string;
     price?: { rawValue: string; confidence?: number };
     rawOcrText?: string;
     modelName?: string;

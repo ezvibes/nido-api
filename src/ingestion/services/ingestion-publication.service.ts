@@ -64,9 +64,14 @@ export class IngestionPublicationService {
 
   private buildStartsAt(dateStr: string, timeStr?: string): Date {
     const cleanDate = (dateStr || '').trim().slice(0, 10);
-    const rawTime = (timeStr || '19:00').trim();
+    const rawTime = (timeStr || '').trim();
+    if (!cleanDate || !rawTime) {
+      throw new BadRequestException(
+        `Concert date and time are required (received: "${dateStr}" "${timeStr}")`,
+      );
+    }
     const timeParts = rawTime.split(':');
-    const hh = (timeParts[0] || '19').padStart(2, '0');
+    const hh = (timeParts[0] || '').padStart(2, '0');
     const mm = (timeParts[1] || '00').padStart(2, '0');
     const ss = (timeParts[2] || '00').slice(0, 2).padStart(2, '0');
     const parsed = parseEasternDateTime(`${cleanDate}T${hh}:${mm}:${ss}`);
@@ -256,9 +261,14 @@ export class IngestionPublicationService {
     const resolvedGenre =
       dto.genre?.trim() ||
       dto.genreIds?.[0]?.trim() ||
+      candidate.provenance?.primaryGenre?.rawValue?.trim() ||
       candidate.provenance?.genres?.rawValue?.trim() ||
       job.concertUpload?.genre?.trim() ||
       'Live Music';
+    const resolvedTicketUrl =
+      dto.ticketUrl !== undefined
+        ? dto.ticketUrl?.trim() || null
+        : job.concertUpload?.ticketUrl?.trim() || null;
 
     // 3. Create canonical Concert entity
     const concertRepository = manager.getRepository(Concert);
@@ -279,7 +289,7 @@ export class IngestionPublicationService {
       venue: resolvedVenueId ? ({ id: resolvedVenueId } as any) : null,
       startsAt,
       description: dto.notes?.trim() || null,
-      ticketUrl: dto.ticketUrl?.trim() || job.concertUpload?.ticketUrl || null,
+      ticketUrl: resolvedTicketUrl,
       catalogStatus: ConcertCatalogStatus.ACTIVE,
       isAdminApproved: true,
       adminApprovedAt: new Date(),
@@ -465,6 +475,18 @@ export class IngestionPublicationService {
           if (resolvedVenueId) {
             concert.venueId = resolvedVenueId;
             concert.venue = { id: resolvedVenueId } as any;
+          }
+          const incomingTicketUrl = dto.publishData.ticketUrl?.trim();
+          if (incomingTicketUrl) {
+            concert.ticketUrl = incomingTicketUrl;
+          } else if (
+            !concert.ticketUrl &&
+            job.concertUpload?.ticketUrl?.trim()
+          ) {
+            concert.ticketUrl = job.concertUpload.ticketUrl.trim();
+          }
+          if (dto.publishData.notes?.trim()) {
+            concert.description = dto.publishData.notes.trim();
           }
           concert.isAdminApproved = true;
           concert.adminApprovedAt = new Date();

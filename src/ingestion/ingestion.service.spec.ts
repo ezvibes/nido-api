@@ -665,6 +665,94 @@ describe('IngestionService', () => {
     expect(concertUploadRepository.save).not.toHaveBeenCalled();
   });
 
+  it('preserves previously populated concert details on re-approval when optional fields are omitted', async () => {
+    const existingEndsAt = new Date('2026-08-11T03:00:00.000Z');
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: existingEndsAt,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00 · $15 ADV / $20 DOS',
+      ticketUrl: 'https://etix.com/existing-show',
+      lineup: [
+        {
+          performanceOrder: 0,
+          band: { id: 'band-1', name: 'Headliner Band' },
+        },
+        {
+          performanceOrder: 1,
+          band: { id: 'band-2', name: 'Support Act' },
+        },
+      ],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      storageUri: 'gs://bucket/path/file.jpg',
+      objectName: 'path/file.jpg',
+      bucket: 'test-bucket',
+      mimeType: 'image/jpeg',
+      originalFilename: 'poster.jpg',
+      city: 'Raleigh',
+      state: 'NC',
+      source: 'flyer_upload',
+      size: 12,
+      uploadedByUid: 'uid-1',
+      uploadedByUserId: 3,
+      createdAt: new Date('2026-08-01T12:00:00.000Z'),
+      reviewStatus: 'approved',
+    };
+    const updateQb: Record<string, jest.Mock> = {};
+    ['update', 'set', 'where', 'andWhere'].forEach((method) => {
+      updateQb[method] = jest.fn().mockReturnValue(updateQb);
+    });
+    updateQb.execute = jest.fn().mockResolvedValue({ affected: 1 });
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertUploadRepository.save.mockImplementation(async (value) => value);
+    concertUploadRepository.findOneOrFail.mockResolvedValue({
+      ...upload,
+      concert: existingConcert,
+    });
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+    concertRepository.createQueryBuilder.mockReturnValue(updateQb);
+    concertRepository.findOneOrFail.mockResolvedValue(existingConcert);
+
+    const result = await service.adminReviewConcertUpload(
+      'asset-1',
+      {
+        status: 'approved',
+        concertTitle: 'Curated Show',
+        concertStartsAt: '2026-08-10T23:30:00.000Z',
+      },
+      7,
+    );
+
+    expect(updateQb.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Curated Show',
+        genre: 'Bluegrass',
+        endsAt: existingEndsAt,
+        venueId: 'venue-existing',
+        description: 'Doors 19:00 · $15 ADV / $20 DOS',
+        ticketUrl: 'https://etix.com/existing-show',
+      }),
+    );
+    expect(venueService.findOrCreateByName).not.toHaveBeenCalled();
+    expect(concertRepository.manager.delete).not.toHaveBeenCalled();
+    expect(result.concertTitle).toBe('Curated Show');
+    expect(result.concertGenre).toBe('Bluegrass');
+    expect(result.concertStartsAt).toBe('2026-08-10T23:30:00.000Z');
+    expect(result.concertVenueName).toBe('The Pour House');
+    expect(result.concertBandName).toBe('Headliner Band, Support Act');
+    expect(result.concertDescription).toBe('Doors 19:00 · $15 ADV / $20 DOS');
+    expect(result.concertTicketUrl).toBe('https://etix.com/existing-show');
+  });
+
   it('should not complete jobs when an admin returns an upload to submitted', async () => {
     const createdAt = new Date('2026-06-07T17:30:54.784Z');
     const upload = {

@@ -31,6 +31,13 @@ export interface AdminConcertUploadListItem {
   reviewedByUserId?: number;
   reviewedByUserEmail?: string;
   concertId?: string;
+  concertTitle?: string;
+  concertGenre?: string;
+  concertStartsAt?: string;
+  concertVenueName?: string;
+  concertBandName?: string;
+  concertDescription?: string | null;
+  concertTicketUrl?: string | null;
 }
 
 export interface AdminConcertUploadListResponse {

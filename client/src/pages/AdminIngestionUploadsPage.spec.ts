@@ -361,6 +361,196 @@ describe('AdminIngestionUploadsPage', () => {
       expect.stringContaining('Not a live music concert event'),
     );
   });
+
+  it('prefills ticketUrl from string provenance.ticketUrlOrInfo and preserves extracted notes on publish', async () => {
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Doctor S with The Vibe Trio', confidence: 0.95 },
+        date: { rawValue: '2026-11-07', confidence: 0.98 },
+        time: { rawValue: '20:00:00', confidence: 0.9 },
+        doorsTime: { rawValue: '19:00:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.92 },
+        primaryGenre: { rawValue: 'Americana', confidence: 0.9 },
+        ticketPrice: '$15 ADV / $20 DOS',
+        ageRestriction: '21+',
+        ticketUrlOrInfo: 'Tickets: https://etix.com/ticket/p/99887.',
+        performerLineup: {
+          rawValue: 'Doctor S, The Vibe Trio',
+          normalizedValue: [
+            { name: 'Doctor S', isHeadliner: true },
+            { name: 'The Vibe Trio', isHeadliner: false },
+          ],
+        },
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+    api.publishAdminCandidate.mockResolvedValue({
+      publishedConcertId: 'concert-201',
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    expect(
+      wrapper.get<HTMLInputElement>('#candidate-ticket-url').element.value,
+    ).toBe('https://etix.com/ticket/p/99887');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+    ).toBe('Doors 19:00 · $15 ADV / $20 DOS · 21+');
+
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        genre: 'Americana',
+        ticketUrl: 'https://etix.com/ticket/p/99887',
+        notes: 'Doors 19:00 · $15 ADV / $20 DOS · 21+',
+      }),
+    );
+  });
+
+  it('includes ticketUrl and notes in duplicate resolution publishData', async () => {
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Doctor S with The Vibe Trio', confidence: 0.95 },
+        date: { rawValue: '2026-11-07', confidence: 0.98 },
+        time: { rawValue: '20:00:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.92 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+        ticketPrice: '$20 at the door',
+        ticketUrlOrInfo: 'https://dice.fm/event/doctor-s',
+        performerLineup: {
+          rawValue: 'Doctor S',
+          normalizedValue: [{ name: 'Doctor S', isHeadliner: true }],
+        },
+      },
+    });
+    const existingConcert = {
+      id: 'concert-99',
+      title: 'Doctor S Trio',
+      startsAt: '2026-11-07T20:00:00.000Z',
+      venue: { id: 'venue-1', name: 'The Pour House', city: 'Raleigh' },
+      lineup: [{ band: { name: 'Doctor S' } }],
+    };
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [existingConcert],
+    });
+    api.submitAdminDuplicateDecision.mockResolvedValue({ status: 'published' });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    await wrapper.get('.btn-duplicate-resolve').trigger('click');
+    await flushPromises();
+    await wrapper.get('.duplicate-action-card--merge').trigger('click');
+    await flushPromises();
+
+    expect(api.submitAdminDuplicateDecision).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        decision: 'merge',
+        targetConcertId: 'concert-99',
+        publishData: expect.objectContaining({
+          ticketUrl: 'https://dice.fm/event/doctor-s',
+          notes: '$20 at the door',
+        }),
+      }),
+    );
+  });
+
+  it('does not fabricate missing date or time and supports free/at-door events cleanly', async () => {
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Free Courtyard Jam', confidence: 0.9 },
+        venueExtracted: { rawValue: 'Transfer Co.', confidence: 0.9 },
+        ticketUrlOrInfo: 'Free · Tickets at the door',
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    expect(
+      wrapper.get<HTMLInputElement>('input[type="date"]').element.value,
+    ).toBe('');
+    expect(
+      wrapper.get<HTMLInputElement>('input[type="time"]').element.value,
+    ).toBe('');
+    expect(
+      wrapper.get<HTMLInputElement>('#candidate-ticket-url').element.value,
+    ).toBe('');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('#candidate-notes').element.value,
+    ).toBe('Free · Tickets at the door');
+    expect(
+      (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('hydrates legacy review modal from linked concert without resetting showtime or description', async () => {
+    const upload = buildUpload({
+      reviewStatus: 'approved',
+      concertId: 'concert-55',
+      concertTitle: 'Curated Pour House Show',
+      concertGenre: 'Jazz',
+      concertStartsAt: '2026-08-10T23:30:00.000Z', // 19:30 EDT
+      concertVenueName: 'The Pour House',
+      concertBandName: 'Doctor S, The Vibe Trio',
+      concertDescription: 'Doors 19:00 · $15 ADV',
+      concertTicketUrl: 'https://etix.com/ticket/p/55',
+    });
+    const wrapper = await mountWithUpload(upload);
+
+    await wrapper.get('.admin-uploads__row').trigger('click');
+    await flushPromises();
+
+    expect(getPublishInput(wrapper, 'Concert title').element.value).toBe(
+      'Curated Pour House Show',
+    );
+    expect(getGenreInput(wrapper).element.value).toBe('Jazz');
+    expect(getPublishInput(wrapper, 'Date').element.value).toBe('2026-08-10');
+    expect(getPublishInput(wrapper, 'Time').element.value).toBe('19:30');
+    expect(getPublishInput(wrapper, 'Venue').element.value).toBe(
+      'The Pour House',
+    );
+    expect(getPublishInput(wrapper, 'Band / lineup').element.value).toBe(
+      'Doctor S, The Vibe Trio',
+    );
+    expect(
+      wrapper.get<HTMLInputElement>(
+        '.admin-uploads__publish-panel input[type="url"]',
+      ).element.value,
+    ).toBe('https://etix.com/ticket/p/55');
+    expect(
+      wrapper.get<HTMLTextAreaElement>('.admin-uploads__publish-panel textarea')
+        .element.value,
+    ).toBe('Doors 19:00 · $15 ADV');
+  });
 });
 
 function buildCandidate(overrides: Record<string, unknown> = {}) {

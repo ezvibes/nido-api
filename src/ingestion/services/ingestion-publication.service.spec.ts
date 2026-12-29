@@ -268,4 +268,164 @@ describe('IngestionPublicationService', () => {
     expect(result.publishedConcertId).toBeDefined();
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);
   });
+
+  it('should update ticketUrl and description on duplicate merge when provided', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-1';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-1';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-1';
+    job.concertUpload = {
+      ticketUrl: 'https://upload-fallback.example/tix',
+    } as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing';
+    existingConcert.title = 'Old Title';
+    existingConcert.ticketUrl = null;
+    existingConcert.description = null;
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    const result = await service.handleDuplicateDecision(
+      'cand-merge-1',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing',
+        publishData: {
+          title: 'Merged Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          ticketUrl: 'https://etix.com/merged-show',
+          notes: 'Doors 19:00 · $15 ADV / $20 DOS',
+          reviewDurationMs: 2500,
+        },
+        reviewDurationMs: 2500,
+      },
+      1,
+    );
+
+    expect(result).toEqual({
+      publishedConcertId: 'concert-existing',
+      status: 'published',
+    });
+    expect(existingConcert.ticketUrl).toBe('https://etix.com/merged-show');
+    expect(existingConcert.description).toBe('Doors 19:00 · $15 ADV / $20 DOS');
+  });
+
+  it('should preserve existing concert ticketUrl and description on duplicate merge when incoming values are empty', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-2';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-2';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-2';
+    job.concertUpload = {} as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing-2';
+    existingConcert.title = 'Existing Show';
+    existingConcert.ticketUrl = 'https://dice.fm/existing-show';
+    existingConcert.description = 'Existing curated description';
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await service.handleDuplicateDecision(
+      'cand-merge-2',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing-2',
+        publishData: {
+          title: 'Existing Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          ticketUrl: null,
+          reviewDurationMs: 1800,
+        },
+        reviewDurationMs: 1800,
+      },
+      1,
+    );
+
+    expect(existingConcert.ticketUrl).toBe('https://dice.fm/existing-show');
+    expect(existingConcert.description).toBe('Existing curated description');
+  });
+
+  it('should allow explicitly clearing ticketUrl to null on publish without falling back to upload ticketUrl', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-clear-url';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-clear-url';
+
+    const job = new IngestionJob();
+    job.id = 'job-clear-url';
+    job.concertUpload = {
+      ticketUrl: 'https://bad-submitter-url.example/old',
+    } as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await service.publishCandidate(
+      'cand-clear-url',
+      {
+        title: 'Free Show at the Door',
+        date: '2026-11-07',
+        time: '20:00',
+        bandIds: ['band-1'],
+        genreIds: [],
+        ticketUrl: null,
+        notes: 'Free · All Ages',
+        reviewDurationMs: 2000,
+      },
+      1,
+    );
+
+    expect(manager.getRepository(Concert).create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketUrl: null,
+        description: 'Free · All Ages',
+      }),
+    );
+  });
+
+  it('should reject publish when time is missing instead of fabricating 19:00', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-missing-time';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-missing-time';
+
+    const job = new IngestionJob();
+    job.id = 'job-missing-time';
+    job.concertUpload = {} as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-missing-time',
+        {
+          title: 'Missing Time Show',
+          date: '2026-11-07',
+          time: '',
+          bandIds: ['band-1'],
+          genreIds: [],
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('Concert date and time are required');
+  });
 });

@@ -469,3 +469,19 @@ Copy this template for every training session:
   - Separating config enablement (`prod.env` + plan-guard unit tests) from live GCP IAM prerequisites (`roles/storage.admin`, `roles/cloudscheduler.admin`, `roles/iam.serviceAccountUser` on `cloud-tasks-invoker@nido-api.iam.gserviceaccount.com`) and the pending `nido-api-migrations` execution keeps production cutover auditable, reversible, and safe.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Production automation should deploy paused by default. Nido's OPS-6 production config enables a private 90-day GCS artifact bucket and an OIDC-authenticated Sunday Cloud Scheduler guarded by deterministic Terraform plan checks—ready to verify via dry-run before a single scheduled run ever fires."
+
+---
+
+### 🔍 P0 OCR & Review Data Integrity Audit + Fix (`fix/p0-ocr-review-data-integrity`)
+
+- **1. Breakthrough (The Concept):**
+  - Auditing an end-to-end multimodal ingestion pipeline (poster upload → Gemini OCR → `IngestionCandidate` provenance → review UI → duplicate resolution / legacy re-approval → `Concert` entity) revealed that every silent data-loss bug stemmed from a contract mismatch at a handoff boundary: reading a plain string field as a wrapped object (`ticketUrlOrInfo.rawValue`), omitting fields in secondary write paths (`duplicate-decision`), fabricating missing dates/times in UI/service fallbacks, and treating re-approval as a full destructive overwrite instead of a merge-preserving update.
+- **2. Build (The Code):**
+  - Fixed `AdminIngestionUploadsPage.vue` + `useApi.ts` to parse string `provenance.ticketUrlOrInfo` (supporting bare URLs, embedded URLs, and free/at-door prose cleanly), expose and prefill extracted `doorsTime`/`ticketPrice`/`ageRestriction` in `showForm.notes`, stop fabricating missing dates (`today`) or times (`19:00`), include `ticketUrl` and `notes` in duplicate-resolution `publishData`, and hydrate the legacy upload review modal from linked concert metadata using Eastern time (`formatEasternDateTime`/`parseEasternDateTime`).
+  - Hardened `IngestionPublicationService` to preserve existing `concert.ticketUrl` and `concert.description` on `merge` (updating when incoming values are provided), respect explicit `ticketUrl: null` clears on `publish`, and reject missing date/time instead of fabricating `19:00`.
+  - Hardened `IngestionService.publishApprovedUploadAsConcert` and `adminListConcertUploads` to join and expose linked concert fields and preserve existing `genre`, `venueId`, `endsAt`, `description`, `ticketUrl`, and multi-band `lineup` on re-approval when omitted.
+  - Added focused Jest and Vitest regression tests covering all 5 confirmed P0 findings.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Secondary editorial workflows (duplicate `merge`, legacy upload re-approval) are the most common place for data-integrity regressions because initial happy-path tests only cover first-time creation; explicit regression tests for re-open, merge, clear, and missing-field boundaries prevent silent data loss.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "AI extraction is only as trustworthy as the review form and approval path downstream. We audited Nido's entire poster-to-concert pipeline and eliminated 5 silent data-loss bugs—fixing string vs. object provenance parsing, duplicate-merge ticket URL drops, fabricated showtimes, and destructive re-approvals with zero schema migrations."
