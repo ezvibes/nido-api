@@ -328,6 +328,12 @@
                     type="time"
                     class="show-editor-input"
                   />
+                  <span
+                    v-if="selectedCandidate?.provenance?.doorsTime?.rawValue"
+                    class="show-editor-doors-hint"
+                  >
+                    Doors: {{ selectedCandidate.provenance.doorsTime.rawValue }}
+                  </span>
                 </div>
               </div>
 
@@ -514,7 +520,8 @@
                   actionInProgress ||
                   !showForm.title ||
                   !showForm.date ||
-                  !showForm.time
+                  !showForm.time ||
+                  !showForm.genre
                 "
                 @click="publishShow"
               >
@@ -1198,6 +1205,18 @@ const showForm = ref({
   notes: '',
 });
 const newBandInput = ref('');
+const initialFormTicketUrl = ref<string>('');
+
+const resolvePayloadTicketUrl = (): string | null | undefined => {
+  const trimmed = showForm.value.ticketUrl.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (initialFormTicketUrl.value && !trimmed) {
+    return null;
+  }
+  return undefined;
+};
 
 // VENUES & GENRES CATALOG
 const venues = ref<VenueListItem[]>([]);
@@ -1345,11 +1364,7 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
     '';
   showForm.value.date =
     prov.date?.rawValue || candidate.upload?.concertDate?.slice(0, 10) || '';
-  showForm.value.time = (
-    prov.time?.rawValue ||
-    prov.doorsTime?.rawValue ||
-    ''
-  ).slice(0, 5);
+  showForm.value.time = (prov.time?.rawValue || '').slice(0, 5);
   showForm.value.venueId = candidate.suggestedVenueId || '';
   showForm.value.venueName =
     prov.venue?.rawValue || prov.venueExtracted?.rawValue || '';
@@ -1359,11 +1374,13 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
       ? prov.genres[0]?.rawValue
       : (prov.genres as any)?.rawValue);
   showForm.value.genre =
-    extractedGenre || candidate.upload?.genre || genres.value[0] || '';
+    extractedGenre?.trim() || candidate.upload?.genre?.trim() || '';
   const { url: extractedTicketUrl, infoText: nonUrlTicketInfo } =
     extractTicketUrlFromProvenance(prov.ticketUrlOrInfo);
-  showForm.value.ticketUrl =
+  const initialTicketUrl =
     candidate.upload?.ticketUrl || extractedTicketUrl || '';
+  showForm.value.ticketUrl = initialTicketUrl;
+  initialFormTicketUrl.value = initialTicketUrl;
   showForm.value.notes = buildExtractedNotesFromProvenance(
     prov,
     nonUrlTicketInfo,
@@ -1439,7 +1456,7 @@ const publishShow = async () => {
       bandNames: showForm.value.bandNames,
       genreIds: selectedCandidate.value.suggestedGenreIds || [],
       genre: showForm.value.genre || undefined,
-      ticketUrl: showForm.value.ticketUrl.trim() || null,
+      ticketUrl: resolvePayloadTicketUrl(),
       notes: showForm.value.notes.trim() || undefined,
       reviewDurationMs: durationMs,
     });
@@ -1473,6 +1490,16 @@ const submitDuplicateDecision = async (
   decision: DuplicateDecisionPayload['decision'],
 ) => {
   if (!selectedCandidate.value) return;
+  if (decision === 'publish_separately') {
+    if (!showForm.value.title || !showForm.value.date || !showForm.value.time) {
+      showToast(
+        'Validation Error',
+        'Title, date, and showtime are required to publish separately.',
+        'error',
+      );
+      return;
+    }
+  }
   duplicateActionLoading.value = true;
   try {
     const token = await getToken();
@@ -1483,14 +1510,14 @@ const submitDuplicateDecision = async (
       publishData: {
         title: showForm.value.title,
         date: showForm.value.date,
-        time: showForm.value.time,
+        time: showForm.value.time || undefined,
         venueId: showForm.value.venueId || undefined,
         venueName: showForm.value.venueName || undefined,
         bandIds: selectedCandidate.value.suggestedBandIds || [],
         bandNames: showForm.value.bandNames,
         genreIds: selectedCandidate.value.suggestedGenreIds || [],
         genre: showForm.value.genre || undefined,
-        ticketUrl: showForm.value.ticketUrl.trim() || null,
+        ticketUrl: resolvePayloadTicketUrl(),
         notes: showForm.value.notes.trim() || undefined,
         reviewDurationMs: durationMs,
       },
@@ -1564,6 +1591,7 @@ const getPlainAlertClass = () => {
     getDateWarning() ||
     !showForm.value.date ||
     !showForm.value.time ||
+    !showForm.value.genre ||
     !showForm.value.venueId
   )
     return 'plain-alert--info';
@@ -1576,6 +1604,7 @@ const getPlainAlertIcon = () => {
     getDateWarning() ||
     !showForm.value.date ||
     !showForm.value.time ||
+    !showForm.value.genre ||
     !showForm.value.venueId
   )
     return '⚠️';
@@ -1588,6 +1617,7 @@ const getPlainAlertTitle = () => {
   if (getDateWarning()) return 'Check this date against the poster';
   if (!showForm.value.date) return 'Please verify concert date';
   if (!showForm.value.time) return 'Please verify concert time';
+  if (!showForm.value.genre) return 'Please select concert genre';
   if (!showForm.value.venueId) return 'Venue not linked to catalog';
   return 'All fields verified cleanly';
 };
@@ -1604,6 +1634,9 @@ const getPlainAlertDesc = () => {
   }
   if (!showForm.value.time) {
     return 'No showtime was detected on the poster. Enter the time before publishing.';
+  }
+  if (!showForm.value.genre) {
+    return 'No verified genre was found. Please select a genre before publishing.';
   }
   if (!showForm.value.venueId) {
     return 'Select a matching catalog venue from the dropdown or keep the extracted venue name to create it automatically.';

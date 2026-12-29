@@ -512,6 +512,205 @@ describe('AdminIngestionUploadsPage', () => {
     ).toBe(true);
   });
 
+  it('never uses doorsTime as showtime, keeps doors separate, and leaves unknown start time blank', async () => {
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Evening Jazz Quartet', confidence: 0.9 },
+        date: { rawValue: '2026-11-07', confidence: 0.95 },
+        doorsTime: { rawValue: '19:00', confidence: 0.9 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.9 },
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+    api.publishAdminCandidate.mockResolvedValue({
+      publishedConcertId: 'concert-909',
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    expect(
+      wrapper.get<HTMLInputElement>('input[type="time"]').element.value,
+    ).toBe('');
+    expect(wrapper.text()).toContain('Doors: 19:00');
+    expect(
+      (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(wrapper.text()).toContain('Please verify concert time');
+
+    await wrapper.get('input[type="time"]').setValue('20:00');
+    await flushPromises();
+    expect(
+      (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        date: '2026-11-07',
+        time: '20:00',
+        genre: 'Jazz',
+      }),
+    );
+  });
+
+  it('removes UI first-genre fallback and requires explicit genre selection when unverified', async () => {
+    const cand = buildCandidate({
+      provenance: {
+        title: { rawValue: 'Genreless Jam', confidence: 0.9 },
+        date: { rawValue: '2026-11-07', confidence: 0.95 },
+        time: { rawValue: '20:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.9 },
+      },
+      upload: {
+        id: 'upload-1',
+        originalFilename: 'jam.jpg',
+        genre: undefined,
+        createdAt: '2026-10-25T16:00:00.000Z',
+        posterUrl: '/admin/ingestion/uploads/upload-1/image',
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [cand],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: cand,
+      probableDuplicates: [],
+    });
+    api.publishAdminCandidate.mockResolvedValue({
+      publishedConcertId: 'concert-910',
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    const genreSelect = wrapper
+      .findAll('select')
+      .find((s) =>
+        s.findAll('option').some((opt) => opt.text() === '— Select Genre —'),
+      );
+    expect(genreSelect).toBeDefined();
+    expect(genreSelect!.element.value).toBe('');
+
+    expect(
+      (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(wrapper.text()).toContain('Please select concert genre');
+
+    await genreSelect!.setValue('Jazz');
+    await flushPromises();
+    expect(
+      (wrapper.get('.btn-publish-primary').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        genre: 'Jazz',
+      }),
+    );
+  });
+
+  it('omits ticketUrl when absent instead of sending null clear, and sends null only when intentionally cleared', async () => {
+    const candWithoutUrl = buildCandidate({
+      provenance: {
+        title: { rawValue: 'No URL Show', confidence: 0.9 },
+        date: { rawValue: '2026-11-07', confidence: 0.95 },
+        time: { rawValue: '20:00', confidence: 0.9 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.9 },
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [candWithoutUrl],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: candWithoutUrl,
+      probableDuplicates: [],
+    });
+    api.publishAdminCandidate.mockResolvedValue({
+      publishedConcertId: 'concert-911',
+    });
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    await wrapper.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-1',
+      expect.objectContaining({
+        title: 'No URL Show',
+        ticketUrl: undefined,
+      }),
+    );
+
+    const candWithUrl = buildCandidate({
+      id: 'cand-2',
+      provenance: {
+        title: { rawValue: 'Has URL Show', confidence: 0.9 },
+        date: { rawValue: '2026-11-07', confidence: 0.95 },
+        time: { rawValue: '20:00', confidence: 0.9 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+        venueExtracted: { rawValue: 'The Pour House', confidence: 0.9 },
+        ticketUrlOrInfo: 'https://etix.com/initial-tix',
+      },
+    });
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 1,
+      items: [candWithUrl],
+    });
+    api.fetchAdminIngestionCandidate.mockResolvedValue({
+      candidate: candWithUrl,
+      probableDuplicates: [],
+    });
+
+    const wrapper2 = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    const ticketInput = wrapper2.get<HTMLInputElement>('#candidate-ticket-url');
+    expect(ticketInput.element.value).toBe('https://etix.com/initial-tix');
+
+    await ticketInput.setValue('');
+    await flushPromises();
+
+    await wrapper2.get('.btn-publish-primary').trigger('click');
+    await flushPromises();
+
+    expect(api.publishAdminCandidate).toHaveBeenCalledWith(
+      'firebase-token',
+      'cand-2',
+      expect.objectContaining({
+        title: 'Has URL Show',
+        ticketUrl: null,
+      }),
+    );
+  });
+
   it('hydrates legacy review modal from linked concert without resetting showtime or description', async () => {
     const upload = buildUpload({
       reviewStatus: 'approved',

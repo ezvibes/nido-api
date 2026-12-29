@@ -953,7 +953,7 @@ export interface AdminIngestionCandidateDetailResponse {
 export interface PublishCandidatePayload {
   title: string;
   date: string;
-  time: string;
+  time?: string;
   venueId?: string;
   venueName?: string;
   bandIds: string[];
@@ -961,6 +961,7 @@ export interface PublishCandidatePayload {
   genreIds: string[];
   genre?: string;
   notes?: string;
+  description?: string | null;
   ticketUrl?: string | null;
   reviewDurationMs: number;
 }

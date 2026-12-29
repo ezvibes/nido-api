@@ -753,6 +753,114 @@ describe('IngestionService', () => {
     expect(result.concertTicketUrl).toBe('https://etix.com/existing-show');
   });
 
+  it('clears ticketUrl to null on re-approval when concertTicketUrl is explicitly null', async () => {
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: null,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00',
+      ticketUrl: 'https://etix.com/existing-show',
+      lineup: [],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      storageUri: 'gs://bucket/path/file.jpg',
+      objectName: 'path/file.jpg',
+      bucket: 'test-bucket',
+      mimeType: 'image/jpeg',
+      originalFilename: 'poster.jpg',
+      city: 'Raleigh',
+      state: 'NC',
+      source: 'flyer_upload',
+      size: 12,
+      uploadedByUid: 'uid-1',
+      uploadedByUserId: 3,
+      createdAt: new Date('2026-08-01T12:00:00.000Z'),
+      reviewStatus: 'approved',
+      ticketUrl: 'https://etix.com/fallback-upload',
+    };
+    const updateQb: Record<string, jest.Mock> = {};
+    ['update', 'set', 'where', 'andWhere'].forEach((method) => {
+      updateQb[method] = jest.fn().mockReturnValue(updateQb);
+    });
+    updateQb.execute = jest.fn().mockResolvedValue({ affected: 1 });
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertUploadRepository.save.mockImplementation(async (value) => value);
+    concertUploadRepository.findOneOrFail.mockResolvedValue({
+      ...upload,
+      concert: { ...existingConcert, ticketUrl: null },
+    });
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+    concertRepository.createQueryBuilder.mockReturnValue(updateQb);
+    concertRepository.findOneOrFail.mockResolvedValue({
+      ...existingConcert,
+      ticketUrl: null,
+    });
+
+    const result = await service.adminReviewConcertUpload(
+      'asset-1',
+      {
+        status: 'approved',
+        concertTitle: 'Curated Show',
+        concertStartsAt: '2026-08-10T23:30:00.000Z',
+        concertTicketUrl: null as any,
+      },
+      7,
+    );
+
+    expect(updateQb.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketUrl: null,
+      }),
+    );
+    expect(result.concertTicketUrl).toBeNull();
+  });
+
+  it('rejects legacy approval when concertTicketUrl is not a valid HTTP/HTTPS URL', async () => {
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: null,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00',
+      ticketUrl: null,
+      lineup: [],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      uploadedByUid: 'uid-1',
+      reviewStatus: 'submitted',
+    };
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+
+    await expect(
+      service.adminReviewConcertUpload(
+        'asset-1',
+        {
+          status: 'approved',
+          concertTitle: 'Curated Show',
+          concertStartsAt: '2026-08-10T23:30:00.000Z',
+          concertTicketUrl: 'call-box-office-555',
+        },
+        7,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('should not complete jobs when an admin returns an upload to submitted', async () => {
     const createdAt = new Date('2026-06-07T17:30:54.784Z');
     const upload = {

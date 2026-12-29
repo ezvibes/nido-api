@@ -26,7 +26,7 @@ import { generateUniqueConcertSlug } from '../../apis/concerts/concert-slug.util
 export interface PublishCandidateDto {
   title: string;
   date: string; // YYYY-MM-DD
-  time: string; // HH:mm or HH:mm:ss
+  time?: string; // HH:mm or HH:mm:ss
   venueId?: string;
   venueName?: string;
   bandIds: string[];
@@ -34,6 +34,7 @@ export interface PublishCandidateDto {
   genreIds: string[];
   genre?: string;
   notes?: string;
+  description?: string | null;
   ticketUrl?: string | null;
   reviewDurationMs: number;
 }
@@ -44,6 +45,15 @@ export interface DuplicateDecisionDto {
   publishData?: PublishCandidateDto; // required for publish_separately or merge
   reviewDurationMs: number;
   rejectReason?: string;
+}
+
+export function isValidTicketUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function slugify(text: string): string {
@@ -263,12 +273,26 @@ export class IngestionPublicationService {
       dto.genreIds?.[0]?.trim() ||
       candidate.provenance?.primaryGenre?.rawValue?.trim() ||
       candidate.provenance?.genres?.rawValue?.trim() ||
-      job.concertUpload?.genre?.trim() ||
-      'Live Music';
-    const resolvedTicketUrl =
-      dto.ticketUrl !== undefined
-        ? dto.ticketUrl?.trim() || null
-        : job.concertUpload?.ticketUrl?.trim() || null;
+      job.concertUpload?.genre?.trim();
+    if (!resolvedGenre) {
+      throw new BadRequestException(
+        'Genre is required. Please select or verify a genre.',
+      );
+    }
+    let resolvedTicketUrl: string | null;
+    if (dto.ticketUrl === null) {
+      resolvedTicketUrl = null;
+    } else if (dto.ticketUrl !== undefined && dto.ticketUrl.trim() !== '') {
+      const trimmed = dto.ticketUrl.trim();
+      if (!isValidTicketUrl(trimmed)) {
+        throw new BadRequestException(
+          'ticketUrl must be a valid HTTP or HTTPS URL',
+        );
+      }
+      resolvedTicketUrl = trimmed;
+    } else {
+      resolvedTicketUrl = job.concertUpload?.ticketUrl?.trim() || null;
+    }
 
     // 3. Create canonical Concert entity
     const concertRepository = manager.getRepository(Concert);
@@ -288,7 +312,10 @@ export class IngestionPublicationService {
       venueId: resolvedVenueId ?? undefined,
       venue: resolvedVenueId ? ({ id: resolvedVenueId } as any) : null,
       startsAt,
-      description: dto.notes?.trim() || null,
+      description:
+        dto.description !== undefined
+          ? dto.description?.trim() || null
+          : dto.notes?.trim() || null,
       ticketUrl: resolvedTicketUrl,
       catalogStatus: ConcertCatalogStatus.ACTIVE,
       isAdminApproved: true,
@@ -451,10 +478,13 @@ export class IngestionPublicationService {
         }
 
         if (dto.decision === 'merge' && dto.publishData) {
-          const startsAt = this.buildStartsAt(
-            dto.publishData.date,
-            dto.publishData.time,
-          );
+          let startsAt: Date | null = null;
+          if (dto.publishData.date?.trim() && dto.publishData.time?.trim()) {
+            startsAt = this.buildStartsAt(
+              dto.publishData.date,
+              dto.publishData.time,
+            );
+          }
           const resolvedVenueId = await this.resolveVenueIdInTx(
             manager,
             dto.publishData,
@@ -471,22 +501,46 @@ export class IngestionPublicationService {
           concert.startsAt = startsAt || concert.startsAt;
           if (dto.publishData.genre?.trim()) {
             concert.genre = dto.publishData.genre.trim();
+          } else if (dto.publishData.genreIds?.[0]?.trim()) {
+            concert.genre = dto.publishData.genreIds[0].trim();
+          } else if (!concert.genre?.trim()) {
+            const fallbackGenre =
+              candidate.provenance?.primaryGenre?.rawValue?.trim() ||
+              candidate.provenance?.genres?.rawValue?.trim() ||
+              job.concertUpload?.genre?.trim();
+            if (fallbackGenre) {
+              concert.genre = fallbackGenre;
+            } else {
+              throw new BadRequestException(
+                'Genre is required. Please select or verify a genre.',
+              );
+            }
           }
           if (resolvedVenueId) {
             concert.venueId = resolvedVenueId;
             concert.venue = { id: resolvedVenueId } as any;
           }
-          const incomingTicketUrl = dto.publishData.ticketUrl?.trim();
-          if (incomingTicketUrl) {
-            concert.ticketUrl = incomingTicketUrl;
+          if (dto.publishData.ticketUrl === null) {
+            concert.ticketUrl = null;
+          } else if (
+            dto.publishData.ticketUrl !== undefined &&
+            dto.publishData.ticketUrl.trim() !== ''
+          ) {
+            const trimmed = dto.publishData.ticketUrl.trim();
+            if (!isValidTicketUrl(trimmed)) {
+              throw new BadRequestException(
+                'ticketUrl must be a valid HTTP or HTTPS URL',
+              );
+            }
+            concert.ticketUrl = trimmed;
           } else if (
             !concert.ticketUrl &&
             job.concertUpload?.ticketUrl?.trim()
           ) {
             concert.ticketUrl = job.concertUpload.ticketUrl.trim();
           }
-          if (dto.publishData.notes?.trim()) {
-            concert.description = dto.publishData.notes.trim();
+          if (dto.publishData.description !== undefined) {
+            concert.description = dto.publishData.description?.trim() || null;
           }
           concert.isAdminApproved = true;
           concert.adminApprovedAt = new Date();
@@ -528,6 +582,9 @@ export class IngestionPublicationService {
 
         if (job.concertUpload) {
           job.concertUpload.reviewStatus = 'approved';
+          if (dto.publishData?.notes?.trim()) {
+            job.concertUpload.reviewNotes = dto.publishData.notes.trim();
+          }
           job.concertUpload.reviewedAt = new Date();
           job.concertUpload.reviewedByUserId = reviewedByUserId;
           if (!job.concertUpload.concertId) {

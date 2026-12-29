@@ -46,6 +46,7 @@ import {
   ConcertBandLineup,
   PerformanceRole,
 } from '../apis/concerts/entities/concert-band-lineup.entity';
+import { isValidTicketUrl } from './services/ingestion-publication.service';
 
 @Injectable()
 export class IngestionService {
@@ -720,12 +721,25 @@ export class IngestionService {
         dto.notes?.trim() ||
         null
       : dto.concertDescription?.trim() || dto.notes?.trim() || null;
-    const ticketUrl = existingConcert
-      ? dto.concertTicketUrl?.trim() ||
-        existingConcert.ticketUrl ||
-        upload.ticketUrl ||
-        null
-      : dto.concertTicketUrl?.trim() || upload.ticketUrl || null;
+    let ticketUrl: string | null;
+    if (dto.concertTicketUrl === null) {
+      ticketUrl = null;
+    } else if (
+      dto.concertTicketUrl !== undefined &&
+      dto.concertTicketUrl.trim() !== ''
+    ) {
+      const trimmed = dto.concertTicketUrl.trim();
+      if (!isValidTicketUrl(trimmed)) {
+        throw new BadRequestException(
+          'concertTicketUrl must be a valid HTTP or HTTPS URL',
+        );
+      }
+      ticketUrl = trimmed;
+    } else {
+      ticketUrl = existingConcert
+        ? (existingConcert.ticketUrl ?? null)
+        : upload.ticketUrl || null;
+    }
 
     if (existingConcert) {
       const updateResult = await concertRepository
