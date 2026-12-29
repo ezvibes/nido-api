@@ -18,6 +18,8 @@ const allowedInfrastructureAddresses = new Set([
   'google_cloud_tasks_queue_iam_member.api_enqueuer[0]',
   'google_cloud_run_v2_service_iam_member.worker_invoker',
   'google_cloud_run_v2_service_iam_member.worker_invoker[0]',
+  'google_service_account_iam_member.worker_tasks_act_as',
+  'google_service_account_iam_member.worker_tasks_act_as[0]',
   'google_storage_bucket.ops_artifacts',
   'google_storage_bucket.ops_artifacts[0]',
   'google_storage_bucket_iam_member.ops_artifacts_runtime_object_user',
@@ -45,7 +47,69 @@ const approvedWorkerEnvVars = new Set([
 const serviceAccountEmailRegex =
   /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/;
 
+const serviceAccountResourceIdRegex =
+  /^projects\/([a-z][a-z0-9-]{4,29})\/serviceAccounts\/([a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com)$/;
+
 const stripIndex = (address) => address.replace(/\[0\]$/, '');
+
+const envValueOf = (service, name) => {
+  const envList = service?.template?.[0]?.containers?.[0]?.env;
+  if (!Array.isArray(envList)) return undefined;
+  return envList.find((entry) => entry?.name === name)?.value;
+};
+
+const validateWorkerTasksActAsIam = (after, address, context = {}) => {
+  assert(
+    after && typeof after === 'object',
+    `${address} plan must include planned IAM attributes`,
+  );
+  assert.equal(
+    after.role,
+    'roles/iam.serviceAccountUser',
+    `${address} must use least-privilege role roles/iam.serviceAccountUser`,
+  );
+  assert(
+    typeof after.member === 'string' &&
+      after.member.startsWith('serviceAccount:'),
+    `${address} member must be a serviceAccount principal`,
+  );
+  const memberEmail = after.member.slice('serviceAccount:'.length);
+  assert(
+    serviceAccountEmailRegex.test(memberEmail),
+    `${address} member must be a valid GCP service account principal`,
+  );
+  if (context.expectedRuntimeSa) {
+    assert.equal(
+      after.member,
+      `serviceAccount:${context.expectedRuntimeSa}`,
+      `${address} member must match the configured runtime service account`,
+    );
+  }
+  assert(
+    typeof after.service_account_id === 'string',
+    `${address} must specify service_account_id`,
+  );
+  const saMatch = serviceAccountResourceIdRegex.exec(after.service_account_id);
+  assert(
+    saMatch,
+    `${address} service_account_id must match projects/<project>/serviceAccounts/<sa-email>`,
+  );
+  const [, targetProjectId, targetSaEmail] = saMatch;
+  if (context.expectedProjectId) {
+    assert.equal(
+      targetProjectId,
+      context.expectedProjectId,
+      `${address} service_account_id project must match the configured project_id`,
+    );
+  }
+  if (context.expectedInvokerSa) {
+    assert.equal(
+      targetSaEmail,
+      context.expectedInvokerSa,
+      `${address} service_account_id must target the configured cloud_tasks_invoker_sa`,
+    );
+  }
+};
 
 const validateOpsArtifactsBucket = (after, address) => {
   assert(
@@ -200,14 +264,40 @@ export function validateTerraformPlan(plan, expectedImage, options = {}) {
     process.env.ALLOW_CONFIG_TRANSITION === 'true';
   const changes = plan?.resource_changes;
   assert(
-    Array.isArray(changes) && changes.length >= 1 && changes.length <= 11,
-    'Plan must contain between 1 and 11 allowed resources',
+    Array.isArray(changes) && changes.length >= 1 && changes.length <= 12,
+    'Plan must contain between 1 and 12 allowed resources',
   );
 
-  const hasApiService = changes.some(
+  const apiServiceChange = changes.find(
     (c) => c.address === 'google_cloud_run_v2_service.nido_api',
   );
-  assert(hasApiService, 'Plan must include the nido_api service');
+  assert(apiServiceChange, 'Plan must include the nido_api service');
+
+  const workerInvokerChange = changes.find(
+    (c) => stripIndex(c.address) === 'google_cloud_run_v2_service_iam_member.worker_invoker',
+  );
+  const workerInvokerMember = workerInvokerChange?.change?.after?.member;
+  const workerInvokerSaFromMember =
+    typeof workerInvokerMember === 'string' &&
+    workerInvokerMember.startsWith('serviceAccount:')
+      ? workerInvokerMember.slice('serviceAccount:'.length)
+      : undefined;
+
+  const actAsContext = {
+    expectedProjectId:
+      options.expectedProjectId ??
+      plan?.variables?.project_id?.value ??
+      apiServiceChange?.change?.after?.project,
+    expectedRuntimeSa:
+      options.expectedRuntimeSa ??
+      plan?.variables?.runtime_service_account?.value ??
+      apiServiceChange?.change?.after?.template?.[0]?.service_account,
+    expectedInvokerSa:
+      options.expectedInvokerSa ??
+      plan?.variables?.cloud_tasks_invoker_sa?.value ??
+      envValueOf(apiServiceChange?.change?.after, 'CLOUD_TASKS_INVOKER_SA') ??
+      workerInvokerSaFromMember,
+  };
 
   for (const { address, change } of changes) {
     assert(
@@ -290,6 +380,10 @@ export function validateTerraformPlan(plan, expectedImage, options = {}) {
           'google_storage_bucket_iam_member.ops_artifacts_worker_object_user'
       ) {
         validateOpsArtifactsBucketIam(change?.after, address);
+      } else if (
+        baseAddress === 'google_service_account_iam_member.worker_tasks_act_as'
+      ) {
+        validateWorkerTasksActAsIam(change?.after, address, actAsContext);
       } else if (
         baseAddress === 'google_cloud_scheduler_job.sunday_catalog_intelligence'
       ) {

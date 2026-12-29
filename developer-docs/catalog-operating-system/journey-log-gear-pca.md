@@ -557,3 +557,18 @@ Copy this template for every training session:
   - During the live Prod OCR canary (`nido-api-00009-ll8`), pending uploads correctly returned `401 Unauthorized` on `/ingestion/uploads/:id/image` until published; switching the Show Review Queue to authenticated Blob URLs preserves that privacy boundary while fixing reviewer visibility before approval.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Private-by-default uploads shouldn't break admin review UX. Nido's Show Review Queue now loads pending concert posters through authenticated Blob URLs with automatic object-URL cleanup—keeping unapproved media locked down while reviewers verify showtimes and lineups before publishing."
+
+---
+
+### 🔐 Declarative Cloud Tasks `actAs` IAM Binding (`chore/tf-worker-cloud-tasks-actas-iam`)
+
+- **1. Breakthrough (The Concept):**
+  - Enqueuing a Cloud Task with an OIDC token requires not only `roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on the worker, but also `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) for the API runtime service account scoped specifically to the `cloud-tasks-invoker` service account. Codifying this binding as an additive `google_service_account_iam_member` eliminates manual IAM drift across Dev, Prod, and future environments.
+- **2. Build (The Code):**
+  - Added `google_service_account_iam_member.worker_tasks_act_as` (guarded by `var.enable_worker_pipeline`) in `terraform/main.tf` granting `roles/iam.serviceAccountUser` to `serviceAccount:${var.runtime_service_account}` on `projects/${var.project_id}/serviceAccounts/${var.cloud_tasks_invoker_sa}`.
+  - Updated `.github/scripts/validate-terraform-plan.mjs` (resource cap 11 -> 12) to allow `worker_tasks_act_as[0]` narrowly and enforce exact role (`roles/iam.serviceAccountUser`), exact runtime service account member, exact target `cloud_tasks_invoker_sa` / `project_id`, and zero deletions.
+  - Added focused unit tests in `.github/scripts/validate-terraform-plan.test.mjs` covering valid `create`/`no-op` plans and rejecting wrong roles, broad or mismatched principals, wrong target service accounts, and destructive actions.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - During the Prod OPS-7.2 Stage B canary, `IngestionTasksDispatcherService` surfaced `7 PERMISSION_DENIED: iam.serviceAccounts.actAs` on `cloud-tasks-invoker@nido-api.iam.gserviceaccount.com` because that binding had been granted out-of-band in Dev and omitted from Terraform; `google_service_account_iam_member` is additive and idempotent, so Terraform reconciles cleanly over the live Prod/Dev binding without `terraform import`.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Every manual production hotfix belongs in Terraform the same day. After our Cloud Tasks OIDC canary surfaced a missing `iam.serviceAccounts.actAs` binding in Prod, we codified it as an idempotent, least-privilege `google_service_account_iam_member` with strict CI plan-guardrail tests."
