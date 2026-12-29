@@ -1157,6 +1157,19 @@
               </div>
             </div>
 
+            <div
+              v-if="isPreviewUploadAlreadyApproved"
+              class="admin-uploads__linked-banner"
+              role="status"
+            >
+              <strong>Already approved &amp; published</strong>
+              <span>
+                — linked to concert
+                <code>{{ previewUpload?.concertId }}</code
+                >. Saving updates the existing concert in place.
+              </span>
+            </div>
+
             <div class="admin-uploads__decision-panel">
               <div class="admin-uploads__decision-header">
                 <span class="admin-uploads__detail-label">Review decision</span>
@@ -2387,12 +2400,20 @@ const isSaveDisabled = computed(
         !concertGenreDraft.value.trim())),
 );
 
+const isPreviewUploadAlreadyApproved = computed(
+  () =>
+    previewUpload.value?.reviewStatus === 'approved' &&
+    Boolean(previewUpload.value?.concertId),
+);
+
 const saveButtonLabel = computed(() => {
   if (savingId.value === previewUpload.value?.id) {
     return 'Saving...';
   }
   if (reviewStatusDraft.value === 'approved') {
-    return 'Approve and publish';
+    return isPreviewUploadAlreadyApproved.value
+      ? 'Update linked concert'
+      : 'Approve and publish';
   }
   if (reviewStatusDraft.value === 'rejected') {
     return 'Save rejection';
@@ -3804,6 +3825,21 @@ onBeforeUnmount(() => {
   font-weight: 800;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.admin-uploads__linked-banner {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 14px;
+  background: rgba(16, 185, 129, 0.1);
+  color: #0f5d45;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.admin-uploads__linked-banner code {
+  font-size: 0.78rem;
+  font-weight: 700;
 }
 
 .admin-uploads__decision-panel {

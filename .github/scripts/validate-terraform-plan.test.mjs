@@ -796,3 +796,164 @@ test('accepts prod OPS-6 plan (private prod bucket, bucket-scoped objectUser, pa
     /Plan must not delete resources/,
   );
 });
+
+test('accepts OPS-7.2 Stage A prod plan (worker create + imported queue update + IAM + existing OPS-6 no-ops) without allowConfigTransition (#260, #288)', () => {
+  const prodStageAEnv = [
+    { name: 'INGESTION_ASYNC_DISPATCH_ENABLED', value: 'false' },
+    {
+      name: 'CLOUD_TASKS_QUEUE_PATH',
+      value:
+        'projects/nido-api/locations/us-east1/queues/ingestion-worker-queue',
+    },
+    { name: 'INGESTION_WORKER_URL', value: '' },
+    { name: 'INGESTION_WORKER_AUDIENCE', value: '' },
+    {
+      name: 'CLOUD_TASKS_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    { name: 'OPS_ARTIFACTS_BUCKET', value: 'nido-api-ops-artifacts-prod' },
+    {
+      name: 'SCHEDULER_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    {
+      name: 'SCHEDULER_OIDC_AUDIENCE',
+      value: 'https://nido-api-j6rae2qnpa-ue.a.run.app',
+    },
+  ];
+
+  const prodBucketAfter = {
+    name: 'nido-api-ops-artifacts-prod',
+    uniform_bucket_level_access: true,
+    public_access_prevention: 'enforced',
+    force_destroy: false,
+    retention_policy: [],
+    lifecycle_rule: [
+      {
+        action: [{ type: 'Delete' }],
+        condition: [{ age: 90 }],
+      },
+    ],
+  };
+
+  const prodIamAfter = {
+    bucket: 'nido-api-ops-artifacts-prod',
+    role: 'roles/storage.objectUser',
+    member: 'serviceAccount:nido-api-runtime@nido-api.iam.gserviceaccount.com',
+  };
+
+  const prodSchedulerAfter = {
+    name: 'nido-sunday-catalog-intelligence',
+    schedule: '0 7 * * 0',
+    time_zone: 'America/New_York',
+    paused: true,
+    http_target: [
+      {
+        http_method: 'POST',
+        uri: 'https://nido-api-j6rae2qnpa-ue.a.run.app/api/newsletter/editions/sunday-pack/trigger',
+        headers: { 'Content-Type': 'application/json' },
+        oidc_token: [
+          {
+            service_account_email:
+              'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+            audience: 'https://nido-api-j6rae2qnpa-ue.a.run.app',
+          },
+        ],
+      },
+    ],
+  };
+
+  const stageAPlan = {
+    resource_changes: [
+      {
+        address: 'google_cloud_run_v2_service.nido_api',
+        change: {
+          actions: ['update'],
+          before: service(oldImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+          after: service(newImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+        },
+      },
+      {
+        address: 'google_project_service.cloudtasks[0]',
+        change: { actions: ['create'], before: null, after: {} },
+      },
+      {
+        address: 'google_cloud_tasks_queue.ingestion_worker[0]',
+        change: { actions: ['update'], before: {}, after: {} },
+      },
+      {
+        address: 'google_cloud_tasks_queue_iam_member.api_enqueuer[0]',
+        change: { actions: ['create'], before: null, after: {} },
+      },
+      {
+        address: 'google_cloud_run_v2_service.nido_worker[0]',
+        change: {
+          actions: ['create'],
+          before: null,
+          after: service(newImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+        },
+      },
+      {
+        address: 'google_cloud_run_v2_service_iam_member.worker_invoker[0]',
+        change: { actions: ['create'], before: null, after: {} },
+      },
+      {
+        address: 'google_storage_bucket.ops_artifacts[0]',
+        change: {
+          actions: ['no-op'],
+          before: prodBucketAfter,
+          after: prodBucketAfter,
+        },
+      },
+      {
+        address:
+          'google_storage_bucket_iam_member.ops_artifacts_runtime_object_user[0]',
+        change: {
+          actions: ['no-op'],
+          before: prodIamAfter,
+          after: prodIamAfter,
+        },
+      },
+      {
+        address: 'google_project_service.cloudscheduler[0]',
+        change: { actions: ['no-op'], before: {}, after: {} },
+      },
+      {
+        address: 'google_cloud_scheduler_job.sunday_catalog_intelligence[0]',
+        change: {
+          actions: ['no-op'],
+          before: prodSchedulerAfter,
+          after: prodSchedulerAfter,
+        },
+      },
+    ],
+  };
+
+  assert.doesNotThrow(() => validateTerraformPlan(stageAPlan, newImage));
+
+  // Rejects Stage A plan if worker service uses mismatched digest
+  assert.throws(
+    () =>
+      validateTerraformPlan(
+        {
+          resource_changes: stageAPlan.resource_changes.map((rc) =>
+            rc.address === 'google_cloud_run_v2_service.nido_worker[0]'
+              ? {
+                  ...rc,
+                  change: {
+                    ...rc.change,
+                    after: service(
+                      oldImage,
+                      'INGRESS_TRAFFIC_ALL',
+                      prodStageAEnv,
+                    ),
+                  },
+                }
+              : rc,
+          ),
+        },
+        newImage,
+      ),
+    /Planned worker service image differs from the built digest/,
+  );
+});
