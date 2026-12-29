@@ -12,6 +12,9 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { PassThrough } from 'stream';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { ReviewConcertUploadDto } from './dto/review-concert-upload.dto';
 import { IngestionService } from './ingestion.service';
 import { ConcertUpload } from './entities/concert-upload.entity';
 import { IngestionJob } from './entities/ingestion-job.entity';
@@ -542,6 +545,7 @@ describe('IngestionService', () => {
       {
         status: 'approved',
         concertTitle: 'Poster Show Title',
+        concertGenre: 'Indie Rock',
         concertStartsAt: '2026-07-10T23:00:00.000Z',
         concertVenueName: 'The Venue',
       },
@@ -600,6 +604,7 @@ describe('IngestionService', () => {
       {
         status: 'approved',
         concertTitle: 'Doctor S Live',
+        concertGenre: 'Jazz',
         concertStartsAt: '2026-07-10T23:00:00.000Z',
         concertVenueName: 'The Pour House',
         concertBandName: 'Doctor S',
@@ -649,6 +654,7 @@ describe('IngestionService', () => {
         {
           status: 'approved',
           concertTitle: 'Poster Show',
+          concertGenre: 'Rock',
           concertStartsAt: '2026-08-10T23:00:00.000Z',
           concertVenueName: 'The Venue',
           concertBandName: 'Poster Band',
@@ -663,6 +669,202 @@ describe('IngestionService', () => {
     );
     expect(concertRepository.manager.delete).not.toHaveBeenCalled();
     expect(concertUploadRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('preserves previously populated concert details on re-approval when optional fields are omitted', async () => {
+    const existingEndsAt = new Date('2026-08-11T03:00:00.000Z');
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: existingEndsAt,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00 · $15 ADV / $20 DOS',
+      ticketUrl: 'https://etix.com/existing-show',
+      lineup: [
+        {
+          performanceOrder: 0,
+          band: { id: 'band-1', name: 'Headliner Band' },
+        },
+        {
+          performanceOrder: 1,
+          band: { id: 'band-2', name: 'Support Act' },
+        },
+      ],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      storageUri: 'gs://bucket/path/file.jpg',
+      objectName: 'path/file.jpg',
+      bucket: 'test-bucket',
+      mimeType: 'image/jpeg',
+      originalFilename: 'poster.jpg',
+      city: 'Raleigh',
+      state: 'NC',
+      source: 'flyer_upload',
+      size: 12,
+      uploadedByUid: 'uid-1',
+      uploadedByUserId: 3,
+      createdAt: new Date('2026-08-01T12:00:00.000Z'),
+      reviewStatus: 'approved',
+    };
+    const updateQb: Record<string, jest.Mock> = {};
+    ['update', 'set', 'where', 'andWhere'].forEach((method) => {
+      updateQb[method] = jest.fn().mockReturnValue(updateQb);
+    });
+    updateQb.execute = jest.fn().mockResolvedValue({ affected: 1 });
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertUploadRepository.save.mockImplementation(async (value) => value);
+    concertUploadRepository.findOneOrFail.mockResolvedValue({
+      ...upload,
+      concert: existingConcert,
+    });
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+    concertRepository.createQueryBuilder.mockReturnValue(updateQb);
+    concertRepository.findOneOrFail.mockResolvedValue(existingConcert);
+
+    const result = await service.adminReviewConcertUpload(
+      'asset-1',
+      {
+        status: 'approved',
+        concertTitle: 'Curated Show',
+        concertStartsAt: '2026-08-10T23:30:00.000Z',
+      },
+      7,
+    );
+
+    expect(updateQb.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Curated Show',
+        genre: 'Bluegrass',
+        endsAt: existingEndsAt,
+        venueId: 'venue-existing',
+        description: 'Doors 19:00 · $15 ADV / $20 DOS',
+        ticketUrl: 'https://etix.com/existing-show',
+      }),
+    );
+    expect(venueService.findOrCreateByName).not.toHaveBeenCalled();
+    expect(concertRepository.manager.delete).not.toHaveBeenCalled();
+    expect(result.concertTitle).toBe('Curated Show');
+    expect(result.concertGenre).toBe('Bluegrass');
+    expect(result.concertStartsAt).toBe('2026-08-10T23:30:00.000Z');
+    expect(result.concertVenueName).toBe('The Pour House');
+    expect(result.concertBandName).toBe('Headliner Band, Support Act');
+    expect(result.concertDescription).toBe('Doors 19:00 · $15 ADV / $20 DOS');
+    expect(result.concertTicketUrl).toBe('https://etix.com/existing-show');
+  });
+
+  it('clears ticketUrl to null on re-approval when concertTicketUrl is explicitly null', async () => {
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: null,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00',
+      ticketUrl: 'https://etix.com/existing-show',
+      lineup: [],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      storageUri: 'gs://bucket/path/file.jpg',
+      objectName: 'path/file.jpg',
+      bucket: 'test-bucket',
+      mimeType: 'image/jpeg',
+      originalFilename: 'poster.jpg',
+      city: 'Raleigh',
+      state: 'NC',
+      source: 'flyer_upload',
+      size: 12,
+      uploadedByUid: 'uid-1',
+      uploadedByUserId: 3,
+      createdAt: new Date('2026-08-01T12:00:00.000Z'),
+      reviewStatus: 'approved',
+      ticketUrl: 'https://etix.com/fallback-upload',
+    };
+    const updateQb: Record<string, jest.Mock> = {};
+    ['update', 'set', 'where', 'andWhere'].forEach((method) => {
+      updateQb[method] = jest.fn().mockReturnValue(updateQb);
+    });
+    updateQb.execute = jest.fn().mockResolvedValue({ affected: 1 });
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertUploadRepository.save.mockImplementation(async (value) => value);
+    concertUploadRepository.findOneOrFail.mockResolvedValue({
+      ...upload,
+      concert: { ...existingConcert, ticketUrl: null },
+    });
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+    concertRepository.createQueryBuilder.mockReturnValue(updateQb);
+    concertRepository.findOneOrFail.mockResolvedValue({
+      ...existingConcert,
+      ticketUrl: null,
+    });
+
+    const result = await service.adminReviewConcertUpload(
+      'asset-1',
+      {
+        status: 'approved',
+        concertTitle: 'Curated Show',
+        concertStartsAt: '2026-08-10T23:30:00.000Z',
+        concertTicketUrl: null as any,
+      },
+      7,
+    );
+
+    expect(updateQb.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketUrl: null,
+      }),
+    );
+    expect(result.concertTicketUrl).toBeNull();
+  });
+
+  it('rejects legacy approval when concertTicketUrl is not a valid HTTP/HTTPS URL', async () => {
+    const existingConcert = {
+      id: 'concert-1',
+      version: 2,
+      title: 'Curated Show',
+      genre: 'Bluegrass',
+      startsAt: new Date('2026-08-10T23:30:00.000Z'),
+      endsAt: null,
+      venueId: 'venue-existing',
+      venue: { id: 'venue-existing', name: 'The Pour House' },
+      description: 'Doors 19:00',
+      ticketUrl: null,
+      lineup: [],
+    };
+    const upload = {
+      id: 'asset-1',
+      concertId: 'concert-1',
+      uploadedByUid: 'uid-1',
+      reviewStatus: 'submitted',
+    };
+
+    concertUploadRepository.findOne.mockResolvedValue(upload);
+    concertRepository.findOne.mockResolvedValue(existingConcert);
+
+    await expect(
+      service.adminReviewConcertUpload(
+        'asset-1',
+        {
+          status: 'approved',
+          concertTitle: 'Curated Show',
+          concertStartsAt: '2026-08-10T23:30:00.000Z',
+          concertTicketUrl: 'call-box-office-555',
+        },
+        7,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('should not complete jobs when an admin returns an upload to submitted', async () => {
@@ -1055,6 +1257,152 @@ describe('IngestionService', () => {
       );
 
       expect(res.headers.get('Content-Type')).toBe('image/webp');
+    });
+  });
+
+  describe('OPS-7.1 legacy approval data integrity & DTO validation', () => {
+    it('rejects new concert approval when genre is missing instead of fabricating Live Music', async () => {
+      const upload = {
+        id: 'asset-no-genre',
+        storageUri: 'gs://bucket/path/file.jpg',
+        objectName: 'path/file.jpg',
+        bucket: 'test-bucket',
+        mimeType: 'image/jpeg',
+        originalFilename: 'poster.jpg',
+        source: 'flyer_upload',
+        size: 12,
+        uploadedByUid: 'uid-1',
+        createdAt: new Date('2026-06-07T17:30:54.784Z'),
+        reviewStatus: 'submitted',
+      };
+      concertUploadRepository.findOne.mockResolvedValue(upload);
+
+      await expect(
+        service.adminReviewConcertUpload(
+          'asset-no-genre',
+          {
+            status: 'approved',
+            concertTitle: 'Genreless Show',
+            concertStartsAt: '2026-07-10T23:00:00.000Z',
+          },
+          7,
+        ),
+      ).rejects.toThrow('concertGenre is required when approving an upload.');
+    });
+
+    it('keeps private admin notes out of public concert.description and drops invalid fallback upload ticketUrl', async () => {
+      const upload = {
+        id: 'asset-private-notes',
+        storageUri: 'gs://bucket/path/file.jpg',
+        objectName: 'path/file.jpg',
+        bucket: 'test-bucket',
+        mimeType: 'image/jpeg',
+        originalFilename: 'poster.jpg',
+        source: 'flyer_upload',
+        size: 12,
+        uploadedByUid: 'uid-1',
+        createdAt: new Date('2026-06-07T17:30:54.784Z'),
+        reviewStatus: 'submitted',
+        ticketUrl: 'Pay $10 at the door',
+      };
+      concertUploadRepository.findOne.mockResolvedValue(upload);
+      concertUploadRepository.save.mockImplementation(async (value) => value);
+      concertUploadRepository.findOneOrFail.mockResolvedValue({
+        ...upload,
+        reviewStatus: 'approved',
+        reviewNotes: 'Private admin note only',
+        concertId: 'new-concert-id',
+      });
+
+      await service.adminReviewConcertUpload(
+        'asset-private-notes',
+        {
+          status: 'approved',
+          notes: 'Private admin note only',
+          concertTitle: 'Free Courtyard Show',
+          concertGenre: 'Jazz',
+          concertStartsAt: '2026-11-07T20:00:00',
+        },
+        7,
+      );
+
+      expect(concertRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: null,
+          ticketUrl: null,
+          startsAt: new Date('2026-11-08T01:00:00.000Z'), // 20:00 EST -> 01:00Z next day
+        }),
+      );
+    });
+
+    it('rejects nonexistent DST spring-forward timestamp and invalid calendar date on legacy approval', async () => {
+      const upload = {
+        id: 'asset-bad-dst',
+        storageUri: 'gs://bucket/path/file.jpg',
+        objectName: 'path/file.jpg',
+        bucket: 'test-bucket',
+        mimeType: 'image/jpeg',
+        originalFilename: 'poster.jpg',
+        source: 'flyer_upload',
+        size: 12,
+        uploadedByUid: 'uid-1',
+        createdAt: new Date('2026-06-07T17:30:54.784Z'),
+        reviewStatus: 'submitted',
+      };
+      concertUploadRepository.findOne.mockResolvedValue(upload);
+
+      await expect(
+        service.adminReviewConcertUpload(
+          'asset-bad-dst',
+          {
+            status: 'approved',
+            concertTitle: 'Spring Forward Gap',
+            concertGenre: 'Jazz',
+            concertStartsAt: '2026-03-08T02:30:00',
+          },
+          7,
+        ),
+      ).rejects.toThrow('Invalid or nonexistent Eastern concert date/time');
+
+      await expect(
+        service.adminReviewConcertUpload(
+          'asset-bad-dst',
+          {
+            status: 'approved',
+            concertTitle: 'Invalid Feb 30',
+            concertGenre: 'Jazz',
+            concertStartsAt: '2027-02-30T20:00:00Z',
+          },
+          7,
+        ),
+      ).rejects.toThrow('Invalid calendar date in concertStartsAt');
+    });
+
+    it('transforms empty string to null while preserving undefined on ReviewConcertUploadDto', async () => {
+      const clearedDto = plainToInstance(ReviewConcertUploadDto, {
+        status: 'approved',
+        concertTicketUrl: '   ',
+        concertDescription: '',
+      });
+      expect(clearedDto.concertTicketUrl).toBeNull();
+      expect(clearedDto.concertDescription).toBeNull();
+      expect(await validate(clearedDto)).toHaveLength(0);
+
+      const explicitNullDto = plainToInstance(ReviewConcertUploadDto, {
+        status: 'approved',
+        concertTicketUrl: null,
+        concertDescription: null,
+      });
+      expect(explicitNullDto.concertTicketUrl).toBeNull();
+      expect(explicitNullDto.concertDescription).toBeNull();
+      expect(await validate(explicitNullDto)).toHaveLength(0);
+
+      const omittedDto = plainToInstance(ReviewConcertUploadDto, {
+        status: 'approved',
+      });
+      expect(omittedDto.concertTicketUrl).toBeUndefined();
+      expect(omittedDto.concertDescription).toBeUndefined();
+      expect(await validate(omittedDto)).toHaveLength(0);
     });
   });
 });

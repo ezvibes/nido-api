@@ -25,8 +25,8 @@ import { generateUniqueConcertSlug } from '../../apis/concerts/concert-slug.util
 
 export interface PublishCandidateDto {
   title: string;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:mm or HH:mm:ss
+  date?: string; // YYYY-MM-DD
+  time?: string; // HH:mm or HH:mm:ss
   venueId?: string;
   venueName?: string;
   bandIds: string[];
@@ -34,7 +34,9 @@ export interface PublishCandidateDto {
   genreIds: string[];
   genre?: string;
   notes?: string;
+  description?: string | null;
   ticketUrl?: string | null;
+  confirmTicketUrlOverwrite?: boolean;
   reviewDurationMs: number;
 }
 
@@ -44,6 +46,21 @@ export interface DuplicateDecisionDto {
   publishData?: PublishCandidateDto; // required for publish_separately or merge
   reviewDurationMs: number;
   rejectReason?: string;
+}
+
+export function isValidTicketUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function resolveValidatedFallbackTicketUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  return isValidTicketUrl(trimmed) ? trimmed : null;
 }
 
 function slugify(text: string): string {
@@ -62,17 +79,32 @@ export class IngestionPublicationService {
 
   constructor(private readonly dataSource: DataSource) {}
 
-  private buildStartsAt(dateStr: string, timeStr?: string): Date {
-    const cleanDate = (dateStr || '').trim().slice(0, 10);
-    const rawTime = (timeStr || '19:00').trim();
+  private buildStartsAt(dateStr?: string, timeStr?: string): Date {
+    const cleanDate = (dateStr || '').trim();
+    const rawTime = (timeStr || '').trim();
+    if (!cleanDate || !rawTime) {
+      throw new BadRequestException(
+        `Concert date and time are required (received: "${dateStr}" "${timeStr}")`,
+      );
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new BadRequestException(
+        `Invalid Eastern concert date format (expected YYYY-MM-DD): ${dateStr}`,
+      );
+    }
+    if (!/^\d{1,2}:\d{2}(?::\d{2})?$/.test(rawTime)) {
+      throw new BadRequestException(
+        `Invalid Eastern concert time format (expected HH:mm): ${timeStr}`,
+      );
+    }
     const timeParts = rawTime.split(':');
-    const hh = (timeParts[0] || '19').padStart(2, '0');
-    const mm = (timeParts[1] || '00').padStart(2, '0');
-    const ss = (timeParts[2] || '00').slice(0, 2).padStart(2, '0');
+    const hh = (timeParts[0] || '').padStart(2, '0');
+    const mm = (timeParts[1] || '').padStart(2, '0');
+    const ss = (timeParts[2] || '00').padStart(2, '0');
     const parsed = parseEasternDateTime(`${cleanDate}T${hh}:${mm}:${ss}`);
     if (!parsed) {
       throw new BadRequestException(
-        `Invalid Eastern concert date/time: ${dateStr} ${timeStr}`,
+        `Invalid or nonexistent Eastern concert date/time: ${dateStr} ${timeStr}`,
       );
     }
     return parsed;
@@ -256,9 +288,30 @@ export class IngestionPublicationService {
     const resolvedGenre =
       dto.genre?.trim() ||
       dto.genreIds?.[0]?.trim() ||
+      candidate.provenance?.primaryGenre?.rawValue?.trim() ||
       candidate.provenance?.genres?.rawValue?.trim() ||
-      job.concertUpload?.genre?.trim() ||
-      'Live Music';
+      job.concertUpload?.genre?.trim();
+    if (!resolvedGenre) {
+      throw new BadRequestException(
+        'Genre is required. Please select or verify a genre.',
+      );
+    }
+    let resolvedTicketUrl: string | null;
+    if (dto.ticketUrl === null) {
+      resolvedTicketUrl = null;
+    } else if (dto.ticketUrl !== undefined && dto.ticketUrl.trim() !== '') {
+      const trimmed = dto.ticketUrl.trim();
+      if (!isValidTicketUrl(trimmed)) {
+        throw new BadRequestException(
+          'ticketUrl must be a valid HTTP or HTTPS URL',
+        );
+      }
+      resolvedTicketUrl = trimmed;
+    } else {
+      resolvedTicketUrl = resolveValidatedFallbackTicketUrl(
+        job.concertUpload?.ticketUrl,
+      );
+    }
 
     // 3. Create canonical Concert entity
     const concertRepository = manager.getRepository(Concert);
@@ -278,8 +331,9 @@ export class IngestionPublicationService {
       venueId: resolvedVenueId ?? undefined,
       venue: resolvedVenueId ? ({ id: resolvedVenueId } as any) : null,
       startsAt,
-      description: dto.notes?.trim() || null,
-      ticketUrl: dto.ticketUrl?.trim() || job.concertUpload?.ticketUrl || null,
+      description:
+        dto.description !== undefined ? dto.description?.trim() || null : null,
+      ticketUrl: resolvedTicketUrl,
       catalogStatus: ConcertCatalogStatus.ACTIVE,
       isAdminApproved: true,
       adminApprovedAt: new Date(),
@@ -310,6 +364,7 @@ export class IngestionPublicationService {
     candidate.provenance.reviewAudit = {
       reviewDurationMs: dto.reviewDurationMs,
       decision: decisionLabel,
+      reviewNotes: dto.notes?.trim() || undefined,
       reviewedAt: new Date().toISOString(),
       reviewedByUserId,
     };
@@ -318,7 +373,7 @@ export class IngestionPublicationService {
     // Update Upload
     if (job.concertUpload) {
       job.concertUpload.reviewStatus = 'approved';
-      job.concertUpload.reviewNotes = dto.notes;
+      job.concertUpload.reviewNotes = dto.notes?.trim() || undefined;
       job.concertUpload.reviewedAt = new Date();
       job.concertUpload.reviewedByUserId = reviewedByUserId;
       if (!job.concertUpload.concertId) {
@@ -425,6 +480,7 @@ export class IngestionPublicationService {
 
         const concert = await manager.findOne(Concert, {
           where: { id: dto.targetConcertId },
+          relations: { lineup: { band: true } },
         });
         if (!concert) {
           throw new NotFoundException(
@@ -441,30 +497,91 @@ export class IngestionPublicationService {
         }
 
         if (dto.decision === 'merge' && dto.publishData) {
-          const startsAt = this.buildStartsAt(
-            dto.publishData.date,
-            dto.publishData.time,
-          );
+          let startsAt: Date | null = null;
+          if (dto.publishData.date?.trim() && dto.publishData.time?.trim()) {
+            startsAt = this.buildStartsAt(
+              dto.publishData.date,
+              dto.publishData.time,
+            );
+          }
           const resolvedVenueId = await this.resolveVenueIdInTx(
             manager,
             dto.publishData,
             candidate,
             job.concertUpload,
           );
-          const resolvedBandIds = await this.resolveBandIdsInTx(
-            manager,
-            dto.publishData,
-            candidate,
-          );
+          const hasExplicitLineupInput =
+            (Array.isArray(dto.publishData.bandNames) &&
+              dto.publishData.bandNames.some((name) =>
+                Boolean(name?.trim()),
+              )) ||
+            (Array.isArray(dto.publishData.bandIds) &&
+              dto.publishData.bandIds.some(Boolean));
+          const resolvedBandIds = hasExplicitLineupInput
+            ? await this.resolveBandIdsInTx(manager, dto.publishData, candidate)
+            : [];
 
           concert.title = dto.publishData.title || concert.title;
           concert.startsAt = startsAt || concert.startsAt;
           if (dto.publishData.genre?.trim()) {
             concert.genre = dto.publishData.genre.trim();
+          } else if (dto.publishData.genreIds?.[0]?.trim()) {
+            concert.genre = dto.publishData.genreIds[0].trim();
+          } else if (!concert.genre?.trim()) {
+            const fallbackGenre =
+              candidate.provenance?.primaryGenre?.rawValue?.trim() ||
+              candidate.provenance?.genres?.rawValue?.trim() ||
+              job.concertUpload?.genre?.trim();
+            if (fallbackGenre) {
+              concert.genre = fallbackGenre;
+            } else {
+              throw new BadRequestException(
+                'Genre is required. Please select or verify a genre.',
+              );
+            }
           }
           if (resolvedVenueId) {
             concert.venueId = resolvedVenueId;
             concert.venue = { id: resolvedVenueId } as any;
+          }
+          const existingTicketUrl = concert.ticketUrl?.trim() || null;
+          if (dto.publishData.ticketUrl === null) {
+            if (
+              existingTicketUrl &&
+              !dto.publishData.confirmTicketUrlOverwrite
+            ) {
+              throw new BadRequestException(
+                'Explicit confirmation is required to remove an existing concert ticket URL during merge.',
+              );
+            }
+            concert.ticketUrl = null;
+          } else if (
+            dto.publishData.ticketUrl !== undefined &&
+            dto.publishData.ticketUrl.trim() !== ''
+          ) {
+            const trimmed = dto.publishData.ticketUrl.trim();
+            if (!isValidTicketUrl(trimmed)) {
+              throw new BadRequestException(
+                'ticketUrl must be a valid HTTP or HTTPS URL',
+              );
+            }
+            if (
+              existingTicketUrl &&
+              trimmed !== existingTicketUrl &&
+              !dto.publishData.confirmTicketUrlOverwrite
+            ) {
+              throw new BadRequestException(
+                'Explicit confirmation is required to replace an existing concert ticket URL during merge.',
+              );
+            }
+            concert.ticketUrl = trimmed;
+          } else if (!existingTicketUrl) {
+            concert.ticketUrl = resolveValidatedFallbackTicketUrl(
+              job.concertUpload?.ticketUrl,
+            );
+          }
+          if (dto.publishData.description !== undefined) {
+            concert.description = dto.publishData.description?.trim() || null;
           }
           concert.isAdminApproved = true;
           concert.adminApprovedAt = new Date();
@@ -472,24 +589,42 @@ export class IngestionPublicationService {
           concert.editorialLockedAt = new Date();
           await manager.save(concert);
 
-          // Re-create lineup
+          // Update lineup only when explicitly provided and changed from existing curated lineup
           if (resolvedBandIds.length > 0) {
-            const lineupRepo = manager.getRepository(ConcertBandLineup);
-            if (typeof lineupRepo.delete === 'function') {
-              await lineupRepo.delete({ concertId: concert.id });
-            }
-            const lineups = resolvedBandIds.map((bandId, index) => {
-              return lineupRepo.create({
-                concertId: concert.id,
-                bandId: bandId,
-                performanceOrder: index,
-                performanceRole:
-                  index === 0
-                    ? PerformanceRole.HEADLINER
-                    : PerformanceRole.SUPPORT,
+            const existingOrderedBandIds = Array.isArray(concert.lineup)
+              ? [...concert.lineup]
+                  .sort(
+                    (a, b) =>
+                      (a.performanceOrder ?? 0) - (b.performanceOrder ?? 0),
+                  )
+                  .map((entry) => entry.bandId || entry.band?.id)
+                  .filter((id): id is string => Boolean(id))
+              : [];
+            const lineupUnchanged =
+              existingOrderedBandIds.length > 0 &&
+              existingOrderedBandIds.length === resolvedBandIds.length &&
+              existingOrderedBandIds.every(
+                (id, idx) => id === resolvedBandIds[idx],
+              );
+
+            if (!lineupUnchanged) {
+              const lineupRepo = manager.getRepository(ConcertBandLineup);
+              if (typeof lineupRepo.delete === 'function') {
+                await lineupRepo.delete({ concertId: concert.id });
+              }
+              const lineups = resolvedBandIds.map((bandId, index) => {
+                return lineupRepo.create({
+                  concertId: concert.id,
+                  bandId: bandId,
+                  performanceOrder: index,
+                  performanceRole:
+                    index === 0
+                      ? PerformanceRole.HEADLINER
+                      : PerformanceRole.SUPPORT,
+                });
               });
-            });
-            await lineupRepo.save(lineups);
+              await lineupRepo.save(lineups);
+            }
           }
         }
 
@@ -499,6 +634,7 @@ export class IngestionPublicationService {
         candidate.provenance.reviewAudit = {
           reviewDurationMs: dto.reviewDurationMs,
           decision: dto.decision,
+          reviewNotes: dto.publishData?.notes?.trim() || undefined,
           reviewedAt: new Date().toISOString(),
           reviewedByUserId,
         };
@@ -506,6 +642,9 @@ export class IngestionPublicationService {
 
         if (job.concertUpload) {
           job.concertUpload.reviewStatus = 'approved';
+          if (dto.publishData?.notes?.trim()) {
+            job.concertUpload.reviewNotes = dto.publishData.notes.trim();
+          }
           job.concertUpload.reviewedAt = new Date();
           job.concertUpload.reviewedByUserId = reviewedByUserId;
           if (!job.concertUpload.concertId) {
@@ -616,13 +755,11 @@ export class IngestionPublicationService {
     const concertRepo = this.dataSource.getRepository(Concert);
     let probableDuplicates: Concert[] = [];
 
-    const extractedDate = candidate.provenance?.date?.rawValue;
-    if (extractedDate) {
-      const parsedDate = new Date(extractedDate);
-      if (!isNaN(parsedDate.getTime())) {
-        const concertDay = parsedDate.toISOString().slice(0, 10);
-        const startDay = this.buildStartsAt(concertDay, '00:00');
-        const endDay = this.buildStartsAt(concertDay, '23:59:59');
+    const extractedDate = candidate.provenance?.date?.rawValue?.trim();
+    if (extractedDate && /^\d{4}-\d{2}-\d{2}$/.test(extractedDate)) {
+      const startDay = parseEasternDateTime(`${extractedDate}T00:00:00`);
+      const endDay = parseEasternDateTime(`${extractedDate}T23:59:59`);
+      if (startDay && endDay) {
         endDay.setUTCMilliseconds(999);
 
         const dupQuery = concertRepo

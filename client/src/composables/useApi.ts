@@ -801,6 +801,13 @@ export interface AdminConcertUploadListItem {
   reviewedByUserId?: number;
   reviewedByUserEmail?: string;
   concertId?: string;
+  concertTitle?: string;
+  concertGenre?: string;
+  concertStartsAt?: string;
+  concertVenueName?: string;
+  concertBandName?: string;
+  concertDescription?: string | null;
+  concertTicketUrl?: string | null;
 }
 
 export interface AdminConcertUploadListResponse {
@@ -837,8 +844,8 @@ export async function reviewAdminIngestionUpload(
     concertStartsAt?: string;
     concertVenueName?: string;
     concertBandName?: string;
-    concertDescription?: string;
-    concertTicketUrl?: string;
+    concertDescription?: string | null;
+    concertTicketUrl?: string | null;
   },
 ) {
   const response = await apiClient.put<AdminConcertUploadListItem>(
@@ -875,6 +882,7 @@ export interface AdminIngestionCandidateListItem {
     title?: { rawValue: string; confidence?: number; warnings?: string[] };
     date?: { rawValue: string; confidence?: number; warnings?: string[] };
     time?: { rawValue: string; confidence?: number; warnings?: string[] };
+    doorsTime?: { rawValue: string; confidence?: number; warnings?: string[] };
     venue?: { rawValue: string; confidence?: number; warnings?: string[] };
     venueExtracted?: {
       rawValue: string;
@@ -888,10 +896,15 @@ export interface AdminIngestionCandidateListItem {
       warnings?: string[];
     };
     bands?: { rawValue: string; confidence?: number }[];
+    primaryGenre?: { rawValue: string; confidence?: number };
+    genreList?: string[];
     genres?:
       | { rawValue: string; confidence?: number }[]
       | { rawValue: string; confidence?: number };
     ticketUrl?: { rawValue: string; confidence?: number };
+    ticketUrlOrInfo?: string | { rawValue?: string; confidence?: number };
+    ticketPrice?: string;
+    ageRestriction?: string;
     price?: { rawValue: string; confidence?: number };
     rawOcrText?: string;
     modelName?: string;
@@ -931,6 +944,9 @@ export interface AdminIngestionCandidateDetailResponse {
     id: string;
     title: string;
     startsAt: string;
+    genre?: string;
+    description?: string | null;
+    ticketUrl?: string | null;
     venue?: { id: string; name: string; city: string; state: string };
     lineup?: Array<{ band?: { id: string; name: string } }>;
   }>;
@@ -939,8 +955,8 @@ export interface AdminIngestionCandidateDetailResponse {
 
 export interface PublishCandidatePayload {
   title: string;
-  date: string;
-  time: string;
+  date?: string;
+  time?: string;
   venueId?: string;
   venueName?: string;
   bandIds: string[];
@@ -948,7 +964,9 @@ export interface PublishCandidatePayload {
   genreIds: string[];
   genre?: string;
   notes?: string;
+  description?: string | null;
   ticketUrl?: string | null;
+  confirmTicketUrlOverwrite?: boolean;
   reviewDurationMs: number;
 }
 

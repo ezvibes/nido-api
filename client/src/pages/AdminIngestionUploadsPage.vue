@@ -328,6 +328,12 @@
                     type="time"
                     class="show-editor-input"
                   />
+                  <span
+                    v-if="selectedCandidate?.provenance?.doorsTime?.rawValue"
+                    class="show-editor-doors-hint"
+                  >
+                    Doors: {{ selectedCandidate.provenance.doorsTime.rawValue }}
+                  </span>
                 </div>
               </div>
 
@@ -336,7 +342,11 @@
                 <label>Genre</label>
                 <select v-model="showForm.genre" class="show-editor-select">
                   <option value="">— Select Genre —</option>
-                  <option v-for="g in genres" :key="g" :value="g">
+                  <option
+                    v-for="g in candidateGenreOptions"
+                    :key="g"
+                    :value="g"
+                  >
                     {{ g }}
                   </option>
                 </select>
@@ -351,7 +361,54 @@
                   type="url"
                   class="show-editor-input"
                   placeholder="https://etix.com/... or https://dice.fm/..."
+                  @input="onCandidateTicketUrlInput"
                 />
+                <div
+                  v-if="hasCandidateTicketUrlSources"
+                  class="ticket-url-conflict-box"
+                >
+                  <div v-if="existingConcertTicketUrl">
+                    <strong>Existing Concert Ticket URL:</strong>
+                    <span>{{ existingConcertTicketUrl }}</span>
+                  </div>
+                  <div v-if="submittedTicketUrl">
+                    <strong>Submitted Ticket URL:</strong>
+                    <span>{{ submittedTicketUrl }}</span>
+                  </div>
+                  <div v-if="extractedTicketUrl">
+                    <strong>Extracted OCR Ticket URL:</strong>
+                    <span>{{ extractedTicketUrl }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Public Description -->
+              <div class="show-editor-field">
+                <label for="candidate-description"
+                  >Public description / show notes</label
+                >
+                <textarea
+                  id="candidate-description"
+                  v-model="showForm.description"
+                  rows="2"
+                  class="show-editor-input"
+                  placeholder="Doors, cover charge, age limit, or free/at-door info"
+                  @input="descriptionDirty = true"
+                ></textarea>
+              </div>
+
+              <!-- Private Admin Review Notes -->
+              <div class="show-editor-field">
+                <label for="candidate-notes"
+                  >Private admin review notes (internal only)</label
+                >
+                <textarea
+                  id="candidate-notes"
+                  v-model="showForm.notes"
+                  rows="2"
+                  class="show-editor-input"
+                  placeholder="Internal editorial or audit notes (never shown publicly)"
+                ></textarea>
               </div>
 
               <!-- Performers & Lineup Tags -->
@@ -493,7 +550,11 @@
                 type="button"
                 class="btn-publish-primary"
                 :disabled="
-                  actionInProgress || !showForm.title || !showForm.date
+                  actionInProgress ||
+                  !showForm.title ||
+                  !showForm.date ||
+                  !showForm.time ||
+                  !showForm.genre
                 "
                 @click="publishShow"
               >
@@ -674,6 +735,17 @@
                   >No band entries recorded</span
                 >
               </div>
+              <div class="duplicate-column__meta">
+                <strong>Existing Ticket URL:</strong>
+                <span>{{ activeDuplicateConcert?.ticketUrl || 'None' }}</span>
+              </div>
+              <div
+                v-if="activeDuplicateConcert?.description"
+                class="duplicate-column__meta"
+              >
+                <strong>Existing Description:</strong>
+                <span>{{ activeDuplicateConcert.description }}</span>
+              </div>
             </div>
 
             <!-- Right: New Poster Upload Extracted Show -->
@@ -697,10 +769,59 @@
               <div class="duplicate-column__lineup">
                 Lineup: {{ showForm.bandNames.join(', ') || 'None specified' }}
               </div>
+              <div v-if="submittedTicketUrl" class="duplicate-column__meta">
+                <strong>Submitted Ticket URL:</strong>
+                <span>{{ submittedTicketUrl }}</span>
+              </div>
+              <div v-if="extractedTicketUrl" class="duplicate-column__meta">
+                <strong>Extracted Ticket URL:</strong>
+                <span>{{ extractedTicketUrl }}</span>
+              </div>
+              <div class="duplicate-column__meta">
+                <strong>Editor Ticket URL:</strong>
+                <span>{{ showForm.ticketUrl.trim() || 'None' }}</span>
+              </div>
               <div class="duplicate-column__poster-status">
                 ✓ Has high-resolution visual poster graphic
               </div>
             </div>
+          </div>
+
+          <!-- Ticket URL Conflict & Overwrite Confirmation Guard -->
+          <div
+            v-if="hasDuplicateTicketUrlConflict"
+            class="duplicate-ticket-conflict-banner"
+          >
+            <div class="duplicate-ticket-conflict-banner__title">
+              Ticket URL Comparison
+            </div>
+            <p
+              v-if="!mergeRequiresTicketUrlConfirmation"
+              class="duplicate-ticket-conflict-banner__desc"
+            >
+              The existing curated concert ticket URL ({{
+                existingConcertTicketUrl
+              }}) will be preserved during merge because the ticket URL field
+              was not explicitly edited.
+            </p>
+            <label
+              v-else
+              for="confirm-ticket-url-overwrite"
+              class="duplicate-ticket-conflict-banner__confirm"
+            >
+              <input
+                id="confirm-ticket-url-overwrite"
+                v-model="confirmTicketUrlOverwrite"
+                type="checkbox"
+              />
+              <span>
+                Confirm
+                {{ showForm.ticketUrl.trim() ? 'replacing' : 'removing' }}
+                existing curated concert ticket URL ({{
+                  existingConcertTicketUrl
+                }})
+              </span>
+            </label>
           </div>
 
           <!-- 4 Single-Click Conflict Decisions -->
@@ -722,7 +843,11 @@
             <button
               type="button"
               class="duplicate-action-card duplicate-action-card--merge"
-              :disabled="duplicateActionLoading"
+              :disabled="
+                duplicateActionLoading ||
+                (mergeRequiresTicketUrlConfirmation &&
+                  !confirmTicketUrlOverwrite)
+              "
               @click="submitDuplicateDecision('merge')"
             >
               <div class="duplicate-action-card__title">
@@ -1047,6 +1172,7 @@
                   v-model="concertTicketUrlDraft"
                   type="url"
                   placeholder="https://etix.com/... or https://dice.fm/..."
+                  @input="legacyTicketUrlDirty = true"
                 />
               </label>
               <label
@@ -1057,6 +1183,7 @@
                   v-model="concertDescriptionDraft"
                   rows="3"
                   placeholder="Short public note for the concert card"
+                  @input="legacyDescriptionDirty = true"
                 ></textarea>
               </label>
             </div>
@@ -1097,6 +1224,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  formatEasternDateTime,
+  parseEasternDateTime,
+} from '../../../src/common/concert-time';
 import {
   fetchAdminIngestionUploadImageBlob,
   fetchAdminIngestionUploads,
@@ -1164,20 +1295,134 @@ const getReviewDurationMs = () => Date.now() - reviewStartTime;
 const showForm = ref({
   title: '',
   date: '',
-  time: '19:00',
+  time: '',
   venueId: '',
   venueName: '',
   bandNames: [] as string[],
   genre: '',
   ticketUrl: '',
+  description: '',
   notes: '',
 });
 const newBandInput = ref('');
+const initialFormTicketUrl = ref<string>('');
+const extractedTicketUrl = ref<string>('');
+const ticketUrlDirty = ref<boolean>(false);
+const confirmTicketUrlOverwrite = ref<boolean>(false);
+const initialFormDescription = ref<string>('');
+const descriptionDirty = ref<boolean>(false);
+
+const submittedTicketUrl = computed(
+  () => selectedCandidate.value?.upload?.ticketUrl?.trim() || '',
+);
+
+const existingConcertTicketUrl = computed(
+  () => activeDuplicateConcert.value?.ticketUrl?.trim() || '',
+);
+
+const hasCandidateTicketUrlSources = computed(() => {
+  const distinctUrls = new Set(
+    [
+      existingConcertTicketUrl.value,
+      submittedTicketUrl.value,
+      extractedTicketUrl.value,
+    ].filter(Boolean),
+  );
+  return distinctUrls.size > 1;
+});
+
+const mergeRequiresTicketUrlConfirmation = computed(() => {
+  const existingUrl = existingConcertTicketUrl.value;
+  if (!existingUrl) return false;
+  if (!ticketUrlDirty.value) return false;
+  return showForm.value.ticketUrl.trim() !== existingUrl;
+});
+
+const hasDuplicateTicketUrlConflict = computed(() => {
+  const existingUrl = existingConcertTicketUrl.value;
+  if (!existingUrl) return false;
+  const candidateUrls = [
+    submittedTicketUrl.value,
+    extractedTicketUrl.value,
+    showForm.value.ticketUrl.trim(),
+  ].filter(Boolean);
+  return (
+    candidateUrls.some((url) => url !== existingUrl) ||
+    mergeRequiresTicketUrlConfirmation.value
+  );
+});
+
+const onCandidateTicketUrlInput = () => {
+  ticketUrlDirty.value = true;
+  confirmTicketUrlOverwrite.value = false;
+};
+
+const validateEasternDateTime = (
+  dateStr: string,
+  timeStr: string,
+): Date | null => {
+  const cleanDate = dateStr.trim();
+  const cleanTime = timeStr.trim();
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ||
+    !/^\d{2}:\d{2}(?::\d{2})?$/.test(cleanTime)
+  ) {
+    return null;
+  }
+  const normalizedTime = cleanTime.length === 5 ? `${cleanTime}:00` : cleanTime;
+  return parseEasternDateTime(`${cleanDate}T${normalizedTime}`);
+};
+
+const resolvePayloadTicketUrl = (): string | null | undefined => {
+  const trimmed = showForm.value.ticketUrl.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (initialFormTicketUrl.value || ticketUrlDirty.value) {
+    return null;
+  }
+  return undefined;
+};
+
+const resolveMergeTicketUrl = (): string | null | undefined => {
+  if (!ticketUrlDirty.value) {
+    return undefined;
+  }
+  const trimmed = showForm.value.ticketUrl.trim();
+  return trimmed ? trimmed : null;
+};
+
+const resolvePayloadDescription = (): string | null | undefined => {
+  const trimmed = showForm.value.description.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (initialFormDescription.value || descriptionDirty.value) {
+    return null;
+  }
+  return undefined;
+};
+
+const resolveMergeDescription = (): string | null | undefined => {
+  if (!descriptionDirty.value) {
+    return undefined;
+  }
+  const trimmed = showForm.value.description.trim();
+  return trimmed ? trimmed : null;
+};
 
 // VENUES & GENRES CATALOG
 const venues = ref<VenueListItem[]>([]);
 const genres = ref<string[]>([]);
 const genresLoading = ref(true);
+
+const candidateGenreOptions = computed(() => {
+  const current = showForm.value.genre.trim();
+  if (current && !genres.value.includes(current)) {
+    return [current, ...genres.value];
+  }
+  return genres.value;
+});
 
 // TOAST NOTIFICATION
 const toastMessage = ref<{
@@ -1251,22 +1496,68 @@ const loadCandidates = async () => {
   }
 };
 
+const extractTicketUrlFromProvenance = (
+  ticketUrlOrInfo: unknown,
+): { url: string; infoText: string } => {
+  const raw =
+    typeof ticketUrlOrInfo === 'string'
+      ? ticketUrlOrInfo.trim()
+      : typeof (ticketUrlOrInfo as { rawValue?: unknown } | null)?.rawValue ===
+          'string'
+        ? String((ticketUrlOrInfo as { rawValue: string }).rawValue).trim()
+        : '';
+
+  if (!raw) {
+    return { url: '', infoText: '' };
+  }
+
+  const urlMatch = raw.match(/https?:\/\/[^\s<>()]+/i);
+  const url = urlMatch ? urlMatch[0].replace(/[.,;!?)]+$/, '') : '';
+  return {
+    url,
+    infoText: url ? '' : raw,
+  };
+};
+
+const buildExtractedNotesFromProvenance = (
+  prov: Record<string, any>,
+  nonUrlTicketInfo: string,
+): string => {
+  const parts: string[] = [];
+  const doorsRaw = prov.doorsTime?.rawValue?.trim();
+  const startRaw = prov.time?.rawValue?.trim();
+  if (doorsRaw && (!startRaw || doorsRaw !== startRaw)) {
+    parts.push(`Doors ${doorsRaw.slice(0, 5)}`);
+  }
+  if (typeof prov.ticketPrice === 'string' && prov.ticketPrice.trim()) {
+    parts.push(prov.ticketPrice.trim());
+  }
+  if (typeof prov.ageRestriction === 'string' && prov.ageRestriction.trim()) {
+    parts.push(prov.ageRestriction.trim());
+  }
+  if (
+    nonUrlTicketInfo &&
+    !parts.some((part) => part.toLowerCase() === nonUrlTicketInfo.toLowerCase())
+  ) {
+    parts.push(nonUrlTicketInfo);
+  }
+  return parts.join(' · ');
+};
+
 // SELECT CANDIDATE
 const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
   selectedCandidate.value = candidate;
   startTimer();
 
-  // Prefill form from provenance
+  // Prefill form from provenance without fabricating missing dates or times
   const prov = candidate.provenance || {};
   showForm.value.title =
     prov.title?.rawValue ||
     candidate.upload?.originalFilename?.replace(/\.[^.]+$/, '') ||
     '';
   showForm.value.date =
-    prov.date?.rawValue ||
-    candidate.upload?.concertDate?.slice(0, 10) ||
-    new Date().toISOString().slice(0, 10);
-  showForm.value.time = (prov.time?.rawValue || '19:00').slice(0, 5);
+    prov.date?.rawValue || candidate.upload?.concertDate?.slice(0, 10) || '';
+  showForm.value.time = (prov.time?.rawValue || '').slice(0, 5);
   showForm.value.venueId = candidate.suggestedVenueId || '';
   showForm.value.venueName =
     prov.venue?.rawValue || prov.venueExtracted?.rawValue || '';
@@ -1276,14 +1567,24 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
       ? prov.genres[0]?.rawValue
       : (prov.genres as any)?.rawValue);
   showForm.value.genre =
-    extractedGenre || candidate.upload?.genre || genres.value[0] || 'Rock';
-  const extractedTicketUrl =
-    typeof prov.ticketUrlOrInfo?.rawValue === 'string' &&
-    /^https?:\/\//i.test(prov.ticketUrlOrInfo.rawValue.trim())
-      ? prov.ticketUrlOrInfo.rawValue.trim()
-      : '';
-  showForm.value.ticketUrl =
-    candidate.upload?.ticketUrl || extractedTicketUrl || '';
+    extractedGenre?.trim() || candidate.upload?.genre?.trim() || '';
+  const { url: parsedExtractedTicketUrl, infoText: nonUrlTicketInfo } =
+    extractTicketUrlFromProvenance(prov.ticketUrlOrInfo);
+  extractedTicketUrl.value = parsedExtractedTicketUrl;
+  const initialTicketUrl =
+    candidate.upload?.ticketUrl || parsedExtractedTicketUrl || '';
+  showForm.value.ticketUrl = initialTicketUrl;
+  initialFormTicketUrl.value = initialTicketUrl;
+  ticketUrlDirty.value = false;
+  confirmTicketUrlOverwrite.value = false;
+  const initialDescription = buildExtractedNotesFromProvenance(
+    prov,
+    nonUrlTicketInfo,
+  );
+  showForm.value.description = initialDescription;
+  initialFormDescription.value = initialDescription;
+  descriptionDirty.value = false;
+  showForm.value.notes = '';
 
   if (Array.isArray(prov.bands) && prov.bands.length > 0) {
     showForm.value.bandNames = prov.bands
@@ -1341,6 +1642,14 @@ const removeBand = (index: number) => {
 // PUBLISH SHOW (<= 3 CLICK GUARANTEE)
 const publishShow = async () => {
   if (!selectedCandidate.value) return;
+  if (!validateEasternDateTime(showForm.value.date, showForm.value.time)) {
+    showToast(
+      'Validation Error',
+      'Invalid or nonexistent Eastern Time date/time. Please verify against the poster.',
+      'error',
+    );
+    return;
+  }
   actionInProgress.value = true;
   try {
     const token = await getToken();
@@ -1355,8 +1664,9 @@ const publishShow = async () => {
       bandNames: showForm.value.bandNames,
       genreIds: selectedCandidate.value.suggestedGenreIds || [],
       genre: showForm.value.genre || undefined,
-      ticketUrl: showForm.value.ticketUrl.trim() || undefined,
-      notes: showForm.value.notes || undefined,
+      ticketUrl: resolvePayloadTicketUrl(),
+      description: resolvePayloadDescription(),
+      notes: showForm.value.notes.trim() || undefined,
       reviewDurationMs: durationMs,
     });
 
@@ -1382,6 +1692,7 @@ const publishShow = async () => {
 
 // DUPLICATE DECISION HANDLER
 const openDuplicateModal = () => {
+  confirmTicketUrlOverwrite.value = false;
   isDuplicateModalOpen.value = true;
 };
 
@@ -1389,23 +1700,83 @@ const submitDuplicateDecision = async (
   decision: DuplicateDecisionPayload['decision'],
 ) => {
   if (!selectedCandidate.value) return;
+  if (decision === 'publish_separately') {
+    if (
+      !showForm.value.title ||
+      !showForm.value.date ||
+      !showForm.value.time ||
+      !showForm.value.genre
+    ) {
+      showToast(
+        'Validation Error',
+        'Title, date, showtime, and genre are required to publish separately.',
+        'error',
+      );
+      return;
+    }
+    if (!validateEasternDateTime(showForm.value.date, showForm.value.time)) {
+      showToast(
+        'Validation Error',
+        'Invalid or nonexistent Eastern Time date/time.',
+        'error',
+      );
+      return;
+    }
+  }
+  if (decision === 'merge') {
+    if (
+      showForm.value.date?.trim() &&
+      showForm.value.time?.trim() &&
+      !validateEasternDateTime(showForm.value.date, showForm.value.time)
+    ) {
+      showToast(
+        'Validation Error',
+        'Invalid or nonexistent Eastern Time date/time.',
+        'error',
+      );
+      return;
+    }
+    if (
+      mergeRequiresTicketUrlConfirmation.value &&
+      !confirmTicketUrlOverwrite.value
+    ) {
+      showToast(
+        'Confirmation Required',
+        'Please confirm replacing or removing the existing curated concert ticket URL before merging.',
+        'error',
+      );
+      return;
+    }
+  }
   duplicateActionLoading.value = true;
   try {
     const token = await getToken();
     const durationMs = getReviewDurationMs();
+    const isMerge = decision === 'merge';
     await submitAdminDuplicateDecision(token, selectedCandidate.value.id, {
       decision,
       targetConcertId: activeDuplicateConcert.value?.id,
       publishData: {
         title: showForm.value.title,
-        date: showForm.value.date,
-        time: showForm.value.time,
+        date: showForm.value.date || undefined,
+        time: showForm.value.time || undefined,
         venueId: showForm.value.venueId || undefined,
         venueName: showForm.value.venueName || undefined,
         bandIds: selectedCandidate.value.suggestedBandIds || [],
         bandNames: showForm.value.bandNames,
         genreIds: selectedCandidate.value.suggestedGenreIds || [],
         genre: showForm.value.genre || undefined,
+        ticketUrl: isMerge
+          ? resolveMergeTicketUrl()
+          : resolvePayloadTicketUrl(),
+        confirmTicketUrlOverwrite:
+          isMerge && mergeRequiresTicketUrlConfirmation.value
+            ? confirmTicketUrlOverwrite.value
+            : undefined,
+        description: isMerge
+          ? resolveMergeDescription()
+          : resolvePayloadDescription(),
+        notes: showForm.value.notes.trim() || undefined,
         reviewDurationMs: durationMs,
       },
       reviewDurationMs: durationMs,
@@ -1474,14 +1845,26 @@ const getDateWarning = () =>
 
 const getPlainAlertClass = () => {
   if (probableDuplicates.value.length > 0) return 'plain-alert--warning';
-  if (getDateWarning() || !showForm.value.date || !showForm.value.venueId)
+  if (
+    getDateWarning() ||
+    !showForm.value.date ||
+    !showForm.value.time ||
+    !showForm.value.genre ||
+    !showForm.value.venueId
+  )
     return 'plain-alert--info';
   return 'plain-alert--success';
 };
 
 const getPlainAlertIcon = () => {
   if (probableDuplicates.value.length > 0) return '🔍';
-  if (getDateWarning() || !showForm.value.date || !showForm.value.venueId)
+  if (
+    getDateWarning() ||
+    !showForm.value.date ||
+    !showForm.value.time ||
+    !showForm.value.genre ||
+    !showForm.value.venueId
+  )
     return '⚠️';
   return '✓';
 };
@@ -1491,6 +1874,8 @@ const getPlainAlertTitle = () => {
     return 'Possible duplicate concert found in database';
   if (getDateWarning()) return 'Check this date against the poster';
   if (!showForm.value.date) return 'Please verify concert date';
+  if (!showForm.value.time) return 'Please verify concert time';
+  if (!showForm.value.genre) return 'Please select concert genre';
   if (!showForm.value.venueId) return 'Venue not linked to catalog';
   return 'All fields verified cleanly';
 };
@@ -1504,6 +1889,12 @@ const getPlainAlertDesc = () => {
   }
   if (!showForm.value.date) {
     return 'Extracted date needs human confirmation against the original poster.';
+  }
+  if (!showForm.value.time) {
+    return 'No showtime was detected on the poster. Enter the time before publishing.';
+  }
+  if (!showForm.value.genre) {
+    return 'No verified genre was found. Please select a genre before publishing.';
   }
   if (!showForm.value.venueId) {
     return 'Select a matching catalog venue from the dropdown or keep the extracted venue name to create it automatically.';
@@ -1573,11 +1964,15 @@ const reviewMessageType = ref<'success' | 'error'>('success');
 const concertTitleDraft = ref('');
 const concertGenreDraft = ref('');
 const concertDateDraft = ref('');
-const concertTimeDraft = ref('19:00');
+const concertTimeDraft = ref('');
 const concertVenueNameDraft = ref('');
 const concertBandNameDraft = ref('');
 const concertDescriptionDraft = ref('');
 const concertTicketUrlDraft = ref('');
+const initialLegacyTicketUrlDraft = ref('');
+const legacyTicketUrlDirty = ref(false);
+const initialLegacyDescriptionDraft = ref('');
+const legacyDescriptionDirty = ref(false);
 
 const limit = 25;
 const offset = ref(0);
@@ -1686,18 +2081,41 @@ const openPreview = async (upload: AdminConcertUploadListItem) => {
   previewLoading.value = true;
   revokePreviewUrl();
 
+  const linkedStartsAt = upload.concertStartsAt
+    ? formatEasternDateTime(new Date(upload.concertStartsAt))
+    : '';
+
   reviewStatusDraft.value = upload.reviewStatus;
   reviewNotesDraft.value = upload.reviewNotes ?? '';
-  concertTitleDraft.value = defaultTitleFromFilename(upload.originalFilename);
-  concertGenreDraft.value = upload.genre?.trim() || '';
-  concertDateDraft.value = upload.concertDate
-    ? upload.concertDate.slice(0, 10)
+  concertTitleDraft.value =
+    upload.concertTitle?.trim() ||
+    defaultTitleFromFilename(upload.originalFilename);
+  concertGenreDraft.value =
+    upload.concertGenre?.trim() || upload.genre?.trim() || '';
+  concertDateDraft.value = linkedStartsAt
+    ? linkedStartsAt.slice(0, 10)
+    : upload.concertDate
+      ? upload.concertDate.slice(0, 10)
+      : '';
+  concertTimeDraft.value = linkedStartsAt ? linkedStartsAt.slice(11, 16) : '';
+  concertVenueNameDraft.value =
+    upload.concertVenueName?.trim() || upload.venueName || '';
+  concertBandNameDraft.value =
+    upload.concertBandName?.trim() ||
+    upload.bandName ||
+    concertTitleDraft.value;
+  const initialLegacyDescription = upload.concertId
+    ? (upload.concertDescription ?? '')
     : '';
-  concertTimeDraft.value = '19:00';
-  concertVenueNameDraft.value = upload.venueName ?? '';
-  concertBandNameDraft.value = upload.bandName ?? concertTitleDraft.value;
-  concertDescriptionDraft.value = '';
-  concertTicketUrlDraft.value = upload.ticketUrl || '';
+  concertDescriptionDraft.value = initialLegacyDescription;
+  initialLegacyDescriptionDraft.value = initialLegacyDescription;
+  legacyDescriptionDirty.value = false;
+  const initialLegacyTicketUrl = upload.concertId
+    ? (upload.concertTicketUrl ?? '')
+    : (upload.ticketUrl ?? '');
+  concertTicketUrlDraft.value = initialLegacyTicketUrl;
+  initialLegacyTicketUrlDraft.value = initialLegacyTicketUrl;
+  legacyTicketUrlDirty.value = false;
 
   try {
     const token = await getToken();
@@ -1735,13 +2153,40 @@ const setDraftStatus = (status: UploadReviewStatus) => {
   reviewMessage.value = '';
 };
 
-const buildConcertStartsAt = () => {
+const buildConcertStartsAt = (): string | null | undefined => {
   if (!concertDateDraft.value || !concertTimeDraft.value) {
     return undefined;
   }
-  return new Date(
-    `${concertDateDraft.value}T${concertTimeDraft.value}`,
-  ).toISOString();
+  const parsed = validateEasternDateTime(
+    concertDateDraft.value,
+    concertTimeDraft.value,
+  );
+  if (!parsed) {
+    return null;
+  }
+  return parsed.toISOString();
+};
+
+const resolveLegacyTicketUrlPayload = (): string | null | undefined => {
+  const trimmed = concertTicketUrlDraft.value.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (initialLegacyTicketUrlDraft.value || legacyTicketUrlDirty.value) {
+    return null;
+  }
+  return undefined;
+};
+
+const resolveLegacyDescriptionPayload = (): string | null | undefined => {
+  const trimmed = concertDescriptionDraft.value.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (initialLegacyDescriptionDraft.value || legacyDescriptionDirty.value) {
+    return null;
+  }
+  return undefined;
 };
 
 const isSaveDisabled = computed(
@@ -1751,7 +2196,8 @@ const isSaveDisabled = computed(
     (reviewStatusDraft.value === 'approved' &&
       (!concertTitleDraft.value.trim() ||
         !concertDateDraft.value ||
-        !concertTimeDraft.value)),
+        !concertTimeDraft.value ||
+        !concertGenreDraft.value.trim())),
 );
 
 const saveButtonLabel = computed(() => {
@@ -1774,6 +2220,18 @@ const saveReview = async () => {
   const upload = previewUpload.value;
   if (!upload) return;
 
+  let resolvedStartsAt: string | undefined;
+  if (reviewStatusDraft.value === 'approved') {
+    const startsAtResult = buildConcertStartsAt();
+    if (!startsAtResult) {
+      reviewMessageType.value = 'error';
+      reviewMessage.value =
+        'Invalid or nonexistent Eastern Time date/time. Please verify the date and showtime.';
+      return;
+    }
+    resolvedStartsAt = startsAtResult;
+  }
+
   savingId.value = upload.id;
   previewError.value = '';
   reviewMessage.value = '';
@@ -1791,9 +2249,7 @@ const saveReview = async () => {
           ? concertGenreDraft.value.trim()
           : undefined,
       concertStartsAt:
-        reviewStatusDraft.value === 'approved'
-          ? buildConcertStartsAt()
-          : undefined,
+        reviewStatusDraft.value === 'approved' ? resolvedStartsAt : undefined,
       concertVenueName:
         reviewStatusDraft.value === 'approved'
           ? concertVenueNameDraft.value.trim() || undefined
@@ -1804,11 +2260,11 @@ const saveReview = async () => {
           : undefined,
       concertDescription:
         reviewStatusDraft.value === 'approved'
-          ? concertDescriptionDraft.value.trim() || undefined
+          ? resolveLegacyDescriptionPayload()
           : undefined,
       concertTicketUrl:
         reviewStatusDraft.value === 'approved'
-          ? concertTicketUrlDraft.value.trim() || undefined
+          ? resolveLegacyTicketUrlPayload()
           : undefined,
     });
     patchLocalUpload(updated);
@@ -3241,6 +3697,56 @@ onBeforeUnmount(() => {
 
 .admin-uploads__secondary {
   background: var(--surface);
+}
+
+.ticket-url-conflict-box {
+  margin-top: 0.45rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  word-break: break-all;
+}
+
+.duplicate-column__meta {
+  margin-top: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--text-muted, #475569);
+  word-break: break-all;
+}
+
+.duplicate-ticket-conflict-banner {
+  margin: 0.9rem 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.duplicate-ticket-conflict-banner__title {
+  font-weight: 800;
+  font-size: 0.86rem;
+  margin-bottom: 0.3rem;
+}
+
+.duplicate-ticket-conflict-banner__desc {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.duplicate-ticket-conflict-banner__confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 @media (max-width: 980px) {

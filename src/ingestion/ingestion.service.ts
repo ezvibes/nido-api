@@ -46,6 +46,8 @@ import {
   ConcertBandLineup,
   PerformanceRole,
 } from '../apis/concerts/entities/concert-band-lineup.entity';
+import { isValidTicketUrl } from './services/ingestion-publication.service';
+import { parseEasternDateTime } from '../common/concert-time';
 
 @Injectable()
 export class IngestionService {
@@ -449,6 +451,10 @@ export class IngestionService {
       .leftJoinAndSelect('upload.reviewedByUser', 'reviewedByUser')
       .leftJoinAndSelect('upload.venue', 'venue')
       .leftJoinAndSelect('upload.band', 'band')
+      .leftJoinAndSelect('upload.concert', 'concert')
+      .leftJoinAndSelect('concert.venue', 'concertVenue')
+      .leftJoinAndSelect('concert.lineup', 'concertLineup')
+      .leftJoinAndSelect('concertLineup.band', 'concertLineupBand')
       .orderBy('upload.createdAt', 'DESC')
       .take(limit)
       .skip(offset);
@@ -533,6 +539,12 @@ export class IngestionService {
             reviewedByUser: true,
             venue: true,
             band: true,
+            concert: {
+              venue: true,
+              lineup: {
+                band: true,
+              },
+            },
           },
         });
       },
@@ -544,6 +556,14 @@ export class IngestionService {
   private mapAdminConcertUpload(
     upload: ConcertUpload,
   ): AdminConcertUploadListItem {
+    const linkedConcert = upload.concert ?? null;
+    const orderedLineupNames = Array.isArray(linkedConcert?.lineup)
+      ? [...linkedConcert.lineup]
+          .sort((a, b) => (a.performanceOrder ?? 0) - (b.performanceOrder ?? 0))
+          .map((entry) => entry.band?.name?.trim())
+          .filter((name): name is string => Boolean(name))
+      : [];
+
     return {
       id: upload.id,
       storageUri: upload.storageUri,
@@ -578,6 +598,21 @@ export class IngestionService {
       reviewedByUserId: upload.reviewedByUserId,
       reviewedByUserEmail: upload.reviewedByUser?.email,
       concertId: upload.concertId ?? undefined,
+      concertTitle: linkedConcert?.title ?? undefined,
+      concertGenre: linkedConcert?.genre ?? undefined,
+      concertStartsAt: linkedConcert?.startsAt
+        ? new Date(linkedConcert.startsAt).toISOString()
+        : undefined,
+      concertVenueName: linkedConcert?.venue?.name ?? undefined,
+      concertBandName: orderedLineupNames.length
+        ? orderedLineupNames.join(', ')
+        : undefined,
+      concertDescription: linkedConcert
+        ? (linkedConcert.description ?? null)
+        : undefined,
+      concertTicketUrl: linkedConcert
+        ? (linkedConcert.ticketUrl ?? null)
+        : undefined,
     };
   }
 
@@ -596,50 +631,159 @@ export class IngestionService {
       );
     }
 
-    const parsedStartsAt = new Date(startsAt);
-    if (Number.isNaN(parsedStartsAt.getTime())) {
-      throw new BadRequestException('concertStartsAt must be a valid date.');
-    }
+    const parseConcertStartsAt = (rawStartsAt: string): Date => {
+      if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawStartsAt)) {
+        const parsed = new Date(rawStartsAt);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new BadRequestException(
+            'concertStartsAt must be a valid date.',
+          );
+        }
+        const datePrefixMatch = rawStartsAt.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+        if (datePrefixMatch && /Z$/i.test(rawStartsAt)) {
+          const expectedPrefix = `${datePrefixMatch[1]}-${datePrefixMatch[2]}-${datePrefixMatch[3]}`;
+          if (parsed.toISOString().slice(0, 10) !== expectedPrefix) {
+            throw new BadRequestException(
+              `Invalid calendar date in concertStartsAt: ${rawStartsAt}`,
+            );
+          }
+        }
+        return parsed;
+      }
+
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(rawStartsAt)) {
+        const parsedEastern = parseEasternDateTime(rawStartsAt);
+        if (!parsedEastern) {
+          throw new BadRequestException(
+            `Invalid or nonexistent Eastern concert date/time: ${rawStartsAt}`,
+          );
+        }
+        return parsedEastern;
+      }
+
+      throw new BadRequestException(
+        'concertStartsAt must be a valid ISO-8601 timestamp or Eastern local date/time.',
+      );
+    };
+
+    const parsedStartsAt = parseConcertStartsAt(startsAt);
 
     const ownerId = upload.uploadedByUserId ?? reviewedByUserId;
     const existingConcert = upload.concertId
-      ? await concertRepository.findOne({ where: { id: upload.concertId } })
+      ? await concertRepository.findOne({
+          where: { id: upload.concertId },
+          relations: ['venue', 'lineup', 'lineup.band'],
+        })
       : null;
-    const genre = dto.concertGenre?.trim() || 'Live Music';
+    const genre =
+      dto.concertGenre?.trim() ||
+      existingConcert?.genre?.trim() ||
+      upload.genre?.trim();
+    if (!genre) {
+      throw new BadRequestException(
+        'concertGenre is required when approving an upload.',
+      );
+    }
 
+    const requestedVenueName = dto.concertVenueName?.trim();
     const resolvedVenue =
-      upload.venue &&
-      upload.venueId &&
-      dto.concertVenueName?.trim() === upload.venue.name?.trim()
-        ? upload.venue
-        : await this.venueService.findOrCreateByName(
-            dto.concertVenueName?.trim() || 'Venue TBD',
-            upload.city || undefined,
-            upload.state || undefined,
-          );
+      !requestedVenueName && existingConcert?.venue
+        ? existingConcert.venue
+        : requestedVenueName &&
+            existingConcert?.venue &&
+            requestedVenueName === existingConcert.venue.name?.trim()
+          ? existingConcert.venue
+          : upload.venue &&
+              upload.venueId &&
+              requestedVenueName === upload.venue.name?.trim()
+            ? upload.venue
+            : requestedVenueName || !existingConcert?.venueId
+              ? await this.venueService.findOrCreateByName(
+                  requestedVenueName || 'Venue TBD',
+                  upload.city || undefined,
+                  upload.state || undefined,
+                )
+              : null;
 
-    const primaryBandName = dto.concertBandName?.trim() || title;
-    const resolvedBands =
-      upload.band &&
-      upload.bandId &&
-      primaryBandName === upload.band.name?.trim()
-        ? [upload.band]
-        : await this.bandService.findOrCreateManyByName([primaryBandName]);
+    const existingLineupNames = Array.isArray(existingConcert?.lineup)
+      ? [...existingConcert.lineup]
+          .sort((a, b) => (a.performanceOrder ?? 0) - (b.performanceOrder ?? 0))
+          .map((entry) => entry.band?.name?.trim())
+          .filter((name): name is string => Boolean(name))
+      : [];
 
-    const lineup = resolvedBands.map((band, index) => {
-      const cbl = new ConcertBandLineup();
-      if (existingConcert) {
-        cbl.concertId = existingConcert.id;
-      }
-      cbl.bandId = band.id;
-      cbl.band = band;
-      cbl.performanceRole = PerformanceRole.HEADLINER;
-      cbl.performanceOrder = index;
-      return cbl;
-    });
+    const requestedBandNames = dto.concertBandName?.trim()
+      ? dto.concertBandName
+          .split(',')
+          .map((name) => name.trim())
+          .filter(Boolean)
+      : [];
+
+    const shouldUpdateLineup =
+      !existingConcert ||
+      (requestedBandNames.length > 0 &&
+        (existingLineupNames.length === 0 ||
+          requestedBandNames.join(', ').toLowerCase() !==
+            existingLineupNames.join(', ').toLowerCase()));
+
+    let lineup: ConcertBandLineup[] = [];
+    if (shouldUpdateLineup) {
+      const targetBandNames =
+        requestedBandNames.length > 0 ? requestedBandNames : [title];
+      const resolvedBands =
+        targetBandNames.length === 1 &&
+        upload.band &&
+        upload.bandId &&
+        targetBandNames[0] === upload.band.name?.trim()
+          ? [upload.band]
+          : await this.bandService.findOrCreateManyByName(targetBandNames);
+
+      lineup = resolvedBands.map((band, index) => {
+        const cbl = new ConcertBandLineup();
+        if (existingConcert) {
+          cbl.concertId = existingConcert.id;
+        }
+        cbl.bandId = band.id;
+        cbl.band = band;
+        cbl.performanceRole =
+          index === 0 ? PerformanceRole.HEADLINER : PerformanceRole.SUPPORT;
+        cbl.performanceOrder = index;
+        return cbl;
+      });
+    }
+
     const description =
-      dto.concertDescription?.trim() || dto.notes?.trim() || null;
-    const ticketUrl = dto.concertTicketUrl?.trim() || upload.ticketUrl || null;
+      dto.concertDescription === null
+        ? null
+        : dto.concertDescription !== undefined &&
+            dto.concertDescription.trim() !== ''
+          ? dto.concertDescription.trim()
+          : existingConcert
+            ? (existingConcert.description ?? null)
+            : null;
+    let ticketUrl: string | null;
+    if (dto.concertTicketUrl === null) {
+      ticketUrl = null;
+    } else if (
+      dto.concertTicketUrl !== undefined &&
+      dto.concertTicketUrl.trim() !== ''
+    ) {
+      const trimmed = dto.concertTicketUrl.trim();
+      if (!isValidTicketUrl(trimmed)) {
+        throw new BadRequestException(
+          'concertTicketUrl must be a valid HTTP or HTTPS URL',
+        );
+      }
+      ticketUrl = trimmed;
+    } else if (existingConcert) {
+      ticketUrl = existingConcert.ticketUrl ?? null;
+    } else {
+      const fallbackUploadUrl = upload.ticketUrl?.trim();
+      ticketUrl =
+        fallbackUploadUrl && isValidTicketUrl(fallbackUploadUrl)
+          ? fallbackUploadUrl
+          : null;
+    }
 
     if (existingConcert) {
       const updateResult = await concertRepository
@@ -650,8 +794,8 @@ export class IngestionService {
           title,
           genre,
           startsAt: parsedStartsAt,
-          endsAt: null,
-          venueId: resolvedVenue.id,
+          endsAt: existingConcert.endsAt ?? null,
+          venueId: resolvedVenue?.id ?? existingConcert.venueId ?? null,
           description,
           ticketUrl,
           isAdminApproved: true,
@@ -670,11 +814,13 @@ export class IngestionService {
         );
       }
 
-      await concertRepository.manager.delete(ConcertBandLineup, {
-        concertId: existingConcert.id,
-      });
-      if (lineup.length) {
-        await concertRepository.manager.save(ConcertBandLineup, lineup);
+      if (shouldUpdateLineup) {
+        await concertRepository.manager.delete(ConcertBandLineup, {
+          concertId: existingConcert.id,
+        });
+        if (lineup.length) {
+          await concertRepository.manager.save(ConcertBandLineup, lineup);
+        }
       }
 
       return concertRepository.findOneOrFail({

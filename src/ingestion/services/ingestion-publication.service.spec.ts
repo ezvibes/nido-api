@@ -83,6 +83,7 @@ describe('IngestionPublicationService', () => {
         time: '20:00',
         bandIds: ['band-1'],
         genreIds: [],
+        genre: 'Rock',
         reviewDurationMs: 5000,
       },
       1,
@@ -257,6 +258,7 @@ describe('IngestionPublicationService', () => {
           time: '23:00',
           bandIds: ['band-1'],
           genreIds: [],
+          genre: 'Electronic',
           reviewDurationMs: 3100,
         },
         reviewDurationMs: 3100,
@@ -267,5 +269,519 @@ describe('IngestionPublicationService', () => {
     expect(result.status).toBe('published');
     expect(result.publishedConcertId).toBeDefined();
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('should update ticketUrl and description on duplicate merge when intentionally edited', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-1';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-1';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-1';
+    job.concertUpload = {
+      ticketUrl: 'https://upload-fallback.example/tix',
+    } as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing';
+    existingConcert.title = 'Old Title';
+    existingConcert.genre = 'Rock';
+    existingConcert.ticketUrl = null;
+    existingConcert.description = null;
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    const result = await service.handleDuplicateDecision(
+      'cand-merge-1',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing',
+        publishData: {
+          title: 'Merged Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          ticketUrl: 'https://etix.com/merged-show',
+          description: 'Updated public editorial description',
+          notes: 'Doors 19:00 · $15 ADV / $20 DOS',
+          reviewDurationMs: 2500,
+        },
+        reviewDurationMs: 2500,
+      },
+      1,
+    );
+
+    expect(result).toEqual({
+      publishedConcertId: 'concert-existing',
+      status: 'published',
+    });
+    expect(existingConcert.ticketUrl).toBe('https://etix.com/merged-show');
+    expect(existingConcert.description).toBe(
+      'Updated public editorial description',
+    );
+    expect(job.concertUpload.reviewNotes).toBe(
+      'Doors 19:00 · $15 ADV / $20 DOS',
+    );
+  });
+
+  it('should preserve existing concert ticketUrl and description on duplicate merge when ticketUrl is omitted and only automatic notes are present', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-2';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-2';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-2';
+    job.concertUpload = {} as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing-2';
+    existingConcert.title = 'Existing Show';
+    existingConcert.genre = 'Jazz';
+    existingConcert.ticketUrl = 'https://dice.fm/existing-show';
+    existingConcert.description = 'Existing curated description';
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await service.handleDuplicateDecision(
+      'cand-merge-2',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing-2',
+        publishData: {
+          title: 'Existing Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          notes: 'Doors 19:00 · $15 ADV',
+          reviewDurationMs: 1800,
+        },
+        reviewDurationMs: 1800,
+      },
+      1,
+    );
+
+    expect(existingConcert.ticketUrl).toBe('https://dice.fm/existing-show');
+    expect(existingConcert.description).toBe('Existing curated description');
+    expect(job.concertUpload.reviewNotes).toBe('Doors 19:00 · $15 ADV');
+  });
+
+  it('should reject replacing or clearing an existing ticketUrl on duplicate merge without explicit confirmation', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-unconfirmed-url';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-unconfirmed-url';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-unconfirmed-url';
+    job.concertUpload = {} as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing-3';
+    existingConcert.title = 'Existing Show';
+    existingConcert.genre = 'Indie';
+    existingConcert.ticketUrl = 'https://dice.fm/existing-show';
+    existingConcert.description = 'Existing curated description';
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await expect(
+      service.handleDuplicateDecision(
+        'cand-merge-unconfirmed-url',
+        {
+          decision: 'merge',
+          targetConcertId: 'concert-existing-3',
+          publishData: {
+            title: 'Existing Show',
+            date: '2026-11-07',
+            time: '20:00',
+            bandIds: ['band-1'],
+            genreIds: [],
+            ticketUrl: 'https://etix.com/conflicting-url',
+            reviewDurationMs: 1800,
+          },
+          reviewDurationMs: 1800,
+        },
+        1,
+      ),
+    ).rejects.toThrow(
+      'Explicit confirmation is required to replace an existing concert ticket URL during merge.',
+    );
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await expect(
+      service.handleDuplicateDecision(
+        'cand-merge-unconfirmed-url',
+        {
+          decision: 'merge',
+          targetConcertId: 'concert-existing-3',
+          publishData: {
+            title: 'Existing Show',
+            date: '2026-11-07',
+            time: '20:00',
+            bandIds: ['band-1'],
+            genreIds: [],
+            ticketUrl: null,
+            reviewDurationMs: 1800,
+          },
+          reviewDurationMs: 1800,
+        },
+        1,
+      ),
+    ).rejects.toThrow(
+      'Explicit confirmation is required to remove an existing concert ticket URL during merge.',
+    );
+  });
+
+  it('should allow explicitly clearing or replacing ticketUrl on duplicate merge when confirmTicketUrlOverwrite is true', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-clear-url';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-clear-url';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-clear-url';
+    job.concertUpload = {} as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing-3';
+    existingConcert.title = 'Existing Show';
+    existingConcert.genre = 'Indie';
+    existingConcert.ticketUrl = 'https://dice.fm/existing-show';
+    existingConcert.description = 'Existing curated description';
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await service.handleDuplicateDecision(
+      'cand-merge-clear-url',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing-3',
+        publishData: {
+          title: 'Existing Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          ticketUrl: null,
+          confirmTicketUrlOverwrite: true,
+          description: 'Updated public description',
+          notes: 'Private admin merge note',
+          reviewDurationMs: 1800,
+        },
+        reviewDurationMs: 1800,
+      },
+      1,
+    );
+
+    expect(existingConcert.ticketUrl).toBeNull();
+    expect(existingConcert.description).toBe('Updated public description');
+    expect(job.concertUpload.reviewNotes).toBe('Private admin merge note');
+  });
+
+  it('should preserve existing curated multi-band lineup and roles during duplicate merge when lineup is unchanged', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-merge-lineup';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-merge-lineup';
+
+    const job = new IngestionJob();
+    job.id = 'job-merge-lineup';
+    job.concertUpload = {} as any;
+
+    const existingConcert = new Concert();
+    existingConcert.id = 'concert-existing-lineup';
+    existingConcert.title = 'Curated Multi-Band Show';
+    existingConcert.genre = 'Jazz';
+    existingConcert.ticketUrl = 'https://dice.fm/existing-show';
+    existingConcert.lineup = [
+      {
+        bandId: 'band-1',
+        performanceOrder: 0,
+        performanceRole: 'headliner',
+      } as any,
+      {
+        bandId: 'band-2',
+        performanceOrder: 1,
+        performanceRole: 'support',
+      } as any,
+    ];
+
+    const lineupRepo = {
+      delete: jest.fn(),
+      create: jest.fn((x) => x),
+      save: jest.fn(),
+    };
+    const origGetRepository = manager.getRepository.getMockImplementation();
+    manager.getRepository.mockImplementation(((entity: any) => {
+      if (entity?.name === 'ConcertBandLineup') {
+        return lineupRepo;
+      }
+      return origGetRepository ? origGetRepository(entity) : ({} as any);
+    }) as any);
+
+    manager.findOne
+      .mockResolvedValueOnce(candidate)
+      .mockResolvedValueOnce(job)
+      .mockResolvedValueOnce(existingConcert);
+
+    await service.handleDuplicateDecision(
+      'cand-merge-lineup',
+      {
+        decision: 'merge',
+        targetConcertId: 'concert-existing-lineup',
+        publishData: {
+          title: 'Curated Multi-Band Show',
+          bandIds: ['band-1', 'band-2'],
+          genreIds: [],
+          reviewDurationMs: 1200,
+        },
+        reviewDurationMs: 1200,
+      },
+      1,
+    );
+
+    expect(lineupRepo.delete).not.toHaveBeenCalled();
+    expect(lineupRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('should allow explicitly clearing ticketUrl to null on publish without falling back to upload ticketUrl and keep private notes out of public description', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-clear-url';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-clear-url';
+
+    const job = new IngestionJob();
+    job.id = 'job-clear-url';
+    job.concertUpload = {
+      ticketUrl: 'https://bad-submitter-url.example/old',
+    } as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await service.publishCandidate(
+      'cand-clear-url',
+      {
+        title: 'Free Show at the Door',
+        date: '2026-11-07',
+        time: '20:00',
+        bandIds: ['band-1'],
+        genreIds: [],
+        genre: 'Americana',
+        ticketUrl: null,
+        description: 'Free · All Ages',
+        notes: 'Private admin note that must never leak',
+        reviewDurationMs: 2000,
+      },
+      1,
+    );
+
+    expect(manager.getRepository(Concert).create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketUrl: null,
+        genre: 'Americana',
+        description: 'Free · All Ages',
+      }),
+    );
+    expect(job.concertUpload.reviewNotes).toBe(
+      'Private admin note that must never leak',
+    );
+  });
+
+  it('should never populate concert.description from private notes and should ignore invalid non-URL fallback upload ticketUrl', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-private-notes';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-private-notes';
+
+    const job = new IngestionJob();
+    job.id = 'job-private-notes';
+    job.concertUpload = {
+      ticketUrl: 'Free at the door - no link',
+    } as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await service.publishCandidate(
+      'cand-private-notes',
+      {
+        title: 'Free Courtyard Show',
+        date: '2026-07-10',
+        time: '20:00',
+        bandIds: ['band-1'],
+        genreIds: [],
+        genre: 'Jazz',
+        notes: 'Verified poster with venue manager privately',
+        reviewDurationMs: 1500,
+      },
+      1,
+    );
+
+    expect(manager.getRepository(Concert).create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: null,
+        ticketUrl: null,
+        startsAt: new Date('2026-07-11T00:00:00.000Z'), // 20:00 EDT = 00:00Z next day
+      }),
+    );
+    expect(job.concertUpload.reviewNotes).toBe(
+      'Verified poster with venue manager privately',
+    );
+  });
+
+  it('should reject nonexistent DST spring-forward Eastern timestamps and invalid calendar dates', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-bad-dst';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-bad-dst';
+
+    const job = new IngestionJob();
+    job.id = 'job-bad-dst';
+    job.concertUpload = {} as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-bad-dst',
+        {
+          title: 'Spring Forward Gap Show',
+          date: '2026-03-08',
+          time: '02:30',
+          bandIds: ['band-1'],
+          genreIds: [],
+          genre: 'Rock',
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('Invalid or nonexistent Eastern concert date/time');
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-bad-dst',
+        {
+          title: 'Invalid Calendar Date Show',
+          date: '2027-02-30',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          genre: 'Rock',
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('Invalid or nonexistent Eastern concert date/time');
+  });
+
+  it('should reject publish when time is missing (even if doorsTime exists in provenance) instead of fabricating 19:00', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-missing-time';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-missing-time';
+    candidate.provenance = {
+      doorsTime: { rawValue: '19:00', confidence: 0.9 },
+    };
+
+    const job = new IngestionJob();
+    job.id = 'job-missing-time';
+    job.concertUpload = {} as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-missing-time',
+        {
+          title: 'Missing Time Show',
+          date: '2026-11-07',
+          time: '',
+          bandIds: ['band-1'],
+          genreIds: [],
+          genre: 'Rock',
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('Concert date and time are required');
+  });
+
+  it('should reject publish when genre is missing without guessing Live Music', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-missing-genre';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-missing-genre';
+
+    const job = new IngestionJob();
+    job.id = 'job-missing-genre';
+    job.concertUpload = {} as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-missing-genre',
+        {
+          title: 'Missing Genre Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('Genre is required. Please select or verify a genre.');
+  });
+
+  it('should reject publish when ticketUrl is not a valid HTTP or HTTPS URL', async () => {
+    const candidate = new IngestionCandidate();
+    candidate.id = 'cand-invalid-url';
+    candidate.status = 'pending';
+    candidate.ingestionJobId = 'job-invalid-url';
+
+    const job = new IngestionJob();
+    job.id = 'job-invalid-url';
+    job.concertUpload = {} as any;
+
+    manager.findOne.mockResolvedValueOnce(candidate).mockResolvedValueOnce(job);
+
+    await expect(
+      service.publishCandidate(
+        'cand-invalid-url',
+        {
+          title: 'Invalid URL Show',
+          date: '2026-11-07',
+          time: '20:00',
+          bandIds: ['band-1'],
+          genreIds: [],
+          genre: 'Rock',
+          ticketUrl: 'call 919-555-1234 for tickets',
+          reviewDurationMs: 1000,
+        },
+        1,
+      ),
+    ).rejects.toThrow('ticketUrl must be a valid HTTP or HTTPS URL');
   });
 });
