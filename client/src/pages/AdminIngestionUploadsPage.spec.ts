@@ -1129,6 +1129,45 @@ describe('AdminIngestionUploadsPage', () => {
     expect(api.fetchAdminIngestionUploads).toHaveBeenCalledTimes(2);
     expect(wrapper.text()).toContain('approved');
   });
+
+  it('clearly indicates an already-approved upload in All Poster Uploads modal and labels action as Update linked concert', async () => {
+    const approvedUpload = buildUpload({
+      id: 'upload-linked-1',
+      reviewStatus: 'approved',
+      concertId: 'concert-linked-42',
+      concertTitle: 'Linked Pour House Show',
+      concertGenre: 'Jazz',
+      concertStartsAt: '2026-08-10T23:30:00.000Z',
+      concertVenueName: 'The Pour House',
+      concertBandName: 'Doctor S',
+    });
+    const wrapper = await mountWithUpload(approvedUpload);
+
+    await wrapper.get('.admin-uploads__row').trigger('click');
+    await flushPromises();
+
+    const linkedBanner = wrapper.get('.admin-uploads__linked-banner');
+    expect(linkedBanner.text()).toContain('Already approved & published');
+    expect(linkedBanner.text()).toContain('concert-linked-42');
+    expect(wrapper.get('.admin-uploads__primary').text()).toBe(
+      'Update linked concert',
+    );
+
+    const pendingUpload = buildUpload({
+      id: 'upload-pending-1',
+      reviewStatus: 'submitted',
+      genre: 'Jazz',
+    });
+    const pendingWrapper = await mountWithUpload(pendingUpload);
+    await openApprovalForm(pendingWrapper);
+
+    expect(pendingWrapper.find('.admin-uploads__linked-banner').exists()).toBe(
+      false,
+    );
+    expect(pendingWrapper.get('.admin-uploads__primary').text()).toBe(
+      'Approve and publish',
+    );
+  });
 });
 
 function buildCandidate(overrides: Record<string, unknown> = {}) {

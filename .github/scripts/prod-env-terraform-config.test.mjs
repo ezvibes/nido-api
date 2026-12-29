@@ -403,3 +403,65 @@ test('deploy-dev.yml and deploy-prod.yml export all 7 OPS-6 env vars into GITHUB
     }
   }
 });
+
+test('prod.env enables OPS-7.2 Stage A worker pipeline provisioning with async dispatch disabled and deploy-prod.yml reconciles existing queue', () => {
+  assert(existsSync(prodEnvPath), 'prod.env must exist');
+  const { entries } = parseEnvFile(prodEnvPath);
+
+  assert.equal(entries.ENABLE_WORKER_PIPELINE, 'true');
+  assert.equal(entries.INGESTION_ASYNC_DISPATCH_ENABLED, 'false');
+  assert.equal(entries.INGESTION_WORKER_URL, '');
+  assert.equal(entries.INGESTION_WORKER_AUDIENCE, '');
+  assert.equal(entries.WORKER_SERVICE, 'nido-ingestion-worker');
+  assert.equal(
+    entries.WORKER_RUNTIME_SERVICE_ACCOUNT,
+    'nido-api-runtime@nido-api.iam.gserviceaccount.com',
+  );
+  assert.equal(entries.WORKER_CLOUD_RUN_MIN_INSTANCES, '0');
+  assert.equal(entries.CLOUD_TASKS_QUEUE_NAME, 'ingestion-worker-queue');
+  assert.equal(
+    entries.CLOUD_TASKS_INVOKER_SA,
+    'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+  );
+  assert.equal(entries.SUNDAY_SCHEDULER_PAUSED, 'true');
+  assert.equal(entries.RUN_MIGRATIONS, 'false');
+  assert.equal(entries.DB_MIGRATIONS_RUN, 'false');
+
+  const rendered = renderTerraformVars({
+    ...entries,
+    SQL_CONNECTION: `${entries.PROJECT_ID}:${entries.REGION}:${entries.SQL_INSTANCE}`,
+    TERRAFORM_API_IMAGE: `us-east1-docker.pkg.dev/nido-api/nido-api-repo/nido-api@sha256:${'d'.repeat(64)}`,
+  });
+  assert.equal(rendered.enable_worker_pipeline, true);
+  assert.equal(rendered.worker_service_name, 'nido-ingestion-worker');
+  assert.equal(
+    rendered.worker_runtime_service_account,
+    'nido-api-runtime@nido-api.iam.gserviceaccount.com',
+  );
+  assert.equal(rendered.worker_min_instances, 0);
+  assert.equal(rendered.cloud_tasks_queue_name, 'ingestion-worker-queue');
+  assert.equal(
+    rendered.cloud_tasks_invoker_sa,
+    'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+  );
+  assert.equal(rendered.runtime_env.INGESTION_ASYNC_DISPATCH_ENABLED, 'false');
+  assert.equal(rendered.runtime_env.INGESTION_WORKER_URL, '');
+  assert.equal(rendered.runtime_env.INGESTION_WORKER_AUDIENCE, '');
+
+  const prodWorkflow = readFileSync(
+    resolve(repoRoot, '.github/workflows/deploy-prod.yml'),
+    'utf8',
+  );
+  assert(
+    prodWorkflow.includes('google_cloud_tasks_queue.ingestion_worker[0]'),
+    'deploy-prod.yml must check and import existing ingestion-worker-queue into Terraform state',
+  );
+  assert(
+    prodWorkflow.includes('gcloud tasks queues describe'),
+    'deploy-prod.yml must guard queue import with gcloud tasks queues describe',
+  );
+  assert(
+    prodWorkflow.includes('terraform -chdir=terraform import'),
+    'deploy-prod.yml must run idempotent terraform import for existing prod queue',
+  );
+});

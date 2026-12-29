@@ -511,3 +511,19 @@ Copy this template for every training session:
   - Live dev canary testing (`bacon1.jpg`, Dr. Bacon) caught three post-publication UX and state-sync defects that initial first-publish tests missed: stale upload list cache in Tab 2 after Tab 1 publish, raw OCR overwriting approved fields on reopen, and self-matching duplicate detection routing admins into a legitimate `409 Conflict`.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "First-time publish is only half of human-in-the-loop review integrity. Reopening an already-published OCR candidate in Nido now hydrates the canonical concert truth, keeps raw OCR provenance intact for audit, syncs the upload queue immediately, and routes admins cleanly to view or edit the live show without self-duplicate 409 traps."
+
+---
+
+### 🚀 OPS-7.2 Stage A: Provision Prod OCR Worker Pipeline & Reconcile Existing Queue (`ops/prod-ocr-worker-stage-a`)
+
+- **1. Breakthrough (The Concept):**
+  - Provisioning a production async OCR worker safely requires two stages: Stage A creates `nido-ingestion-worker`, reconciles the pre-existing `ingestion-worker-queue` in `us-east1` via idempotent `terraform import`, and wires least-privilege IAM while keeping `INGESTION_ASYNC_DISPATCH_ENABLED=false` until Stage A outputs the exact live worker URL for Stage B activation.
+- **2. Build (The Code):**
+  - Enabled `ENABLE_WORKER_PIPELINE=true` in `.github/deploy/environments/prod.env` while keeping `INGESTION_ASYNC_DISPATCH_ENABLED=false`, `INGESTION_WORKER_URL=`, `INGESTION_WORKER_AUDIENCE=`, `SUNDAY_SCHEDULER_PAUSED=true`, `RUN_MIGRATIONS=false`, and `DB_MIGRATIONS_RUN=false`.
+  - Added an idempotent `google_cloud_tasks_queue.ingestion_worker[0]` state check and `terraform import` step (guarded by `gcloud tasks queues describe`) in `.github/workflows/deploy-prod.yml`, plus worker URL logging after apply so Stage A captures the exact prod worker URL.
+  - Added Stage A coverage in `.github/scripts/prod-env-terraform-config.test.mjs` and `.github/scripts/validate-terraform-plan.test.mjs` confirming the 10-resource prod plan passes `validate-terraform-plan.mjs` without `allow_config_transition`.
+  - Polished the All Poster Uploads modal in `client/src/pages/AdminIngestionUploadsPage.vue` (with regression test in `AdminIngestionUploadsPage.spec.ts`) so already-approved uploads linked to a `concertId` show an **Already approved & published** banner and label the action **Update linked concert** (backed by in-place optimistic-locked updates in `IngestionService.publishApprovedUploadAsConcert`).
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Auditing live Prod GCP before writing Terraform config caught that `projects/nido-api/locations/us-east1/queues/ingestion-worker-queue` already existed (`RUNNING`) outside Terraform state; adding an idempotent `terraform import` guard prevents a `409 AlreadyExists` failure on Stage A apply while keeping subsequent deploys no-op safe.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Zero-surprise production rollouts separate provisioning from traffic cutover. Stage A of Nido's prod OCR worker pipeline reconciles the existing Cloud Tasks queue into Terraform state, provisions a scale-to-zero Cloud Run worker, and keeps async dispatch dark until the live worker URL is verified."

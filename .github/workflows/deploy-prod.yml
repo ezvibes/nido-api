@@ -431,6 +431,23 @@ jobs:
           echo "TF_VARS_FILE=$TF_VARS_FILE" >> "$GITHUB_ENV"
           echo "TF_PLAN_FILE=$TF_PLAN_FILE" >> "$GITHUB_ENV"
 
+          if [ "$ENABLE_WORKER_PIPELINE" = "true" ]; then
+            QUEUE_RESOURCE='google_cloud_tasks_queue.ingestion_worker[0]'
+            QUEUE_NAME="${CLOUD_TASKS_QUEUE_NAME:-ingestion-worker-queue}"
+            QUEUE_LOCATION="${CLOUD_TASKS_QUEUE_LOCATION:-$REGION}"
+            QUEUE_IMPORT_ID="projects/${PROJECT_ID}/locations/${QUEUE_LOCATION}/queues/${QUEUE_NAME}"
+            if ! terraform -chdir=terraform state show "$QUEUE_RESOURCE" >/dev/null 2>&1; then
+              if gcloud tasks queues describe "$QUEUE_NAME" \
+                --project "$PROJECT_ID" \
+                --location "$QUEUE_LOCATION" >/dev/null 2>&1; then
+                echo "Importing existing Cloud Tasks queue into Terraform state: ${QUEUE_IMPORT_ID}"
+                terraform -chdir=terraform import -input=false -lock-timeout=5m \
+                  -var-file="$TF_VARS_FILE" \
+                  "$QUEUE_RESOURCE" "$QUEUE_IMPORT_ID"
+              fi
+            fi
+          fi
+
           terraform -chdir=terraform plan -input=false -lock-timeout=5m \
             -var-file="$TF_VARS_FILE" -out="$TF_PLAN_FILE" >/dev/null
           terraform -chdir=terraform show -json "$TF_PLAN_FILE" |
@@ -478,6 +495,13 @@ jobs:
             --format 'value(status.url)')"
           echo "API_URL=$API_URL" >> "$GITHUB_ENV"
           echo "Cloud Run API URL: $API_URL"
+          if [ "$ENABLE_WORKER_PIPELINE" = "true" ] && [ -n "${WORKER_SERVICE:-}" ]; then
+            WORKER_URL="$(gcloud run services describe "$WORKER_SERVICE" \
+              --project "$PROJECT_ID" \
+              --region "$REGION" \
+              --format 'value(status.url)')"
+            echo "Cloud Run Worker URL: $WORKER_URL"
+          fi
 
       - name: Verify API health and public concerts feed
         env:
