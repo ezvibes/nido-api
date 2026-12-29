@@ -138,11 +138,10 @@
             >
               <div class="queue-item-card__thumb">
                 <img
-                  v-if="cand.upload?.posterUrl"
-                  :src="resolvePosterUrl(cand.upload.posterUrl)"
+                  v-if="getCandidatePosterUrl(cand.upload?.id)"
+                  :src="getCandidatePosterUrl(cand.upload?.id)"
                   alt="Poster preview"
                   loading="lazy"
-                  @error="(e: any) => (e.target.style.display = 'none')"
                 />
                 <div v-else class="queue-item-card__thumb-placeholder">📄</div>
               </div>
@@ -230,7 +229,7 @@
               <div class="poster-visual-panel__bar">
                 <span>Original Poster / Graphic</span>
                 <button
-                  v-if="selectedCandidate.upload?.posterUrl"
+                  v-if="selectedPosterBlobUrl"
                   type="button"
                   class="poster-zoom-btn"
                   @click="openPosterFullscreen"
@@ -240,11 +239,23 @@
               </div>
               <div class="poster-visual-frame">
                 <img
-                  v-if="selectedCandidate.upload?.posterUrl"
-                  :src="resolvePosterUrl(selectedCandidate.upload.posterUrl)"
+                  v-if="selectedPosterBlobUrl"
+                  :src="selectedPosterBlobUrl"
                   class="poster-visual-img"
                   alt="Original concert poster"
                 />
+                <div
+                  v-else-if="selectedPosterLoading"
+                  class="poster-visual-placeholder"
+                >
+                  Loading poster…
+                </div>
+                <div
+                  v-else-if="selectedPosterError"
+                  class="poster-visual-placeholder"
+                >
+                  Unable to load poster preview
+                </div>
                 <div v-else class="poster-visual-placeholder">
                   No visual asset available
                 </div>
@@ -1043,7 +1054,8 @@
       @click="fullscreenPosterOpen = false"
     >
       <img
-        :src="resolvePosterUrl(selectedCandidate?.upload?.posterUrl)"
+        v-if="selectedPosterBlobUrl"
+        :src="selectedPosterBlobUrl"
         class="fullscreen-poster-img"
         alt="Zoomed poster preview"
       />
@@ -1348,7 +1360,6 @@ import {
   type DuplicateDecisionPayload,
 } from '../composables/useApi';
 import { useAuth } from '../composables/useAuth';
-import { resolvePosterUrl } from '../types/concerts';
 import GenreCombobox from '../components/GenreCombobox.vue';
 
 type StatusFilter = 'all' | UploadReviewStatus;
@@ -1401,6 +1412,118 @@ const rejectReasonInput = ref('Not a live music concert event');
 const fullscreenPosterOpen = ref(false);
 const actionInProgress = ref(false);
 const approvedTodayCount = ref(0);
+
+// AUTHENTICATED BLOB URL CACHE FOR SHOW REVIEW QUEUE POSTERS
+const candidatePosterUrls = ref<Record<string, string>>({});
+const candidatePosterLoading = ref<Record<string, boolean>>({});
+const candidatePosterErrors = ref<Record<string, boolean>>({});
+const pendingCandidatePosterFetches = new Map<string, Promise<string | null>>();
+let isComponentUnmounted = false;
+
+const getCandidatePosterUrl = (uploadId?: string | null): string =>
+  uploadId ? candidatePosterUrls.value[uploadId] || '' : '';
+
+const selectedPosterUploadId = computed(
+  () => selectedCandidate.value?.upload?.id || '',
+);
+const selectedPosterBlobUrl = computed(() =>
+  getCandidatePosterUrl(selectedPosterUploadId.value),
+);
+const selectedPosterLoading = computed(() =>
+  Boolean(
+    selectedPosterUploadId.value &&
+    candidatePosterLoading.value[selectedPosterUploadId.value],
+  ),
+);
+const selectedPosterError = computed(() =>
+  Boolean(
+    selectedPosterUploadId.value &&
+    candidatePosterErrors.value[selectedPosterUploadId.value],
+  ),
+);
+
+const revokeCandidatePosterUrls = (keepUploadIds?: Set<string>) => {
+  const nextUrls: Record<string, string> = {};
+  const nextErrors: Record<string, boolean> = {};
+  for (const [uploadId, objectUrl] of Object.entries(
+    candidatePosterUrls.value,
+  )) {
+    if (keepUploadIds?.has(uploadId)) {
+      nextUrls[uploadId] = objectUrl;
+    } else if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+  for (const [uploadId, hasErr] of Object.entries(
+    candidatePosterErrors.value,
+  )) {
+    if (keepUploadIds?.has(uploadId) && hasErr) {
+      nextErrors[uploadId] = true;
+    }
+  }
+  candidatePosterUrls.value = nextUrls;
+  candidatePosterErrors.value = nextErrors;
+};
+
+const ensureCandidatePosterLoaded = async (
+  uploadId?: string | null,
+): Promise<string | null> => {
+  if (!uploadId || isComponentUnmounted) return null;
+  const cached = candidatePosterUrls.value[uploadId];
+  if (cached) return cached;
+
+  const inflight = pendingCandidatePosterFetches.get(uploadId);
+  if (inflight) return inflight;
+
+  candidatePosterLoading.value = {
+    ...candidatePosterLoading.value,
+    [uploadId]: true,
+  };
+  if (candidatePosterErrors.value[uploadId]) {
+    const nextErrors = { ...candidatePosterErrors.value };
+    delete nextErrors[uploadId];
+    candidatePosterErrors.value = nextErrors;
+  }
+
+  const fetchPromise = (async () => {
+    try {
+      const token = await getToken();
+      const blob = await fetchAdminIngestionUploadImageBlob(token, uploadId);
+      const objectUrl = URL.createObjectURL(blob);
+      if (isComponentUnmounted) {
+        URL.revokeObjectURL(objectUrl);
+        return null;
+      }
+      const existing = candidatePosterUrls.value[uploadId];
+      if (existing && existing !== objectUrl) {
+        URL.revokeObjectURL(existing);
+      }
+      candidatePosterUrls.value = {
+        ...candidatePosterUrls.value,
+        [uploadId]: objectUrl,
+      };
+      return objectUrl;
+    } catch {
+      if (!isComponentUnmounted) {
+        candidatePosterErrors.value = {
+          ...candidatePosterErrors.value,
+          [uploadId]: true,
+        };
+      }
+      return null;
+    } finally {
+      pendingCandidatePosterFetches.delete(uploadId);
+      if (!isComponentUnmounted) {
+        const nextLoading = { ...candidatePosterLoading.value };
+        delete nextLoading[uploadId];
+        candidatePosterLoading.value = nextLoading;
+      }
+    }
+  })();
+
+  pendingCandidatePosterFetches.set(uploadId, fetchPromise);
+  return fetchPromise;
+};
 
 // EFFORT TRACKING TIMER
 let reviewStartTime = Date.now();
@@ -1602,6 +1725,15 @@ const loadCandidates = async () => {
     });
     candidates.value = res.items;
     candidateTotal.value = res.total;
+    const activeUploadIds = new Set(
+      res.items
+        .map((c) => c.upload?.id)
+        .filter((id): id is string => Boolean(id)),
+    );
+    revokeCandidatePosterUrls(activeUploadIds);
+    for (const uploadId of activeUploadIds) {
+      void ensureCandidatePosterLoaded(uploadId);
+    }
     if (candidates.value.length > 0) {
       if (
         !selectedCandidate.value ||
@@ -1671,6 +1803,126 @@ const buildExtractedNotesFromProvenance = (
   return parts.join(' · ');
 };
 
+const normalizeActToken = (value: string): string =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+const extractProvenanceString = (field: unknown): string => {
+  if (typeof field === 'string') return field.trim();
+  if (field && typeof field === 'object') {
+    const obj = field as { rawValue?: unknown; name?: unknown };
+    if (typeof obj.rawValue === 'string') return obj.rawValue.trim();
+    if (typeof obj.name === 'string') return obj.name.trim();
+  }
+  return '';
+};
+
+const extractLineupNamesFromProvenance = (
+  prov: Record<string, any>,
+): string[] => {
+  const collected: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (name: string) => {
+    const cleaned = name.trim();
+    const key = normalizeActToken(cleaned);
+    if (cleaned && key && !seen.has(key)) {
+      seen.add(key);
+      collected.push(cleaned);
+    }
+  };
+
+  if (Array.isArray(prov.bands) && prov.bands.length > 0) {
+    for (const b of prov.bands) {
+      pushUnique(extractProvenanceString(b));
+    }
+  } else if (
+    Array.isArray(prov.performerLineup?.normalizedValue) &&
+    prov.performerLineup.normalizedValue.length > 0
+  ) {
+    const entries = [...prov.performerLineup.normalizedValue];
+    entries.sort((a: any, b: any) => {
+      const aHead = a?.isHeadliner ? 0 : 1;
+      const bHead = b?.isHeadliner ? 0 : 1;
+      return aHead - bHead;
+    });
+    for (const b of entries) {
+      pushUnique(extractProvenanceString(b));
+    }
+  } else if (
+    typeof prov.performerLineup?.rawValue === 'string' &&
+    prov.performerLineup.rawValue.trim()
+  ) {
+    for (const b of prov.performerLineup.rawValue.split(',')) {
+      pushUnique(b);
+    }
+  }
+
+  const headliner = extractProvenanceString(prov.headliner);
+  if (headliner) {
+    const key = normalizeActToken(headliner);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      collected.unshift(headliner);
+    }
+  }
+
+  if (Array.isArray(prov.supportingActs)) {
+    for (const act of prov.supportingActs) {
+      pushUnique(extractProvenanceString(act));
+    }
+  }
+
+  return collected;
+};
+
+const resolveCandidatePrefillTitle = (
+  candidate: AdminIngestionCandidateListItem,
+  prov: Record<string, any>,
+  extractedBandNames: string[],
+): string => {
+  const rawTitle =
+    extractProvenanceString(prov.title) ||
+    extractProvenanceString(prov.eventName);
+  const fallbackFilename =
+    candidate.upload?.originalFilename?.replace(/\.[^.]+$/, '') || '';
+
+  if (
+    candidate.status !== 'published' &&
+    extractedBandNames.length > 1 &&
+    !prov.isFestival
+  ) {
+    if (!rawTitle) {
+      return extractedBandNames.join(', ');
+    }
+    const normalizedTitle = normalizeActToken(rawTitle);
+    const hasMissingAct = extractedBandNames.some((band) => {
+      const token = normalizeActToken(band);
+      return token && !normalizedTitle.includes(token);
+    });
+    if (hasMissingAct) {
+      const bandTokenSet = new Set(
+        extractedBandNames
+          .map((band) => normalizeActToken(band))
+          .filter(Boolean),
+      );
+      const titleParts = rawTitle
+        .split(',')
+        .map((part) => normalizeActToken(part))
+        .filter(Boolean);
+      const titleIsHeadlinerOrLineupSubset =
+        titleParts.length > 0 &&
+        titleParts.every((part) => bandTokenSet.has(part));
+      if (titleIsHeadlinerOrLineupSubset) {
+        return extractedBandNames.join(', ');
+      }
+    }
+  }
+
+  return rawTitle || extractedBandNames.join(', ') || fallbackFilename;
+};
+
 // SELECT CANDIDATE
 const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
   selectedCandidate.value = candidate;
@@ -1678,12 +1930,18 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
   probableDuplicates.value = [];
   startTimer();
 
+  if (candidate.upload?.id) {
+    void ensureCandidatePosterLoaded(candidate.upload.id);
+  }
+
   // Prefill form from provenance without fabricating missing dates or times
   const prov = candidate.provenance || {};
-  showForm.value.title =
-    prov.title?.rawValue ||
-    candidate.upload?.originalFilename?.replace(/\.[^.]+$/, '') ||
-    '';
+  const extractedBandNames = extractLineupNamesFromProvenance(prov);
+  showForm.value.title = resolveCandidatePrefillTitle(
+    candidate,
+    prov,
+    extractedBandNames,
+  );
   showForm.value.date =
     prov.date?.rawValue || candidate.upload?.concertDate?.slice(0, 10) || '';
   showForm.value.time = (prov.time?.rawValue || '').slice(0, 5);
@@ -1718,29 +1976,8 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
       ? prov.reviewAudit.reviewNotes
       : '';
 
-  if (Array.isArray(prov.bands) && prov.bands.length > 0) {
-    showForm.value.bandNames = prov.bands
-      .map((b: any) => (typeof b === 'string' ? b : b.rawValue || ''))
-      .filter(Boolean);
-  } else if (
-    Array.isArray(prov.performerLineup?.normalizedValue) &&
-    prov.performerLineup.normalizedValue.length > 0
-  ) {
-    showForm.value.bandNames = prov.performerLineup.normalizedValue
-      .map((b: any) =>
-        typeof b === 'string'
-          ? b.trim()
-          : String(b?.name || b?.rawValue || '').trim(),
-      )
-      .filter(Boolean);
-  } else if (
-    typeof prov.performerLineup?.rawValue === 'string' &&
-    prov.performerLineup.rawValue.trim()
-  ) {
-    showForm.value.bandNames = prov.performerLineup.rawValue
-      .split(',')
-      .map((b: string) => b.trim())
-      .filter(Boolean);
+  if (extractedBandNames.length > 0) {
+    showForm.value.bandNames = extractedBandNames;
   } else if (showForm.value.title) {
     showForm.value.bandNames = [showForm.value.title];
   } else {
@@ -1766,6 +2003,11 @@ const selectCandidate = async (candidate: AdminIngestionCandidateListItem) => {
           ...detail.candidate,
           upload: detail.upload ?? candidate.upload,
         };
+      }
+
+      const detailUploadId = detail.upload?.id ?? candidate.upload?.id;
+      if (detailUploadId) {
+        void ensureCandidatePosterLoaded(detailUploadId);
       }
 
       publishedConcert.value = detail.publishedConcert ?? null;
@@ -2036,6 +2278,9 @@ const confirmRejectCandidate = async () => {
 };
 
 const openPosterFullscreen = () => {
+  if (selectedPosterUploadId.value && !selectedPosterBlobUrl.value) {
+    void ensureCandidatePosterLoaded(selectedPosterUploadId.value);
+  }
   fullscreenPosterOpen.value = true;
 };
 
@@ -2526,8 +2771,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isComponentUnmounted = true;
   document.removeEventListener('keydown', handleKeydown);
   revokePreviewUrl();
+  revokeCandidatePosterUrls();
+  pendingCandidatePosterFetches.clear();
   if (timerInterval) clearInterval(timerInterval);
   if (toastTimeout) clearTimeout(toastTimeout);
 });

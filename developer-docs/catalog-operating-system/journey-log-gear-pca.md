@@ -542,3 +542,18 @@ Copy this template for every training session:
   - Cross-checking `IngestionTasksDispatcherService` against `dev.env` and `prod.env.example` confirmed that `INGESTION_WORKER_URL` is POSTed verbatim by Cloud Tasks and must include `/internal/ingestion/process-job`, whereas `INGESTION_WORKER_AUDIENCE` stays at the bare Cloud Run origin for OIDC token verification.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Stage B flips the switch on Nido's production async OCR pipeline: Cloud Tasks now dispatches poster extraction jobs directly to the verified Cloud Run worker with OIDC auth, guarded by deterministic Terraform plan tests and zero database migrations."
+
+---
+
+### 🖼️ Issue #297: Show Review Queue Authenticated Poster Previews & Lineup Title Prefill (`fix/issue-297-show-review-poster-preview`)
+
+- **1. Breakthrough (The Concept):**
+  - Keeping unapproved poster uploads private on the public `/ingestion/uploads/:id/image` endpoint means admin review surfaces must never bind raw public image URLs to `<img :src>`. Fetching poster assets through the authenticated `/admin/ingestion/uploads/:id/image` endpoint into a per-`uploadId` cached Blob URL map gives reviewers instant thumbnails, main previews, and full-size inspection with zero backend auth weakening and zero object-URL leaks.
+- **2. Build (The Code):**
+  - Updated `client/src/pages/AdminIngestionUploadsPage.vue` so Show Review Queue thumbnails, the main `Original Poster / Graphic` preview, and the `View Full Size` lightbox modal all render authenticated Blob URLs via `fetchAdminIngestionUploadImageBlob`, with in-flight deduplication, per-`uploadId` caching across candidate switches, stale Blob pruning on queue refresh, and `URL.revokeObjectURL` cleanup on unmount.
+  - Updated `selectCandidate` in `client/src/pages/AdminIngestionUploadsPage.vue` to expand pending candidate `Show / Concert Title` prefills cleanly to comma-separated `Headliner, Opener 1, Opener 2` when extracted supporting acts/lineup were omitted from a headliner-only title, without using `w/` or `with` and without affecting published candidate hydration from `publishedConcert.title`.
+  - Added focused Vitest regression coverage in `client/src/pages/AdminIngestionUploadsPage.spec.ts` verifying authenticated Blob URL loading, caching, stale pruning, unmount revocation, and comma-separated lineup title prefill.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - During the live Prod OCR canary (`nido-api-00009-ll8`), pending uploads correctly returned `401 Unauthorized` on `/ingestion/uploads/:id/image` until published; switching the Show Review Queue to authenticated Blob URLs preserves that privacy boundary while fixing reviewer visibility before approval.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Private-by-default uploads shouldn't break admin review UX. Nido's Show Review Queue now loads pending concert posters through authenticated Blob URLs with automatic object-URL cleanup—keeping unapproved media locked down while reviewers verify showtimes and lineups before publishing."

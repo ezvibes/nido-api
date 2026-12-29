@@ -1168,6 +1168,239 @@ describe('AdminIngestionUploadsPage', () => {
       'Approve and publish',
     );
   });
+
+  it('loads Show Review Queue thumbnails, main preview, and fullscreen modal via authenticated admin Blob URLs with caching and cleanup', async () => {
+    const createObjectUrlMock = vi
+      .fn()
+      .mockReturnValueOnce('blob:pending-poster-1')
+      .mockReturnValueOnce('blob:pending-poster-2');
+    const revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: createObjectUrlMock,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: revokeObjectUrlMock,
+    });
+
+    const cand1 = buildCandidate({
+      id: 'cand-pending-1',
+      upload: {
+        id: 'upload-pending-1',
+        originalFilename: 'big-something-w-65-north-pickers.jpeg',
+        city: 'Raleigh',
+        state: 'NC',
+        createdAt: '2026-12-29T21:50:00.000Z',
+        posterUrl: '/ingestion/uploads/upload-pending-1/image',
+      },
+    });
+    const cand2 = buildCandidate({
+      id: 'cand-pending-2',
+      provenance: {
+        title: { rawValue: 'Late Night Funk', confidence: 0.95 },
+        date: { rawValue: '2026-12-31', confidence: 0.95 },
+        time: { rawValue: '21:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'Lincoln Theatre', confidence: 0.9 },
+        genres: { rawValue: 'Jazz', confidence: 0.9 },
+      },
+      upload: {
+        id: 'upload-pending-2',
+        originalFilename: 'late-night-funk.jpeg',
+        city: 'Raleigh',
+        state: 'NC',
+        createdAt: '2026-12-29T21:55:00.000Z',
+        posterUrl: '/ingestion/uploads/upload-pending-2/image',
+      },
+    });
+
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 2,
+      items: [cand1, cand2],
+    });
+    api.fetchAdminIngestionCandidate.mockImplementation(
+      async (_token: string, id: string) => ({
+        candidate: id === 'cand-pending-2' ? cand2 : cand1,
+        probableDuplicates: [],
+      }),
+    );
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    // Authenticated admin blob fetcher was called once per unique uploadId
+    expect(api.fetchAdminIngestionUploadImageBlob).toHaveBeenCalledTimes(2);
+    expect(api.fetchAdminIngestionUploadImageBlob).toHaveBeenCalledWith(
+      'firebase-token',
+      'upload-pending-1',
+    );
+    expect(api.fetchAdminIngestionUploadImageBlob).toHaveBeenCalledWith(
+      'firebase-token',
+      'upload-pending-2',
+    );
+
+    // Queue thumbnails bind authenticated Blob URLs, never raw /ingestion/uploads/:id/image
+    const thumbImgs = wrapper.findAll<HTMLImageElement>(
+      '.queue-item-card__thumb img',
+    );
+    expect(thumbImgs).toHaveLength(2);
+    expect(thumbImgs[0]?.attributes('src')).toBe('blob:pending-poster-1');
+    expect(thumbImgs[1]?.attributes('src')).toBe('blob:pending-poster-2');
+    for (const img of wrapper.findAll('img')) {
+      expect(img.attributes('src')).not.toContain('/ingestion/uploads/');
+    }
+
+    // Main poster preview binds authenticated Blob URL
+    expect(wrapper.get('.poster-visual-img').attributes('src')).toBe(
+      'blob:pending-poster-1',
+    );
+
+    // View Full Size opens lightbox with authenticated Blob URL
+    await wrapper.get('.poster-zoom-btn').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.fullscreen-poster-img').attributes('src')).toBe(
+      'blob:pending-poster-1',
+    );
+    await wrapper.get('.fullscreen-poster-close').trigger('click');
+
+    // Switching candidates uses cached Blob URLs without re-fetching
+    const cards = wrapper.findAll('.queue-item-card');
+    await cards[1]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.poster-visual-img').attributes('src')).toBe(
+      'blob:pending-poster-2',
+    );
+    await cards[0]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.poster-visual-img').attributes('src')).toBe(
+      'blob:pending-poster-1',
+    );
+    expect(api.fetchAdminIngestionUploadImageBlob).toHaveBeenCalledTimes(2);
+
+    // Refreshing queue with only cand2 revokes stale blob:pending-poster-1 while retaining blob:pending-poster-2
+    api.fetchAdminIngestionCandidates.mockResolvedValueOnce({
+      total: 1,
+      items: [cand2],
+    });
+    await wrapper.get('.review-queue__controls .admin-uploads__refresh').trigger('click');
+    await flushPromises();
+    expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:pending-poster-1');
+    expect(revokeObjectUrlMock).not.toHaveBeenCalledWith(
+      'blob:pending-poster-2',
+    );
+
+    // Unmounting revokes remaining Blob URL cleanly
+    wrapper.unmount();
+    expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:pending-poster-2');
+  });
+
+  it('prefills Show / Concert Title as comma-separated lineup when pending candidate title is truncated to headliner, without affecting published candidate hydration', async () => {
+    const pendingTruncated = buildCandidate({
+      id: 'cand-big-something',
+      status: 'pending',
+      provenance: {
+        title: { rawValue: 'Big Something', confidence: 0.95 },
+        date: { rawValue: '2026-12-30', confidence: 0.95 },
+        time: { rawValue: '20:00:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'Lincoln Theatre', confidence: 0.92 },
+        primaryGenre: { rawValue: 'Jazz', confidence: 0.9 },
+        performerLineup: {
+          rawValue: 'Big Something, 65 North Pickers, The Vibe Trio',
+          normalizedValue: [
+            { name: 'Big Something', isHeadliner: true },
+            { name: '65 North Pickers', isHeadliner: false },
+            { name: 'The Vibe Trio', isHeadliner: false },
+          ],
+        },
+      },
+    });
+    const pendingSupportingActsOnly = buildCandidate({
+      id: 'cand-supporting-acts',
+      status: 'pending',
+      provenance: {
+        headliner: 'Big Something',
+        supportingActs: ['65 North Pickers'],
+        date: { rawValue: '2026-12-30', confidence: 0.95 },
+        time: { rawValue: '20:00:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'Lincoln Theatre', confidence: 0.92 },
+        primaryGenre: { rawValue: 'Jazz', confidence: 0.9 },
+      },
+    });
+    const publishedCand = buildCandidate({
+      id: 'cand-published-keep-title',
+      status: 'published',
+      publishedConcertId: 'concert-pub-297',
+      provenance: {
+        title: { rawValue: 'Big Something', confidence: 0.95 },
+        date: { rawValue: '2026-12-30', confidence: 0.95 },
+        time: { rawValue: '20:00:00', confidence: 0.9 },
+        venueExtracted: { rawValue: 'Lincoln Theatre', confidence: 0.92 },
+        primaryGenre: { rawValue: 'Jazz', confidence: 0.9 },
+        performerLineup: {
+          rawValue: 'Big Something, 65 North Pickers',
+          normalizedValue: [
+            { name: 'Big Something', isHeadliner: true },
+            { name: '65 North Pickers', isHeadliner: false },
+          ],
+        },
+      },
+    });
+
+    api.fetchAdminIngestionCandidates.mockResolvedValue({
+      total: 3,
+      items: [pendingTruncated, pendingSupportingActsOnly, publishedCand],
+    });
+    api.fetchAdminIngestionCandidate.mockImplementation(
+      async (_token: string, id: string) => {
+        if (id === 'cand-published-keep-title') {
+          return {
+            candidate: publishedCand,
+            probableDuplicates: [],
+            publishedConcert: {
+              id: 'concert-pub-297',
+              slug: '2026-12-30-big-something',
+              title: 'Big Something',
+              genre: 'Jazz',
+              startsAt: '2026-12-31T01:00:00.000Z',
+              venueId: 'venue-1',
+              venueName: 'Lincoln Theatre',
+              lineupNames: ['Big Something', '65 North Pickers'],
+              isAdminApproved: true,
+            },
+          };
+        }
+        return {
+          candidate:
+            id === 'cand-supporting-acts'
+              ? pendingSupportingActsOnly
+              : pendingTruncated,
+          probableDuplicates: [],
+        };
+      },
+    );
+
+    const wrapper = mount(AdminIngestionUploadsPage);
+    await flushPromises();
+
+    // 1. Truncated headliner-only title expands cleanly to comma-separated lineup (no w/ or with)
+    const getTitleInputValue = () =>
+      wrapper.findAll<HTMLInputElement>('.show-editor-input')[0]!.element.value;
+    expect(getTitleInputValue()).toBe(
+      'Big Something, 65 North Pickers, The Vibe Trio',
+    );
+    expect(getTitleInputValue()).not.toMatch(/\b(w\/|with)\b/i);
+
+    // 2. Explicit headliner + supportingActs without raw title prefills clean comma-separated lineup
+    const cards = wrapper.findAll('.queue-item-card');
+    await cards[1]!.trigger('click');
+    await flushPromises();
+    expect(getTitleInputValue()).toBe('Big Something, 65 North Pickers');
+
+    // 3. Published candidate keeps canonical publishedConcert.title untouched
+    await cards[2]!.trigger('click');
+    await flushPromises();
+    expect(getTitleInputValue()).toBe('Big Something');
+  });
 });
 
 function buildCandidate(overrides: Record<string, unknown> = {}) {
