@@ -527,3 +527,18 @@ Copy this template for every training session:
   - Auditing live Prod GCP before writing Terraform config caught that `projects/nido-api/locations/us-east1/queues/ingestion-worker-queue` already existed (`RUNNING`) outside Terraform state; adding an idempotent `terraform import` guard prevents a `409 AlreadyExists` failure on Stage A apply while keeping subsequent deploys no-op safe.
 - **4. Broadcast (Content Hook for LinkedIn / X):**
   > "Zero-surprise production rollouts separate provisioning from traffic cutover. Stage A of Nido's prod OCR worker pipeline reconciles the existing Cloud Tasks queue into Terraform state, provisions a scale-to-zero Cloud Run worker, and keeps async dispatch dark until the live worker URL is verified."
+
+---
+
+### 🚀 OPS-7.2 Stage B: Activate Prod Asynchronous OCR Dispatch (`ops/prod-ocr-worker-stage-b`)
+
+- **1. Breakthrough (The Concept):**
+  - Completing the two-stage prod OCR rollout flips `INGESTION_ASYNC_DISPATCH_ENABLED=true` only after Stage A proves the live `nido-ingestion-worker` URL, keeping the endpoint contract (`INGESTION_WORKER_URL` with `/internal/ingestion/process-job` vs bare-origin `INGESTION_WORKER_AUDIENCE`) consistent with `dev.env` and `IngestionTasksDispatcherService`.
+- **2. Build (The Code):**
+  - Updated `.github/deploy/environments/prod.env` to enable `INGESTION_ASYNC_DISPATCH_ENABLED=true` with `INGESTION_WORKER_URL=https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app/internal/ingestion/process-job` and `INGESTION_WORKER_AUDIENCE=https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app`, while preserving `SUNDAY_SCHEDULER_PAUSED=true`, `RUN_MIGRATIONS=false`, and `DB_MIGRATIONS_RUN=false`.
+  - Updated `.github/scripts/prod-env-terraform-config.test.mjs` to assert Stage B prod values and rendered Terraform runtime env vars.
+  - Added a focused Stage B transition test in `.github/scripts/validate-terraform-plan.test.mjs` proving `validate-terraform-plan.mjs` accepts updating `INGESTION_ASYNC_DISPATCH_ENABLED`, `INGESTION_WORKER_URL`, and `INGESTION_WORKER_AUDIENCE` on `nido_api` and `nido_worker[0]` without `allow_config_transition=true`, while still rejecting unapproved env drift.
+- **3. Boundary / Bug (The Real-World Lesson):**
+  - Cross-checking `IngestionTasksDispatcherService` against `dev.env` and `prod.env.example` confirmed that `INGESTION_WORKER_URL` is POSTed verbatim by Cloud Tasks and must include `/internal/ingestion/process-job`, whereas `INGESTION_WORKER_AUDIENCE` stays at the bare Cloud Run origin for OIDC token verification.
+- **4. Broadcast (Content Hook for LinkedIn / X):**
+  > "Stage B flips the switch on Nido's production async OCR pipeline: Cloud Tasks now dispatches poster extraction jobs directly to the verified Cloud Run worker with OIDC auth, guarded by deterministic Terraform plan tests and zero database migrations."

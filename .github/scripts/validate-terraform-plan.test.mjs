@@ -957,3 +957,107 @@ test('accepts OPS-7.2 Stage A prod plan (worker create + imported queue update +
     /Planned worker service image differs from the built digest/,
   );
 });
+
+test('accepts OPS-7.2 Stage B prod plan (activating INGESTION_ASYNC_DISPATCH_ENABLED, INGESTION_WORKER_URL, and INGESTION_WORKER_AUDIENCE) without allowConfigTransition (#260, #288)', () => {
+  const prodStageAEnv = [
+    { name: 'INGESTION_ASYNC_DISPATCH_ENABLED', value: 'false' },
+    {
+      name: 'CLOUD_TASKS_QUEUE_PATH',
+      value:
+        'projects/nido-api/locations/us-east1/queues/ingestion-worker-queue',
+    },
+    { name: 'INGESTION_WORKER_URL', value: '' },
+    { name: 'INGESTION_WORKER_AUDIENCE', value: '' },
+    {
+      name: 'CLOUD_TASKS_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    { name: 'OPS_ARTIFACTS_BUCKET', value: 'nido-api-ops-artifacts-prod' },
+    {
+      name: 'SCHEDULER_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    {
+      name: 'SCHEDULER_OIDC_AUDIENCE',
+      value: 'https://nido-api-j6rae2qnpa-ue.a.run.app',
+    },
+  ];
+
+  const prodStageBEnv = [
+    { name: 'INGESTION_ASYNC_DISPATCH_ENABLED', value: 'true' },
+    {
+      name: 'CLOUD_TASKS_QUEUE_PATH',
+      value:
+        'projects/nido-api/locations/us-east1/queues/ingestion-worker-queue',
+    },
+    {
+      name: 'INGESTION_WORKER_URL',
+      value:
+        'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app/internal/ingestion/process-job',
+    },
+    {
+      name: 'INGESTION_WORKER_AUDIENCE',
+      value: 'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app',
+    },
+    {
+      name: 'CLOUD_TASKS_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    { name: 'OPS_ARTIFACTS_BUCKET', value: 'nido-api-ops-artifacts-prod' },
+    {
+      name: 'SCHEDULER_INVOKER_SA',
+      value: 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
+    },
+    {
+      name: 'SCHEDULER_OIDC_AUDIENCE',
+      value: 'https://nido-api-j6rae2qnpa-ue.a.run.app',
+    },
+  ];
+
+  const stageBPlan = {
+    resource_changes: [
+      {
+        address: 'google_cloud_run_v2_service.nido_api',
+        change: {
+          actions: ['update'],
+          before: service(oldImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+          after: service(newImage, 'INGRESS_TRAFFIC_ALL', prodStageBEnv),
+        },
+      },
+      {
+        address: 'google_cloud_run_v2_service.nido_worker[0]',
+        change: {
+          actions: ['update'],
+          before: service(oldImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+          after: service(newImage, 'INGRESS_TRAFFIC_ALL', prodStageBEnv),
+        },
+      },
+    ],
+  };
+
+  assert.doesNotThrow(() => validateTerraformPlan(stageBPlan, newImage));
+
+  // Still rejects unrelated unapproved env drift on nido_api when allowConfigTransition is false
+  assert.throws(
+    () =>
+      validateTerraformPlan(
+        {
+          resource_changes: [
+            {
+              address: 'google_cloud_run_v2_service.nido_api',
+              change: {
+                actions: ['update'],
+                before: service(oldImage, 'INGRESS_TRAFFIC_ALL', prodStageAEnv),
+                after: service(newImage, 'INGRESS_TRAFFIC_ALL', [
+                  ...prodStageBEnv,
+                  { name: 'UNAPPROVED_DRIFT_VAR', value: 'true' },
+                ]),
+              },
+            },
+          ],
+        },
+        newImage,
+      ),
+    /Plan changes API service Cloud Run settings besides the release image/,
+  );
+});

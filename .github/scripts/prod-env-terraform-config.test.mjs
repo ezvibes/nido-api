@@ -404,14 +404,20 @@ test('deploy-dev.yml and deploy-prod.yml export all 7 OPS-6 env vars into GITHUB
   }
 });
 
-test('prod.env enables OPS-7.2 Stage A worker pipeline provisioning with async dispatch disabled and deploy-prod.yml reconciles existing queue', () => {
+test('prod.env enables OPS-7.2 Stage B async OCR dispatch with verified prod worker URL and deploy-prod.yml reconciles existing queue', () => {
   assert(existsSync(prodEnvPath), 'prod.env must exist');
   const { entries } = parseEnvFile(prodEnvPath);
 
   assert.equal(entries.ENABLE_WORKER_PIPELINE, 'true');
-  assert.equal(entries.INGESTION_ASYNC_DISPATCH_ENABLED, 'false');
-  assert.equal(entries.INGESTION_WORKER_URL, '');
-  assert.equal(entries.INGESTION_WORKER_AUDIENCE, '');
+  assert.equal(entries.INGESTION_ASYNC_DISPATCH_ENABLED, 'true');
+  assert.equal(
+    entries.INGESTION_WORKER_URL,
+    'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app/internal/ingestion/process-job',
+  );
+  assert.equal(
+    entries.INGESTION_WORKER_AUDIENCE,
+    'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app',
+  );
   assert.equal(entries.WORKER_SERVICE, 'nido-ingestion-worker');
   assert.equal(
     entries.WORKER_RUNTIME_SERVICE_ACCOUNT,
@@ -444,9 +450,15 @@ test('prod.env enables OPS-7.2 Stage A worker pipeline provisioning with async d
     rendered.cloud_tasks_invoker_sa,
     'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com',
   );
-  assert.equal(rendered.runtime_env.INGESTION_ASYNC_DISPATCH_ENABLED, 'false');
-  assert.equal(rendered.runtime_env.INGESTION_WORKER_URL, '');
-  assert.equal(rendered.runtime_env.INGESTION_WORKER_AUDIENCE, '');
+  assert.equal(rendered.runtime_env.INGESTION_ASYNC_DISPATCH_ENABLED, 'true');
+  assert.equal(
+    rendered.runtime_env.INGESTION_WORKER_URL,
+    'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app/internal/ingestion/process-job',
+  );
+  assert.equal(
+    rendered.runtime_env.INGESTION_WORKER_AUDIENCE,
+    'https://nido-ingestion-worker-j6rae2qnpa-ue.a.run.app',
+  );
 
   const prodWorkflow = readFileSync(
     resolve(repoRoot, '.github/workflows/deploy-prod.yml'),
