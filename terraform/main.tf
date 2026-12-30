@@ -262,6 +262,14 @@ resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
   member   = "serviceAccount:${var.cloud_tasks_invoker_sa}"
 }
 
+# IAM Boundary: API runtime service account can actAs the Cloud Tasks invoker SA to attach OIDC tokens
+resource "google_service_account_iam_member" "worker_tasks_act_as" {
+  count              = var.enable_worker_pipeline ? 1 : 0
+  service_account_id = "projects/${var.project_id}/serviceAccounts/${var.cloud_tasks_invoker_sa}"
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${var.runtime_service_account}"
+}
+
 # OPS-6: Private GCS artifact storage for workflow JSON/Markdown outputs (90-day lifecycle, no retention lock)
 resource "google_storage_bucket" "ops_artifacts" {
   count                       = var.enable_ops_artifacts_bucket ? 1 : 0

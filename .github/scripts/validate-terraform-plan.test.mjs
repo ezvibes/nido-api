@@ -190,7 +190,7 @@ test('rejects configuration drift, unexpected resources, and unauthorized env va
   });
   assert.throws(
     () => validateTerraformPlan({ resource_changes: [] }, newImage),
-    /Plan must contain between 1 and 11 allowed resources/,
+    /Plan must contain between 1 and 12 allowed resources/,
   );
   assert.throws(
     () =>
@@ -1060,4 +1060,154 @@ test('accepts OPS-7.2 Stage B prod plan (activating INGESTION_ASYNC_DISPATCH_ENA
       ),
     /Plan changes API service Cloud Run settings besides the release image/,
   );
+});
+
+test('accepts narrow worker_tasks_act_as[0] IAM binding and rejects wrong role, broad/mismatched member, wrong target SA, or delete (#260, #288)', () => {
+  const prodRuntimeSa = 'nido-api-runtime@nido-api.iam.gserviceaccount.com';
+  const prodInvokerSa = 'cloud-tasks-invoker@nido-api.iam.gserviceaccount.com';
+  const prodApiService = (image) => ({
+    project: 'nido-api',
+    ingress: 'INGRESS_TRAFFIC_ALL',
+    template: [
+      {
+        service_account: prodRuntimeSa,
+        containers: [
+          {
+            image,
+            env: [
+              { name: 'DB_MIGRATIONS_RUN', value: 'false' },
+              { name: 'CLOUD_TASKS_INVOKER_SA', value: prodInvokerSa },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const validActAsAfter = {
+    service_account_id: `projects/nido-api/serviceAccounts/${prodInvokerSa}`,
+    role: 'roles/iam.serviceAccountUser',
+    member: `serviceAccount:${prodRuntimeSa}`,
+  };
+
+  const makeActAsPlan = (actAsChange, extraVariables = {}) => ({
+    variables: {
+      project_id: { value: 'nido-api' },
+      runtime_service_account: { value: prodRuntimeSa },
+      cloud_tasks_invoker_sa: { value: prodInvokerSa },
+      ...extraVariables,
+    },
+    resource_changes: [
+      {
+        address: 'google_cloud_run_v2_service.nido_api',
+        change: {
+          actions: ['update'],
+          before: prodApiService(oldImage),
+          after: prodApiService(newImage),
+        },
+      },
+      {
+        address: 'google_service_account_iam_member.worker_tasks_act_as[0]',
+        change: actAsChange,
+      },
+    ],
+  });
+
+  // Accepts create and no-op with exact least-privilege actAs binding
+  assert.doesNotThrow(() =>
+    validateTerraformPlan(
+      makeActAsPlan({
+        actions: ['create'],
+        before: null,
+        after: validActAsAfter,
+      }),
+      newImage,
+    ),
+  );
+  assert.doesNotThrow(() =>
+    validateTerraformPlan(
+      makeActAsPlan({
+        actions: ['no-op'],
+        before: validActAsAfter,
+        after: validActAsAfter,
+      }),
+      newImage,
+    ),
+  );
+
+  // Rejects any role other than roles/iam.serviceAccountUser
+  for (const badRole of [
+    'roles/iam.serviceAccountTokenCreator',
+    'roles/iam.serviceAccountAdmin',
+    'roles/owner',
+  ]) {
+    assert.throws(
+      () =>
+        validateTerraformPlan(
+          makeActAsPlan({
+            actions: ['create'],
+            before: null,
+            after: { ...validActAsAfter, role: badRole },
+          }),
+          newImage,
+        ),
+      /roles\/iam\.serviceAccountUser/,
+    );
+  }
+
+  // Rejects broad principals or mismatched service accounts
+  for (const badMember of [
+    'allUsers',
+    'allAuthenticatedUsers',
+    'user:admin@example.com',
+    'serviceAccount:*',
+    'serviceAccount:other-sa@nido-api.iam.gserviceaccount.com',
+  ]) {
+    assert.throws(() =>
+      validateTerraformPlan(
+        makeActAsPlan({
+          actions: ['create'],
+          before: null,
+          after: { ...validActAsAfter, member: badMember },
+        }),
+        newImage,
+      ),
+    );
+  }
+
+  // Rejects wrong target service_account_id (wrong SA, wrong project, or malformed path)
+  for (const badTarget of [
+    'projects/nido-api/serviceAccounts/other-sa@nido-api.iam.gserviceaccount.com',
+    `projects/other-project/serviceAccounts/${prodInvokerSa}`,
+    prodInvokerSa,
+  ]) {
+    assert.throws(() =>
+      validateTerraformPlan(
+        makeActAsPlan({
+          actions: ['create'],
+          before: null,
+          after: { ...validActAsAfter, service_account_id: badTarget },
+        }),
+        newImage,
+      ),
+    );
+  }
+
+  // Rejects deletion or destructive replacement
+  for (const destructiveActions of [['delete'], ['delete', 'create']]) {
+    assert.throws(
+      () =>
+        validateTerraformPlan(
+          makeActAsPlan({
+            actions: destructiveActions,
+            before: validActAsAfter,
+            after: destructiveActions.includes('create')
+              ? validActAsAfter
+              : null,
+          }),
+          newImage,
+        ),
+      /Plan must not delete resources/,
+    );
+  }
 });
