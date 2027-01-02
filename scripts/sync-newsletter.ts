@@ -22,6 +22,7 @@ export interface SyncNewsletterCliOptions {
   dryRun: boolean;
   skipBeehiiv: boolean;
   skipGdocs: boolean;
+  shareWithCamille?: boolean;
 }
 
 export interface SyncNewsletterResult {
@@ -42,6 +43,7 @@ export function parseSyncArgs(
   let dryRun = false;
   let skipBeehiiv = false;
   let skipGdocs = false;
+  let shareWithCamille = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -57,12 +59,14 @@ export function parseSyncArgs(
       skipBeehiiv = true;
     } else if (arg === '--skip-gdocs') {
       skipGdocs = true;
+    } else if (arg === '--share-camille') {
+      shareWithCamille = true;
     }
   }
 
   if (!draftPath) {
     throw new Error(
-      'Missing required --draft <path> argument. Usage: npm run newsletter:sync -- --draft <path> [--update-doc <id>] [--dry-run]',
+      'Missing required --draft <path> argument. Usage: npm run newsletter:sync -- --draft <path> [--update-doc <id>] [--dry-run] [--share-camille]',
     );
   }
 
@@ -73,6 +77,7 @@ export function parseSyncArgs(
     dryRun,
     skipBeehiiv,
     skipGdocs,
+    shareWithCamille,
   };
 }
 
@@ -128,7 +133,7 @@ export async function runNewsletterSync(
     return {
       compiled,
       googleDocId: options.updateDocId,
-      sharedWith: [CAMILLE_EMAIL],
+      sharedWith: options.shareWithCamille ? [CAMILLE_EMAIL] : [],
       dryRun: true,
     };
   }
@@ -145,6 +150,8 @@ export async function runNewsletterSync(
       title: compiled.title,
       htmlContent: compiled.htmlContent,
       blocks: compiled.blocks,
+      nativeBlocks: compiled.nativeBlocks,
+      contentTags: ['top picks', 'featured'],
     });
   }
 
@@ -171,7 +178,7 @@ export async function runNewsletterSync(
     googleDocId =
       extractDocIdFromGdocsOutput(importOutput) || options.updateDocId;
 
-    if (googleDocId) {
+    if (googleDocId && options.shareWithCamille) {
       execGdocs([
         'mutate',
         'share',
@@ -200,14 +207,13 @@ async function main() {
   const options = parseSyncArgs(process.argv.slice(2));
   const result = await runNewsletterSync(options);
 
-  const blockCounts = result.compiled.blocks.reduce<Record<string, number>>(
-    (acc, block) => {
-      const type = String(block.type || 'unknown');
-      acc[type] = (acc[type] || 0) + 1;
-      return acc;
-    },
-    {},
-  );
+  const blockCounts = result.compiled.nativeBlocks.reduce<
+    Record<string, number>
+  >((acc, block) => {
+    const type = String(block.type || 'unknown');
+    acc[type] = (acc[type] || 0) + 1;
+    return acc;
+  }, {});
 
   console.log(
     JSON.stringify(

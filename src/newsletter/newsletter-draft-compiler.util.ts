@@ -52,6 +52,7 @@ export interface CompiledNewsletterDraft {
   title: string;
   normalizedMarkdown: string;
   blocks: BeehiivModularBlock[];
+  nativeBlocks: BeehiivModularBlock[];
   htmlContent: string;
   lint: PreflightLintResult;
   metadata: {
@@ -72,9 +73,11 @@ const CTA_LINK_LINE_REGEX =
 const CTA_TEXT_REGEX =
   /get\s*tix|get\s*tickets|get\s*more\s*info|buy\s*tickets|join\s*the\s*(?:ez\s*vibes\s*)?squad/i;
 const TOP_PICKS_HEADING_REGEX =
-  /^#{2,4}\s+(?:\d+\.\s+)?(?:(?:Weekly|Monthly)\s+)?Top\s+Picks(?::|\s+Schedule|\b)/i;
+  /^#{2,4}\s+(?:[^\p{L}\p{N}#]+\s*)?(?:\d+\.\s+)?(?:(?:Weekly|Monthly)\s+)?Top\s+Picks(?::|\s+Schedule|\b)/iu;
 const POLL_HEADING_REGEX =
-  /^#{2,4}\s+(?:\d+\.\s+)?(?:Weekly\s+Community\s+)?Poll\b/i;
+  /^#{2,4}\s+(?:[^\p{L}\p{N}#]+\s*)?(?:\d+\.\s+)?(?:Weekly\s+(?:Community|Subscriber)\s+)?Poll\b/iu;
+const FEATURED_SHOW_HEADING_REGEX =
+  /^#{2,4}\s+(?:[^\p{L}\p{N}#]+\s*)?(?:\d+\.\s+)?Featured\s+Show\b/iu;
 const TOP_PICKS_BILL_LINE_REGEX = /^[*_]*\[.+?\]\((?:https?:\/\/|#)[^)]*\)/;
 const LINEUP_WITH_SEPARATOR_REGEX = /(?:^|[\s,(])(?:w\/|with)(?=[\s.,)]|$)/i;
 const BOLD_ALL_CAPS_DATE_REGEX =
@@ -933,6 +936,673 @@ function compileStandardSectionBlocks(
  * - Emits `heading`, `button`, `poll`, and `html` blocks (never raw HTML in `paragraph`)
  * - Runs pre-flight linting guards
  */
+export interface BeehiivFormattedTextSegment {
+  text: string;
+  styling?: Array<'bold' | 'italic' | 'underline' | 'strikethrough'>;
+  link?: {
+    href: string;
+    target?: '_blank';
+  };
+}
+
+export interface PlannedWeeklyDraft {
+  weekStartIso: string;
+  weekEndIso: string;
+  dateRangeLabel: string;
+  suggestedFilename: string;
+  showCount: number;
+  featuredCandidate: string;
+  markdown: string;
+}
+
+const MONTH_NAME_TO_INDEX: Record<string, number> = {
+  january: 0,
+  february: 1,
+  march: 2,
+  april: 3,
+  may: 4,
+  june: 5,
+  july: 6,
+  august: 7,
+  september: 8,
+  october: 9,
+  november: 10,
+  december: 11,
+};
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatUtcIsoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function getTuesdayWeekStartUtc(date: Date): Date {
+  const day = date.getUTCDay();
+  const offsetToTuesday = (day - 2 + 7) % 7;
+  const start = new Date(date.getTime());
+  start.setUTCDate(start.getUTCDate() - offsetToTuesday);
+  return start;
+}
+
+/**
+ * Parses inline markdown into native Beehiiv `paragraph.formattedText` segments.
+ * Supports `**[Text](url)**`, `[**Text**](url)`, `[Text](url)`, `**bold**`, `*italic*`, and `` `code` ``
+ * without hardcoding `text_color` so Beehiiv's publication theme and `#80e0a0` links inherit natively.
+ */
+export function parseInlineMarkdownToBeehiivFormattedText(
+  rawText: string,
+  baseStyles: Array<'bold' | 'italic'> = [],
+  linkStyles: Array<'bold' | 'italic'> = ['bold'],
+): BeehiivFormattedTextSegment[] {
+  const cleaned = rawText.replace(/\\\$/g, '$');
+  const segments: BeehiivFormattedTextSegment[] = [];
+  const tokenRe =
+    /(\*\*\[([^\]]+)\]\(([^)]+)\)\*\*|\[\*\*([^\]]+)\*\*\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(cleaned)) !== null) {
+    if (match.index > lastIdx) {
+      const plain = cleaned.slice(lastIdx, match.index);
+      segments.push({
+        text: plain,
+        ...(baseStyles.length > 0 ? { styling: [...baseStyles] } : {}),
+      });
+    }
+
+    const linkText = match[2] ?? match[4] ?? match[6];
+    const linkHref = match[3] ?? match[5] ?? match[7];
+
+    if (linkText !== undefined && linkHref !== undefined) {
+      const styles = [...new Set([...baseStyles, ...linkStyles])];
+      segments.push({
+        text: linkText,
+        ...(styles.length > 0 ? { styling: styles } : {}),
+        link: {
+          href: linkHref,
+          ...(linkHref.startsWith('mailto:') ? {} : { target: '_blank' }),
+        },
+      });
+    } else if (match[8] !== undefined) {
+      segments.push({
+        text: match[8],
+        styling: [...new Set([...baseStyles, 'bold' as const])],
+      });
+    } else if (match[9] !== undefined) {
+      segments.push({
+        text: match[9],
+        styling: [...new Set([...baseStyles, 'italic' as const])],
+      });
+    } else if (match[10] !== undefined) {
+      segments.push({
+        text: match[10],
+        styling: [...new Set([...baseStyles, 'bold' as const])],
+      });
+    }
+
+    lastIdx = tokenRe.lastIndex;
+  }
+
+  if (lastIdx < cleaned.length) {
+    const tail = cleaned.slice(lastIdx);
+    segments.push({
+      text: tail,
+      ...(baseStyles.length > 0 ? { styling: [...baseStyles] } : {}),
+    });
+  }
+
+  return segments.length > 0 ? segments : [{ text: cleaned }];
+}
+
+/**
+ * Compiles normalized newsletter markdown into 100% native click-to-edit Beehiiv v2 blocks
+ * (`heading`, `paragraph.formattedText`, `button`, `section`, `content_break`) with:
+ * - Zero `type: "html"` blocks
+ * - Zero hardcoded `text_color` (native light/dark theme + `#80e0a0` mint links)
+ * - Separate blocks instead of `\n` inside `formattedText` (prevents Beehiiv newline collapse)
+ * - Zero italics on Top Picks artist names or `The Vibe:` descriptions
+ */
+export function compileToNativeBeehiivBlocks(
+  markdown: string,
+): BeehiivModularBlock[] {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const blocks: BeehiivModularBlock[] = [];
+  let section:
+    | 'none'
+    | 'quick_hits'
+    | 'featured'
+    | 'poll'
+    | 'top_picks'
+    | 'other' = 'none';
+  let featuredHeaderLinesSeen = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (
+      trimmed.startsWith('# ') ||
+      /^\*\*Evan(?:\s+Bonertz)?\s*&\s*Camille(?:\s+Tate)?\b/i.test(trimmed)
+    ) {
+      continue;
+    }
+
+    if (trimmed === '---') {
+      section = 'none';
+      blocks.push({ type: 'content_break' });
+      continue;
+    }
+
+    if (trimmed === '{{ referral_program }}') {
+      blocks.push({
+        type: 'section',
+        visual_settings: {
+          border_color: '#80e0a0',
+          border_style: 'dashed',
+          border_width: 1,
+          border_radius: 8,
+          inner_spacing_top: 10,
+          inner_spacing_bottom: 10,
+          inner_spacing_left: 14,
+          inner_spacing_right: 14,
+          outer_spacing_top: 8,
+          outer_spacing_bottom: 12,
+        },
+        blocks: [
+          {
+            type: 'paragraph',
+            textAlignment: 'center',
+            formattedText: [
+              {
+                text: '🎁 Click + here to insert your native Beehiiv Referral Program widget',
+                styling: ['italic'],
+              },
+            ],
+          },
+        ],
+      });
+      continue;
+    }
+
+    if (/^`?\[INSERT\s+[^\]]+\]`?$/i.test(trimmed)) {
+      const label = trimmed.replace(/^`?\[|\]`?$/g, '');
+      blocks.push({
+        type: 'section',
+        visual_settings: {
+          border_color: '#9ca3af',
+          border_style: 'dashed',
+          border_width: 1,
+          border_radius: 8,
+          inner_spacing_top: 12,
+          inner_spacing_bottom: 12,
+          inner_spacing_left: 16,
+          inner_spacing_right: 16,
+          outer_spacing_top: 8,
+          outer_spacing_bottom: 12,
+        },
+        blocks: [
+          {
+            type: 'paragraph',
+            textAlignment: 'center',
+            formattedText: [
+              {
+                text: `📷 ${label} — click + to insert Image or IG Reel`,
+                styling: ['italic'],
+              },
+            ],
+          },
+        ],
+      });
+      continue;
+    }
+
+    const ctaMatch = trimmed.match(CTA_LINK_LINE_REGEX);
+    if (ctaMatch && CTA_TEXT_REGEX.test(ctaMatch[1])) {
+      blocks.push({
+        type: 'button',
+        text: ctaMatch[1].trim(),
+        href: ctaMatch[2].trim(),
+        alignment: 'center',
+        target: '_blank',
+      });
+      continue;
+    }
+
+    if (/^#{2,4}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#{2,4}\s+/, '').trim();
+      const isDateHeader =
+        /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+/i.test(
+          headingText,
+        );
+
+      if (/^Quick\s+Hits$/i.test(headingText)) {
+        section = 'quick_hits';
+        blocks.push({
+          type: 'heading',
+          level: '2',
+          text: headingText,
+          textAlignment: 'left',
+          formattedText: [{ text: headingText, styling: ['bold'] }],
+        });
+        continue;
+      }
+
+      if (FEATURED_SHOW_HEADING_REGEX.test(trimmed)) {
+        section = 'featured';
+        featuredHeaderLinesSeen = 0;
+        blocks.push({
+          type: 'heading',
+          level: '4',
+          text: headingText,
+          textAlignment: 'center',
+          formattedText: [{ text: headingText, styling: ['bold'] }],
+        });
+        continue;
+      }
+
+      if (TOP_PICKS_HEADING_REGEX.test(trimmed)) {
+        section = 'top_picks';
+        blocks.push({
+          type: 'heading',
+          level: '3',
+          text: headingText,
+          textAlignment: 'center',
+          formattedText: [{ text: headingText }],
+        });
+        continue;
+      }
+
+      if (isDateHeader) {
+        blocks.push({
+          type: 'heading',
+          level: '3',
+          text: headingText,
+          textAlignment: 'left',
+          formattedText: [{ text: headingText }],
+        });
+        continue;
+      }
+
+      section = POLL_HEADING_REGEX.test(trimmed) ? 'poll' : 'other';
+      blocks.push({
+        type: 'heading',
+        level: '3',
+        text: headingText,
+        textAlignment: 'left',
+        formattedText: [{ text: headingText }],
+      });
+      continue;
+    }
+
+    if (section === 'featured' && featuredHeaderLinesSeen < 2) {
+      featuredHeaderLinesSeen += 1;
+      blocks.push({
+        type: 'paragraph',
+        textAlignment: 'center',
+        formattedText: parseInlineMarkdownToBeehiivFormattedText(trimmed),
+      });
+      continue;
+    }
+
+    if (section === 'poll') {
+      const pollLines = [trimmed];
+      while (
+        i + 1 < lines.length &&
+        lines[i + 1].trim() &&
+        lines[i + 1].trim() !== '---' &&
+        !/^#{2,4}\s+/.test(lines[i + 1].trim())
+      ) {
+        i += 1;
+        pollLines.push(lines[i].trim());
+      }
+      blocks.push({
+        type: 'section',
+        visual_settings: {
+          border_color: '#80e0a0',
+          border_style: 'dashed',
+          border_width: 1,
+          border_radius: 8,
+          inner_spacing_top: 10,
+          inner_spacing_bottom: 10,
+          inner_spacing_left: 14,
+          inner_spacing_right: 14,
+          outer_spacing_top: 6,
+          outer_spacing_bottom: 10,
+        },
+        blocks: [
+          {
+            type: 'paragraph',
+            formattedText: [
+              {
+                text: '📊 Replace with native Beehiiv Poll widget — ',
+                styling: ['bold', 'italic'],
+              },
+              { text: pollLines[0], styling: ['bold'] },
+            ],
+          },
+          ...pollLines.slice(1).map((opt) => ({
+            type: 'paragraph',
+            formattedText: parseInlineMarkdownToBeehiivFormattedText(
+              `• ${opt.replace(/^[-*]\s+/, '')}`,
+            ),
+          })),
+        ],
+      });
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(trimmed)) {
+      const itemText = trimmed.replace(/^[-*]\s+/, '');
+      blocks.push({
+        type: 'paragraph',
+        textAlignment: 'left',
+        formattedText: [
+          { text: '• ', styling: ['bold'] },
+          ...parseInlineMarkdownToBeehiivFormattedText(itemText, [], ['bold']),
+        ],
+      });
+      continue;
+    }
+
+    if (section === 'top_picks') {
+      if (/^\*{1,2}The Vibe:\*{1,2}/i.test(trimmed)) {
+        const vibeBody = trimmed.replace(/^\*{1,2}The Vibe:\*{1,2}\s*/i, '');
+        blocks.push({
+          type: 'paragraph',
+          textAlignment: 'left',
+          formattedText: [
+            { text: 'The Vibe: ', styling: ['bold'] },
+            ...parseInlineMarkdownToBeehiivFormattedText(vibeBody, [], ['bold']),
+          ],
+        });
+        continue;
+      }
+      blocks.push({
+        type: 'paragraph',
+        textAlignment: 'left',
+        formattedText: parseInlineMarkdownToBeehiivFormattedText(
+          trimmed,
+          [],
+          ['bold'],
+        ),
+      });
+      continue;
+    }
+
+    blocks.push({
+      type: 'paragraph',
+      textAlignment: 'left',
+      formattedText: parseInlineMarkdownToBeehiivFormattedText(trimmed),
+    });
+  }
+
+  return blocks;
+}
+
+/**
+ * Splits a Monthly Top Picks markdown draft into pre-seeded Tuesday–Sunday weekly
+ * newsletter drafts so the entire upcoming month can be planned upfront and edited week-of.
+ */
+export function splitMonthlyDraftIntoWeeklyDrafts(
+  monthlyMarkdown: string,
+  options?: { year?: number },
+): PlannedWeeklyDraft[] {
+  const normalized = normalizeDraftShowtimes(monthlyMarkdown);
+  const yearMatch = normalized.match(/\b(20\d{2})\b/);
+  const year = options?.year ?? (yearMatch ? Number(yearMatch[1]) : 2027);
+
+  const lines = normalized.replace(/\r\n/g, '\n').split('\n');
+  let inTopPicks = false;
+
+  interface DateBucket {
+    iso: string;
+    heading: string;
+    entries: Array<{ rawLines: string[]; title: string; venueLine: string }>;
+  }
+
+  const dateBuckets: DateBucket[] = [];
+  let currentDateBucket: DateBucket | null = null;
+  let currentEntryLines: string[] = [];
+
+  const flushEntry = () => {
+    if (!currentDateBucket || currentEntryLines.length === 0) {
+      currentEntryLines = [];
+      return;
+    }
+    const cleanLines = currentEntryLines.map((l) =>
+      l.replace(/^\*The Vibe:\*\s*/i, '**The Vibe:** '),
+    );
+    const firstLine = cleanLines[0] || '';
+    const titleMatch = firstLine.match(/\[(?:\*\*)?([^\]]+?)(?:\*\*)?\]\(/);
+    const title = (titleMatch ? titleMatch[1] : firstLine)
+      .replace(/\*\*/g, '')
+      .trim();
+    const venueLine = (cleanLines[1] || '').replace(/\*\*/g, '').trim();
+    currentDateBucket.entries.push({
+      rawLines: cleanLines,
+      title,
+      venueLine,
+    });
+    currentEntryLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (TOP_PICKS_HEADING_REGEX.test(trimmed)) {
+      inTopPicks = true;
+      continue;
+    }
+    if (!inTopPicks) continue;
+
+    if (trimmed === '---') {
+      flushEntry();
+      break;
+    }
+
+    const dateHeaderMatch = trimmed.match(
+      /^###\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+([A-Za-z]+)\s+(\d{1,2})\b/i,
+    );
+    if (dateHeaderMatch) {
+      flushEntry();
+      const monthIdx = MONTH_NAME_TO_INDEX[dateHeaderMatch[2].toLowerCase()];
+      const dayNum = Number(dateHeaderMatch[3]);
+      if (monthIdx !== undefined && Number.isFinite(dayNum)) {
+        const dt = new Date(Date.UTC(year, monthIdx, dayNum));
+        currentDateBucket = {
+          iso: formatUtcIsoDate(dt),
+          heading: trimmed,
+          entries: [],
+        };
+        dateBuckets.push(currentDateBucket);
+      }
+      continue;
+    }
+
+    if (!currentDateBucket) continue;
+
+    if (!trimmed) {
+      flushEntry();
+      continue;
+    }
+
+    if (/^Want\s+(?:the\s+full|all\s+\d+)/i.test(trimmed)) {
+      flushEntry();
+      continue;
+    }
+
+    currentEntryLines.push(trimmed);
+  }
+  flushEntry();
+
+  const weeksMap = new Map<
+    string,
+    { start: Date; end: Date; dates: DateBucket[] }
+  >();
+  for (const bucket of dateBuckets) {
+    if (bucket.entries.length === 0) continue;
+    const dt = new Date(`${bucket.iso}T12:00:00Z`);
+    const weekStart = getTuesdayWeekStartUtc(dt);
+    const weekEnd = new Date(weekStart.getTime());
+    weekEnd.setUTCDate(weekEnd.getUTCDate() + 5);
+    const key = formatUtcIsoDate(weekStart);
+    if (!weeksMap.has(key)) {
+      weeksMap.set(key, { start: weekStart, end: weekEnd, dates: [] });
+    }
+    weeksMap.get(key)!.dates.push(bucket);
+  }
+
+  const sortedWeeks = [...weeksMap.values()].sort(
+    (a, b) => a.start.getTime() - b.start.getTime(),
+  );
+
+  return sortedWeeks.map(({ start, end, dates }) => {
+    const startIso = formatUtcIsoDate(start);
+    const endIso = formatUtcIsoDate(end);
+    const startLabel = `Tuesday, ${SHORT_MONTH_NAMES[start.getUTCMonth()]} ${start.getUTCDate()}`;
+    const endLabel = `Sunday, ${SHORT_MONTH_NAMES[end.getUTCMonth()]} ${end.getUTCDate()}, ${end.getUTCFullYear()}`;
+    const dateRangeLabel = `${startLabel} – ${endLabel}`;
+    const weekShort = `${start.getUTCMonth() + 1}/${start.getUTCDate()}`;
+
+    const allEntries = dates.flatMap((d) => d.entries);
+    const featuredEntry =
+      allEntries.find((e) => /\(FEATURED!\)/i.test(e.rawLines[0] || '')) ||
+      allEntries[
+        Math.min(allEntries.length - 1, Math.floor(allEntries.length / 2))
+      ] ||
+      allEntries[0];
+    const featuredCandidate = featuredEntry?.title || 'TBD Featured Show';
+    const featuredVenue = featuredEntry?.venueLine || 'Venue – City, NC';
+    const featuredUrl =
+      featuredEntry?.rawLines[0]?.match(/\((https?:\/\/[^)\s]+)\)/)?.[1] ||
+      'https://calendar.google.com/calendar/u/0?cid=ZXp2aWJlc2luY0BnbWFpbC5jb20';
+
+    const pollOptions = allEntries.slice(0, 4).map((e) => {
+      const venueShort = e.venueLine.split('•')[0].trim();
+      return `- ${e.title} — ${venueShort}`;
+    });
+
+    const quickHighlightNames = allEntries
+      .slice(0, 4)
+      .map((e) => `**${e.title}**`)
+      .join(', ');
+
+    const scheduleBody = dates
+      .map((d) =>
+        [d.heading, '', ...d.entries.map((e) => e.rawLines.join('\n'))].join(
+          '\n\n',
+        ),
+      )
+      .join('\n\n');
+
+    const markdown = [
+      `# EZ Vibes Weekly Top Picks: ${dateRangeLabel}`,
+      '**Evan Bonertz & Camille Tate • EZ Vibes**',
+      '',
+      '---',
+      '',
+      '### Quick Hits',
+      '👑 **EZ Vibes Update:** [EDITOR: Add 1-line weekend recap / community hook]',
+      `🎸 **Featured Show:** **${featuredCandidate}** (${featuredVenue.split('•')[0].trim()})`,
+      '🚨 **Just Announced:** [EDITOR: Add 1–2 freshly announced upcoming NC tours or festivals]',
+      `✅ **Top Picks:** ${allEntries.length} pre-seeded shows including ${quickHighlightNames}`,
+      '🤝 **Partner with EZ Vibes:** Sponsorships, giveaways, and creative promotion across NC',
+      '',
+      '---',
+      '',
+      '### 👑 The EZ Vibes Update',
+      '[EDITOR: Add 1–2 short, grounded paragraphs (90–140 words max) recapping last weekend and setting up this week across NC.]',
+      '',
+      '`[INSERT WEEKEND PHOTO OR IG REEL HERE]`',
+      '',
+      '**Follow EZ Vibes:** **IG:** [@ezvibesinc](https://www.instagram.com/ezvibesinc/) • **X:** [@ezvibes](https://x.com/EZVibes) • **YouTube:** [@ezvibes](https://www.youtube.com/@ezvibes) • **Discord:** [Join the Vibes Squad](https://discord.gg/3K2vGky9Z)',
+      '📅 **Full Statewide Slate:** [EZ Vibes Concert Calendar](https://calendar.google.com/calendar/u/0?cid=ZXp2aWJlc2luY0BnbWFpbC5jb20) • 🎧 **Listen:** [EZ Vibes Artist Playlist](https://open.spotify.com/playlist/6AQ7ExHmUJvt8zuRcal1sy)',
+      '',
+      '---',
+      '',
+      '### 🤝 Partner with EZ Vibes',
+      'EZ Vibes connects venues, festivals, artists, and local brands with North Carolina’s live music community (40%+ open rate). Email [ezvibesinc@gmail.com](mailto:ezvibesinc@gmail.com) for spotlight spots, ticket giveaways, and creative partnerships.',
+      '',
+      '---',
+      '',
+      '### Featured Show',
+      `**${featuredCandidate}**`,
+      featuredVenue,
+      '',
+      '`[INSERT SHOW POSTER OR ARTIST PHOTO HERE]`',
+      '',
+      `[EDITOR: Add 1–2 punchy paragraphs (80–120 words max, zero subheadings) on why **${featuredCandidate}** is the must-hit room this week.]`,
+      '',
+      `[Get Tix](${featuredUrl})`,
+      '',
+      '---',
+      '',
+      '### 📊 Weekly Subscriber Poll',
+      "Which show on this week's radar are you grabbing tickets for?",
+      ...pollOptions,
+      '',
+      '---',
+      '',
+      '### 🚨 Just Announced',
+      '**[EDITOR: Newly Announced NC Show or Festival]**',
+      '[Date] – [Venue] – [City], NC',
+      '',
+      '`[INSERT ANNOUNCEMENT GRAPHIC OR POSTER HERE]`',
+      '',
+      '[EDITOR: Add 1–2 crisp sentences on why this newly announced NC run matters.]',
+      '',
+      '[Get Tix](https://calendar.google.com/calendar/u/0?cid=ZXp2aWJlc2luY0BnbWFpbC5jb20)',
+      '',
+      '---',
+      '',
+      `### Top Picks: The Week of ${weekShort}`,
+      '',
+      scheduleBody,
+      '',
+      'Want the full statewide rundown? Browse every show on the **[EZ Vibes Concert Calendar](https://calendar.google.com/calendar/u/0?cid=ZXp2aWJlc2luY0BnbWFpbC5jb20)**.',
+      '',
+      '---',
+      '',
+      '### 🎁 Share EZ Vibes, Unlock Squad Rewards',
+      'Share EZ Vibes with your concert crew to unlock rewards automatically:',
+      '- **1 Referral:** Insider Access to **The Triangle Live Music Venue Guide** (30 Gems)',
+      '- **5 Referrals:** Official **EZ Vibes Vinyl Sticker**',
+      '- **10 Referrals:** Custom **EZ Vibes Rope Hat**',
+      '',
+      '{{ referral_program }}',
+      '',
+      '---',
+      '',
+      'Find a show and bring a friend,',
+      '',
+      '**Evan Bonertz & Camille Tate from EZ Vibes**',
+    ].join('\n');
+
+    return {
+      weekStartIso: startIso,
+      weekEndIso: endIso,
+      dateRangeLabel,
+      suggestedFilename: `weekly_top_picks_${startIso}.md`,
+      showCount: allEntries.length,
+      featuredCandidate,
+      markdown,
+    };
+  });
+}
+
 export function compileNewsletterDraft(
   rawMarkdown: string,
   options?: {
@@ -972,6 +1642,7 @@ export function compileNewsletterDraft(
     }
   }
 
+  const nativeBlocks = compileToNativeBeehiivBlocks(normalizedMarkdown);
   const htmlContent = formatNewsletterMarkdownToHtml(normalizedMarkdown);
   const lint = runNewsletterPreflightLint({
     markdown: normalizedMarkdown,
@@ -984,6 +1655,7 @@ export function compileNewsletterDraft(
     title,
     normalizedMarkdown,
     blocks,
+    nativeBlocks,
     htmlContent,
     lint,
     metadata: {

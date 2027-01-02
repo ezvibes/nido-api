@@ -3,11 +3,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   compileNewsletterDraft,
+  compileToNativeBeehiivBlocks,
   formatShowtimeSegment,
   lintEditorialBenchmark,
   lintShowtimeSyntax,
   normalizeDraftShowtimes,
+  parseInlineMarkdownToBeehiivFormattedText,
   sanitizeNewsletterMarkdown,
+  splitMonthlyDraftIntoWeeklyDrafts,
 } from './newsletter-draft-compiler.util';
 import {
   CAMILLE_EMAIL,
@@ -111,6 +114,7 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
           dryRun: false,
           skipBeehiiv: false,
           skipGdocs: false,
+          shareWithCamille: true,
         },
         {
           beehiivService: {
@@ -124,6 +128,8 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
         expect.objectContaining({
           title: 'EZ Vibes Weekly Top Picks',
           blocks: expect.any(Array),
+          nativeBlocks: expect.any(Array),
+          contentTags: ['top picks', 'featured'],
         }),
       );
       expect(liveResult.beehiivDraft?.status).toBe('draft');
@@ -146,6 +152,22 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
         'writer',
       ]);
       expect(liveResult.sharedWith).toEqual([CAMILLE_EMAIL]);
+
+      // Default behavior: do NOT share with Camille unless shareWithCamille is explicitly true
+      const execGdocsNoShare = jest
+        .fn()
+        .mockReturnValueOnce(JSON.stringify({ documentId: 'gdoc_789' }));
+      const defaultResult = await runNewsletterSync(
+        {
+          draftPath: draftFile,
+          dryRun: false,
+          skipBeehiiv: true,
+          skipGdocs: false,
+        },
+        { execGdocs: execGdocsNoShare },
+      );
+      expect(execGdocsNoShare).toHaveBeenCalledTimes(1);
+      expect(defaultResult.sharedWith).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -524,5 +546,111 @@ describe('NewsletterDraftCompiler & Dual-Sync CLI', () => {
     // Backwards-compatible: omitting allowedCatalogShows does not fail grounding
     const withoutGrounding = compileNewsletterDraft(hallucinatedDraft);
     expect(withoutGrounding.lint.valid).toBe(true);
+  });
+
+  it('compiles 100% native Beehiiv v2 blocks with **[Text](url)** links, no HTML blocks, no \\n collapse, and no italics in Top Picks', () => {
+    const segments = parseInlineMarkdownToBeehiivFormattedText(
+      'Check **[Pink Talking Fish](https://etix.com/ptf)** and [**Yarn**](https://lincolntheatre.com/yarn).',
+    );
+    expect(segments.some((s) => s.text.includes('['))).toBe(false);
+    expect(
+      segments.find((s) => s.text === 'Pink Talking Fish')?.link?.href,
+    ).toBe('https://etix.com/ptf');
+    expect(segments.find((s) => s.text === 'Yarn')?.link?.href).toBe(
+      'https://lincolntheatre.com/yarn',
+    );
+
+    const nativeBlocks = compileToNativeBeehiivBlocks(
+      [
+        '# EZ Vibes Monthly Top Picks: January 2027',
+        '**Evan Bonertz & Camille Tate • EZ Vibes**',
+        '',
+        '### Quick Hits',
+        '👑 **EZ Vibes Update:** Happy 2027!',
+        '🎸 **Featured Show:** **String Cheese Incident** at DPAC',
+        '',
+        '---',
+        '',
+        '### Featured Show',
+        '**The String Cheese Incident**',
+        'Wednesday, Jan 20 – DPAC – Durham, NC',
+        '[Get Tix](https://www.dpacnc.com/events)',
+        '',
+        '---',
+        '',
+        '### Top Picks: January 2027',
+        '### Wednesday, January 20',
+        '[**The String Cheese Incident**](https://www.dpacnc.com/events) **(FEATURED!)**',
+        '**DPAC** – Durham, NC • Show 7:15 PM',
+        '**The Vibe:** Genre-bending bluegrass, funk, and psychedelic jams.',
+      ].join('\n'),
+    );
+
+    expect(nativeBlocks.some((b) => b.type === 'html')).toBe(false);
+    expect(
+      nativeBlocks.some(
+        (b) =>
+          b.type === 'button' &&
+          (b as any).href === 'https://www.dpacnc.com/events',
+      ),
+    ).toBe(true);
+
+    const paragraphBlocks = nativeBlocks.filter((b) => b.type === 'paragraph');
+    for (const p of paragraphBlocks) {
+      const segs = (p as any).formattedText || [];
+      expect(segs.some((s: any) => String(s.text).includes('\n'))).toBe(false);
+    }
+
+    const sciArtistBlock = paragraphBlocks.find((p) =>
+      ((p as any).formattedText || []).some(
+        (s: any) => s.text === 'The String Cheese Incident' && s.link,
+      ),
+    );
+    const sciSeg = ((sciArtistBlock as any)?.formattedText || []).find(
+      (s: any) => s.text === 'The String Cheese Incident',
+    );
+    expect(sciSeg?.styling).toEqual(['bold']);
+
+    const vibeBlock = paragraphBlocks.find((p) =>
+      ((p as any).formattedText || []).some(
+        (s: any) => s.text === 'The Vibe: ',
+      ),
+    );
+    const vibeTextSeg = ((vibeBlock as any)?.formattedText || []).find(
+      (s: any) => String(s.text).includes('Genre-bending'),
+    );
+    expect(vibeTextSeg?.styling).toBeUndefined();
+  });
+
+  it('splits a Monthly Top Picks draft into pre-seeded Tuesday-Sunday weekly drafts with non-italic The Vibe copy', () => {
+    const monthlySample = [
+      '# EZ Vibes Monthly Top Picks: January 2027',
+      '**Evan Bonertz & Camille Tate • EZ Vibes**',
+      '',
+      '### Top Picks: January 2027 (Jan 6 – Jan 31)',
+      '',
+      '### Friday, January 8',
+      '[**Donna the Buffalo**](https://neighborhoodtheatre.com/event/donna-the-buffalo/)',
+      '**Neighborhood Theatre** – Charlotte, NC • Doors 7:00 PM / Show 8:00 PM',
+      '*The Vibe:* Roots-rock and zydeco grooves.',
+      '',
+      '### Wednesday, January 20',
+      '[**The String Cheese Incident**](https://www.dpacnc.com/events) **(FEATURED!)**',
+      '**DPAC** – Durham, NC • Show 7:15 PM',
+      '*The Vibe:* Genre-bending bluegrass and psychedelic jams.',
+    ].join('\n');
+
+    const weeks = splitMonthlyDraftIntoWeeklyDrafts(monthlySample);
+    expect(weeks).toHaveLength(2);
+    expect(weeks[0].weekStartIso).toBe('2027-01-05');
+    expect(weeks[0].suggestedFilename).toBe('weekly_top_picks_2027-01-05.md');
+    expect(weeks[0].showCount).toBe(1);
+    expect(weeks[0].markdown).toContain(
+      '**The Vibe:** Roots-rock and zydeco grooves.',
+    );
+
+    expect(weeks[1].weekStartIso).toBe('2027-01-19');
+    expect(weeks[1].featuredCandidate).toBe('The String Cheese Incident');
+    expect(compileNewsletterDraft(weeks[1].markdown).lint.valid).toBe(true);
   });
 });

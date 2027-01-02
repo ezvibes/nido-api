@@ -45,6 +45,7 @@
     "test:related": "jest --findRelatedTests",
     "test:newsletter:harness": "node scripts/eval-newsletter-harness.mjs",
     "newsletter:sync": "ts-node -r tsconfig-paths/register scripts/sync-newsletter.ts",
+    "newsletter:plan-month": "ts-node -r tsconfig-paths/register scripts/plan-monthly-weeklies.ts",
     "test:terraform-config": "node --test .github/scripts/*.test.mjs",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
