@@ -12,6 +12,13 @@ export interface BeehiivDraftParams {
   title: string;
   htmlContent: string;
   blocks?: Array<Record<string, any>>;
+  /**
+   * 100% native click-to-edit Beehiiv v2 blocks (`heading`, `paragraph.formattedText`, `button`, `section`, `content_break`).
+   * When supplied, `body_content` and `post_template_id` are omitted so Beehiiv renders pure editable blocks.
+   */
+  nativeBlocks?: Array<Record<string, any>>;
+  contentTags?: string[];
+  slug?: string;
   postTemplateId?: string;
   publicationId?: string;
   subjectLine?: string;
@@ -184,9 +191,20 @@ export class BeehiivService {
       status: 'draft',
     };
 
+    const usePureNativeBlocks =
+      Array.isArray(params.nativeBlocks) && params.nativeBlocks.length > 0;
+
     // Beehiiv API v2 forbids sending both `body_content` and `blocks` in the same request.
-    // HTML drafts always use `body_content` (omitting `blocks`).
-    if (params.htmlContent && params.htmlContent.trim().length > 0) {
+    if (usePureNativeBlocks) {
+      payload.blocks = params.nativeBlocks;
+      payload.content_tags =
+        params.contentTags && params.contentTags.length > 0
+          ? params.contentTags
+          : ['top picks', 'featured'];
+      if (params.slug) {
+        payload.web_settings = { slug: params.slug };
+      }
+    } else if (params.htmlContent && params.htmlContent.trim().length > 0) {
       payload.body_content = params.htmlContent;
     } else if (params.blocks && params.blocks.length > 0) {
       payload.blocks = params.blocks;
@@ -194,7 +212,7 @@ export class BeehiivService {
       payload.body_content = params.htmlContent ?? '';
     }
 
-    if (postTemplateId) {
+    if (!usePureNativeBlocks && postTemplateId) {
       payload.post_template_id = postTemplateId;
     }
     if (params.subtitle) {
